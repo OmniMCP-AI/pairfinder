@@ -3,10 +3,10 @@ import SwiftUI
 import PaneNavigation
 
 private struct Item: Identifiable, Hashable {
-    let path: String
+    let id: String
+    let path: String?
     let directory: Bool
-    var id: String { path }
-    var name: String { URL(fileURLWithPath: path).lastPathComponent }
+    let name: String
 }
 
 private final class PaneModel: ObservableObject {
@@ -15,7 +15,9 @@ private final class PaneModel: ObservableObject {
     @Published var selection: String?
     @Published var error: String?
     @Published var loading = false
+    @Published var waiting = false
     private var generation = 0
+    private let worker = ListingWorker()
 
     init(path: String) { navigation = PaneNavigation(path: path); reload() }
     func open(_ path: String) { navigation.open(path); reload() }
@@ -23,57 +25,43 @@ private final class PaneModel: ObservableObject {
     func forward() { guard navigation.canGoForward else { return }; navigation.forward(); reload() }
     func up() { open(URL(fileURLWithPath: navigation.path).deletingLastPathComponent().path) }
     func activate() {
-        guard let item = items.first(where: { $0.path == selection }) else { return }
-        if item.directory { open(item.path) }
-        else { NSWorkspace.shared.open(URL(fileURLWithPath: item.path)) }
+        guard let item = items.first(where: { $0.id == selection }), let path = item.path else { return }
+        if item.directory { open(path) }
+        else { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
     }
+
+    func stop() { generation += 1; worker.cancel() }
 
     func reload() {
         generation += 1
         let request = generation
-        let path = navigation.path
         loading = true
         error = nil
         items = []
         selection = nil
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Self.list(path)
-            DispatchQueue.main.async {
-                guard let self, self.generation == request else { return }
-                self.loading = false
-                switch result {
-                case .success(let items): self.items = items
-                case .failure(let error): self.error = error.localizedDescription
+        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_LIST"]
+            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("target/debug/pairfinder-list").path
+        waiting = worker.submit(executable: executable, path: navigation.path, onStart: { [weak self] in
+            guard let self, self.generation == request else { return }
+            self.waiting = false
+        }) { [weak self] result in
+            guard let self, self.generation == request else { return }
+            self.loading = false
+            self.waiting = false
+            switch result {
+            case .success(let data):
+                self.items = data.split(separator: 0).map { record in
+                    let bytes = Data(record.dropFirst())
+                    let path = String(data: bytes, encoding: .utf8)
+                    let id = bytes.map { String(format: "%02x", $0) }.joined()
+                    let name = path.map { URL(fileURLWithPath: $0).lastPathComponent }
+                        ?? "Cannot display non-UTF-8 filename (path bytes: \(id))"
+                    return Item(id: id, path: path, directory: record.first == 100, name: name)
                 }
+            case .failure(let error): self.error = error.localizedDescription
             }
         }
-    }
-
-    private static func list(_ path: String) -> Result<[Item], Error> {
-        do {
-            let executable = ProcessInfo.processInfo.environment["PAIRFINDER_LIST"]
-                ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                    .appendingPathComponent("target/debug/pairfinder-list").path
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = [path]
-            let output = Pipe()
-            let errors = Pipe()
-            process.standardOutput = output
-            process.standardError = errors
-            try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            let errorData = errors.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else {
-                let message = String(data: errorData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                throw NSError(domain: "PairFinder", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: message?.isEmpty == false ? message! : "Unable to read this location."])
-            }
-            return .success(data.split(separator: 0).compactMap { record in
-                guard let kind = record.first, let path = String(data: Data(record.dropFirst()), encoding: .utf8) else { return nil }
-                return Item(path: path, directory: kind == 100)
-            })
-        } catch { return .failure(error) }
     }
 }
 
@@ -90,16 +78,19 @@ private struct ShellView: View {
     @StateObject private var right = PaneModel(path: NSHomeDirectory())
     @FocusState private var focus: Pane?
     @State private var keyMonitor: Any?
+    @State private var window: NSWindow?
 
     var body: some View {
         HSplitView {
             pane("Left", model: left, pane: .left)
             pane("Right", model: right, pane: .right)
         }
+        .background(WindowReader { window = $0 })
         .onAppear {
             focus = .left
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                guard !(NSApp.keyWindow?.firstResponder is NSTextView), let active = focus else { return event }
+                guard let window, NSApp.keyWindow === window, event.window === window,
+                      Self.isPaneResponder(window.firstResponder), let active = focus else { return event }
                 let model = active == .left ? left : right
                 if event.keyCode == 48 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.shift).isEmpty {
                     focus = active == .left ? .right : .left
@@ -119,7 +110,22 @@ private struct ShellView: View {
                 return event
             }
         }
-        .onDisappear { if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }; keyMonitor = nil }
+        .onDisappear {
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+            keyMonitor = nil
+            left.stop()
+            right.stop()
+        }
+    }
+
+    private static func isPaneResponder(_ responder: NSResponder?) -> Bool {
+        var current = responder
+        while let value = current {
+            if value is NSTextView { return false }
+            if value is NSTableView { return true }
+            current = value.nextResponder
+        }
+        return false
     }
 
     private func pane(_ title: String, model: PaneModel, pane: Pane) -> some View {
@@ -133,16 +139,16 @@ private struct ShellView: View {
                 Button("Refresh") { model.reload() }
             }.padding(.horizontal, 8)
             PathField(path: model.navigation.path, onOpen: model.open).padding(.horizontal, 8)
-            if model.loading { ProgressView("Loading…").padding(8) }
+            if model.loading { ProgressView(model.waiting ? "Waiting for previous listing to stop or finish…" : "Loading…").padding(8) }
             if let error = model.error { Text(error).foregroundColor(.red).textSelection(.enabled).padding(8) }
             List(model.items, selection: Binding(get: { model.selection }, set: { model.selection = $0; focus = pane })) { item in
                 HStack {
                     Image(systemName: item.directory ? "folder" : "doc")
                     Text(item.name)
                 }
-                .tag(item.path)
+                .tag(item.id)
                 .contentShape(Rectangle())
-                .onTapGesture(count: 2) { model.selection = item.path; model.activate() }
+                .onTapGesture(count: 2) { model.selection = item.id; model.activate() }
             }
             .focused($focus, equals: pane)
             .accessibilityLabel("\(title) pane\(focus == pane ? ", active" : "")")
@@ -150,6 +156,23 @@ private struct ShellView: View {
         .padding(.vertical, 8)
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(focus == pane ? Color.accentColor : Color.clear, lineWidth: 3))
         .frame(minWidth: 250, maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct WindowReader: NSViewRepresentable {
+    let onWindow: (NSWindow?) -> Void
+    func makeNSView(context: Context) -> WindowView { WindowView(onWindow: onWindow) }
+    func updateNSView(_ view: WindowView, context: Context) { view.onWindow = onWindow }
+
+    final class WindowView: NSView {
+        var onWindow: (NSWindow?) -> Void
+        init(onWindow: @escaping (NSWindow?) -> Void) { self.onWindow = onWindow; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let current = window
+            DispatchQueue.main.async { self.onWindow(current) }
+        }
     }
 }
 
