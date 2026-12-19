@@ -16,8 +16,10 @@ buttons. Tab switches panes, arrows move through rows, Return or Command-O opens
 the selection, and Command-Left/Right, Command-Up and Command-R navigate or
 refresh the active pane. Double-click also opens a selection. Directory reads
 run outside the UI process; failures appear in the affected pane. A newer request
-supersedes a slower result. Each filename that cannot be represented as UTF-8
-appears as an unopenable row with its path bytes in hexadecimal.
+supersedes a slower result. Filenames that cannot be represented as UTF-8 are
+shown in hexadecimal; their original bytes are retained for opening and history.
+When the current path is not UTF-8, the path field displays its bytes in
+hexadecimal; type a normal path there to navigate to another location.
 
 The shell choice remains provisional. Real-device checks are still needed for
 focus, VoiceOver, keyboard navigation, Finder handoffs and a disconnected share,

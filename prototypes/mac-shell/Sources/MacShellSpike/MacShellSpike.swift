@@ -4,7 +4,7 @@ import PaneNavigation
 
 private struct Item: Identifiable, Hashable {
     let id: String
-    let path: String?
+    let path: Data
     let directory: Bool
     let name: String
 }
@@ -21,13 +21,25 @@ private final class PaneModel: ObservableObject {
 
     init(path: String) { navigation = PaneNavigation(path: path); reload() }
     func open(_ path: String) { navigation.open(path); reload() }
+    func open(rawPath: Data) { navigation.open(rawPath: rawPath); reload() }
     func back() { guard navigation.canGoBack else { return }; navigation.back(); reload() }
     func forward() { guard navigation.canGoForward else { return }; navigation.forward(); reload() }
-    func up() { open(URL(fileURLWithPath: navigation.path).deletingLastPathComponent().path) }
+    func up() {
+        var path = navigation.rawPath
+        while path.count > 1 && path.last == 47 { path.removeLast() }
+        guard let slash = path.lastIndex(of: 47) else { open("."); return }
+        open(rawPath: Data(path.prefix(max(1, slash))))
+    }
     func activate() {
-        guard let item = items.first(where: { $0.id == selection }), let path = item.path else { return }
-        if item.directory { open(path) }
-        else { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+        guard let item = items.first(where: { $0.id == selection }) else { return }
+        if item.directory { open(rawPath: item.path) }
+        else {
+            var bytes = item.path.map { CChar(bitPattern: $0) } + [0]
+            bytes.withUnsafeMutableBufferPointer { buffer in
+                guard let address = buffer.baseAddress else { return }
+                NSWorkspace.shared.open(URL(fileURLWithFileSystemRepresentation: address, isDirectory: false, relativeTo: nil))
+            }
+        }
     }
 
     func stop() { generation += 1; worker.cancel() }
@@ -42,7 +54,7 @@ private final class PaneModel: ObservableObject {
         let executable = ProcessInfo.processInfo.environment["PAIRFINDER_LIST"]
             ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
                 .appendingPathComponent("target/debug/pairfinder-list").path
-        waiting = worker.submit(executable: executable, path: navigation.path, onStart: { [weak self] in
+        waiting = worker.submit(executable: executable, rawPath: navigation.rawPath, onStart: { [weak self] in
             guard let self, self.generation == request else { return }
             self.waiting = false
         }) { [weak self] result in
@@ -53,11 +65,11 @@ private final class PaneModel: ObservableObject {
             case .success(let data):
                 self.items = data.split(separator: 0).map { record in
                     let bytes = Data(record.dropFirst())
-                    let path = String(data: bytes, encoding: .utf8)
                     let id = bytes.map { String(format: "%02x", $0) }.joined()
-                    let name = path.map { URL(fileURLWithPath: $0).lastPathComponent }
-                        ?? "Cannot display non-UTF-8 filename (path bytes: \(id))"
-                    return Item(id: id, path: path, directory: record.first == 100, name: name)
+                    let component = bytes.split(separator: 47).last.map(Data.init) ?? bytes
+                    let name = String(data: component, encoding: .utf8)
+                        ?? "[non-UTF-8 name: \(component.map { String(format: "%02x", $0) }.joined())]"
+                    return Item(id: id, path: bytes, directory: record.first == 100, name: name)
                 }
             case .failure(let error): self.error = error.localizedDescription
             }
@@ -138,7 +150,7 @@ private struct ShellView: View {
                 Button("Volumes") { model.open("/Volumes") }
                 Button("Refresh") { model.reload() }
             }.padding(.horizontal, 8)
-            PathField(path: model.navigation.path, onOpen: model.open).padding(.horizontal, 8)
+            PathField(path: model.navigation.path, editablePath: String(data: model.navigation.rawPath, encoding: .utf8), onOpen: model.open).padding(.horizontal, 8)
             if model.loading { ProgressView(model.waiting ? "Waiting for previous listing to stop or finish…" : "Loading…").padding(8) }
             if let error = model.error { Text(error).foregroundColor(.red).textSelection(.enabled).padding(8) }
             List(model.items, selection: Binding(get: { model.selection }, set: { model.selection = $0; focus = pane })) { item in
@@ -178,10 +190,13 @@ private struct WindowReader: NSViewRepresentable {
 
 private struct PathField: View {
     let path: String
+    let editablePath: String?
     let onOpen: (String) -> Void
     @State private var text = ""
     var body: some View {
-        TextField("Path", text: $text, onCommit: { onOpen((text as NSString).expandingTildeInPath) })
+        TextField("Path", text: $text, onCommit: {
+            if editablePath != nil || text != path { onOpen((text as NSString).expandingTildeInPath) }
+        })
             .accessibilityLabel("Location path")
             .onAppear { text = path }
             .onChange(of: path) { text = $0 }
