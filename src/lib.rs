@@ -9,6 +9,61 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollisionPolicy {
+    Skip,
+    KeepBoth,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CreateOutcome {
+    Created(PathBuf),
+    Skipped(PathBuf),
+}
+
+/// Create an empty file without replacing an existing directory entry.
+/// The caller is responsible for authorizing and protecting the destination.
+/// This operation does not yet provide undo.
+pub fn create_empty_file(
+    path: impl AsRef<Path>,
+    policy: CollisionPolicy,
+) -> io::Result<CreateOutcome> {
+    let path = path.as_ref();
+    for number in 1..=10_000 {
+        let candidate = if number == 1 {
+            path.to_path_buf()
+        } else {
+            let stem = path.file_stem().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "destination has no filename")
+            })?;
+            let mut name = stem.to_os_string();
+            name.push(format!(" ({number})"));
+            if let Some(extension) = path.extension() {
+                name.push(".");
+                name.push(extension);
+            }
+            path.with_file_name(name)
+        };
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_) => return Ok(CreateOutcome::Created(candidate)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if policy == CollisionPolicy::Skip {
+                    return Ok(CreateOutcome::Skipped(candidate));
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no available destination name",
+    ))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum EntryKind {
     File,

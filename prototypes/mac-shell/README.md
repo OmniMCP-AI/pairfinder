@@ -1,35 +1,52 @@
-# macOS shell spike
+# macOS shell prototype
 
-This is a disposable SwiftUI/AppKit-backed UI experiment, not the file manager.
-It displays two independent lists of 100,000 generated names, a selection in
-each pane, and a collapsible synthetic preview. Tab and arrow-key behavior,
-focus indication and selection should be checked interactively. Toggle preview
-with the button or Shift-Command-P. It does not enumerate files, open files,
-or implement Finder integration.
-
-On a Mac with Xcode installed, from this directory:
+The provisional SwiftUI shell browses two independent filesystem locations using
+the Rust listing core. It is not yet a release-ready application. From the
+repository root, build the adapter and run the shell:
 
 ```sh
-swiftc -parse-as-library -O Sources/MacShellSpike/MacShellSpike.swift -o /tmp/pairfinder-shell-spike
-/tmp/pairfinder-shell-spike
+cargo build --bin pairfinder-list
+swift run --package-path prototypes/mac-shell MacShellSpike
 ```
 
-Close the window or stop the process when finished; remove the binary afterwards.
-The printed first-row time starts at SwiftUI `App` initialization, not process
-launch, and `onAppear` is not proof that a frame was displayed or usable.
-It may print again when the first row reappears after scrolling.
+The shell finds `target/debug/pairfinder-list` relative to the current directory.
+Set `PAIRFINDER_LIST` to an absolute adapter path to run it elsewhere. Each pane
+has an editable path, back and forward history, parent, refresh and `/Volumes`
+buttons. Tab switches panes, arrows move through rows, Return or Command-O opens
+the selection, and Command-Left/Right, Command-Up and Command-R navigate or
+refresh the active pane. Double-click also opens a selection. Directory reads
+run outside the UI process; failures appear in the affected pane. A newer request
+supersedes a slower result. Each filename that cannot be represented as UTF-8
+appears as an unopenable row with its path bytes in hexadecimal.
 
-## Initial evidence and provisional choice
+The shell choice remains provisional. Real-device checks are still needed for
+focus, VoiceOver, keyboard navigation, Finder handoffs and a disconnected share,
+as well as the large-directory performance targets in issue #3. Listing currently
+waits for the complete directory before showing rows. Each pane has at most one
+listing subprocess. When superseded or the window closes, it receives SIGKILL
+and the worker waits to reap it. If the operating system cannot terminate a
+process stuck in filesystem I/O, that pane waits for it before starting the most
+recent request; the other pane remains usable. The shell
+does not yet implement file operations, preview or Finder integration.
 
+After the direct listing process exits, the worker drains currently available
+output without waiting for descendants to close inherited pipes. It stops after
+250 ms or 4 MiB of post-exit output and reports an error if output continues
+past either limit. Descendants are not terminated by the worker; the bundled
+listing adapter does not create them.
+
+## Initial spike evidence and provisional choice
+
+The earlier synthetic-list spike displayed 100,000 generated names in each pane
+and a collapsible synthetic preview; the current shell replaces that experiment.
 On an Apple M4 with 24 GiB RAM, macOS 27.2.1 (26B131), Swift 6.4, the
-optimized source compiled with `swiftc`. One unattended launch reported the
+optimized spike source compiled with `swiftc`. One unattended launch reported the
 first row's `onAppear` at **1.044 s after app initialization**. The process was
 stopped after eight seconds. This single observation is not a benchmark of cold
 launch, first usable frame, scrolling, actual disk listings or the release
 targets. The log contained two `NSTableView` delegate reentrancy warnings;
 their cause and impact remain uninvestigated. `swift build -c release` did not
-finish in the initial attempt and was stopped; the direct compiler build above
-completed successfully.
+finish in the initial attempt and was stopped; the direct compiler build completed.
 
 SwiftUI is the provisional first choice for this macOS-only spike: it keeps
 the shell small and gives access to AppKit where necessary. The spike has not
@@ -48,6 +65,9 @@ cannot be met. Their licensing and distribution implications would need review.
 - Verify independent keyboard focus, selection, preview collapse and VoiceOver
   navigation; investigate the AppKit warnings. Exercise input methods.
 - Implement and test real Finder clipboard and drag-and-drop in both directions,
-  including modifiers and drop conflicts; test dragging into an attachment field.
+  including modifiers and drop conflicts; test dragging a file into an attachment field.
 - Test Open With and document any missing native capability. Record actual
   findings and tradeoffs before a human accepts the shell decision.
+
+Issue #7 remains incomplete until its real-device keyboard, accessibility and
+unreachable-share acceptance checks are performed.
