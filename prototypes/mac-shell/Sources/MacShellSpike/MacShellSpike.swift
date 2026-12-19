@@ -1,6 +1,8 @@
 import AppKit
 import SwiftUI
 import PaneNavigation
+import QuickLookUI
+import UniformTypeIdentifiers
 
 private struct Item: Identifiable, Hashable {
     let id: String
@@ -85,25 +87,44 @@ struct MacShellSpike: App {
 }
 
 private struct ShellView: View {
-    private enum Pane: Hashable { case left, right }
+    private typealias Pane = PreviewPaneFocus.Pane
     @StateObject private var left = PaneModel(path: NSHomeDirectory())
     @StateObject private var right = PaneModel(path: NSHomeDirectory())
     @FocusState private var focus: Pane?
     @State private var keyMonitor: Any?
     @State private var window: NSWindow?
+    @State private var previewOpen = false
+    @State private var lastActive = PreviewPaneFocus()
+    @State private var previewWorker = PreviewWorker()
+
+    private var previewPath: Data? {
+        let model = lastActive.active == .right ? right : left
+        return model.items.first(where: { $0.id == model.selection })?.path
+    }
 
     var body: some View {
         HSplitView {
-            pane("Left", model: left, pane: .left)
-            pane("Right", model: right, pane: .right)
+            HSplitView {
+                pane("Left", model: left, pane: .left)
+                pane("Right", model: right, pane: .right)
+            }
+            if previewOpen {
+                PreviewPane(path: previewPath, worker: previewWorker, close: { previewOpen = false })
+                    .frame(minWidth: 220, idealWidth: 320, maxWidth: 500)
+            }
         }
         .background(WindowReader { window = $0 })
+        .onChange(of: focus) { lastActive.record($0) }
         .onAppear {
             focus = .left
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 guard let window, NSApp.keyWindow === window, event.window === window,
                       Self.isPaneResponder(window.firstResponder), let active = focus else { return event }
                 let model = active == .left ? left : right
+                if event.keyCode == 49 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
+                    previewOpen.toggle()
+                    return nil
+                }
                 if event.keyCode == 48 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.shift).isEmpty {
                     focus = active == .left ? .right : .left
                     return nil
@@ -127,6 +148,7 @@ private struct ShellView: View {
             keyMonitor = nil
             left.stop()
             right.stop()
+            previewWorker.cancel()
         }
     }
 
@@ -153,7 +175,7 @@ private struct ShellView: View {
             PathField(path: model.navigation.path, editablePath: String(data: model.navigation.rawPath, encoding: .utf8), onOpen: model.open).padding(.horizontal, 8)
             if model.loading { ProgressView(model.waiting ? "Waiting for previous listing to stop or finish…" : "Loading…").padding(8) }
             if let error = model.error { Text(error).foregroundColor(.red).textSelection(.enabled).padding(8) }
-            List(model.items, selection: Binding(get: { model.selection }, set: { model.selection = $0; focus = pane })) { item in
+            List(model.items, selection: Binding(get: { model.selection }, set: { model.selection = $0; lastActive.record(pane); focus = pane })) { item in
                 HStack {
                     Image(systemName: item.directory ? "folder" : "doc")
                     Text(item.name)
@@ -168,6 +190,83 @@ private struct ShellView: View {
         .padding(.vertical, 8)
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(focus == pane ? Color.accentColor : Color.clear, lineWidth: 3))
         .frame(minWidth: 250, maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct PreviewPane: View {
+    let path: Data?
+    let worker: PreviewWorker
+    let close: () -> Void
+    @State private var details: PreviewDetails?
+    @State private var error: String?
+    @State private var loading = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Preview").font(.headline)
+                Spacer()
+                Button("Close", action: close)
+            }
+            if loading {
+                ProgressView("Loading preview…")
+            } else if let error {
+                Text("Preview unavailable: \(error)").textSelection(.enabled)
+            } else if let details {
+                Text(details.name).font(.headline).lineLimit(2).textSelection(.enabled)
+                if let size = details.size, !details.isDirectory {
+                    Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+                }
+                if let modified = details.modified {
+                    Text("Modified \(modified.formatted(date: .abbreviated, time: .shortened))")
+                }
+                if supportsPreview(details) {
+                    QuickLookView(url: details.url)
+                } else {
+                    Text(details.isDirectory ? "Folder preview is unavailable." : "No preview is available for this file type.")
+                    Spacer()
+                }
+            } else {
+                Text("Select a file to preview.")
+                Spacer()
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear { load(path) }
+        .onChange(of: path) { load($0) }
+        .onDisappear { worker.cancel() }
+    }
+
+    private func load(_ path: Data?) {
+        worker.cancel()
+        details = nil
+        error = nil
+        guard let path else { loading = false; return }
+        loading = true
+        worker.submit(rawPath: path) { result in
+            loading = false
+            switch result {
+            case .success(let value): details = value
+            case .failure(let failure): error = failure.localizedDescription
+            }
+        }
+    }
+
+    private func supportsPreview(_ details: PreviewDetails) -> Bool {
+        guard !details.isDirectory,
+              let type = UTType(filenameExtension: details.url.pathExtension) else { return false }
+        return type.conforms(to: .text) || type.conforms(to: .image) || type.conforms(to: .pdf) || type.conforms(to: .audiovisualContent)
+    }
+}
+
+private struct QuickLookView: NSViewRepresentable {
+    let url: URL
+    func makeNSView(context: Context) -> QLPreviewView {
+        QLPreviewView(frame: .zero, style: .normal)!
+    }
+    func updateNSView(_ view: QLPreviewView, context: Context) {
+        view.previewItem = url as NSURL
     }
 }
 
