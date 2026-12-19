@@ -31,7 +31,7 @@ struct PurposeSheet: View {
                 Button("Forget this tree") { run("forget") }.disabled(busy)
                 Spacer()
                 Button("Close") { dismiss() }
-                Button("Save") { run("set") }.disabled(busy || purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Save") { run("set") }.disabled(busy || purpose.utf8.count > 100_000 || purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding().frame(width: 540)
