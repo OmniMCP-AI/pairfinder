@@ -3,5 +3,8 @@ name = "pairfinder-core"
 version = "0.1.0"
 edition = "2021"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [dev-dependencies]
 tempfile = "3"

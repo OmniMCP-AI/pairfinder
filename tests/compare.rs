@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, UNIX_EPOCH};
 
 #[test]
-fn equal_metadata_is_unverified_until_bytes_are_checked() -> std::io::Result<()> {
+fn equal_metadata_reports_unsupported_byte_verification() -> std::io::Result<()> {
     let left = tempfile::tempdir()?;
     let right = tempfile::tempdir()?;
     let timestamp = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
@@ -23,7 +23,11 @@ fn equal_metadata_is_unverified_until_bytes_are_checked() -> std::io::Result<()>
     assert_eq!(result.entries[0].status, CompareStatus::Unverified);
     options.verify_contents = true;
     let result = compare_directories(left.path(), right.path(), &options, &cancel);
-    assert_eq!(result.entries[0].status, CompareStatus::Differs);
+    assert_eq!(
+        result.entries[0].status,
+        CompareStatus::VerificationUnsupported
+    );
+    assert!(!result.complete);
     Ok(())
 }
 
