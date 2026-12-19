@@ -15,6 +15,20 @@ fn access_requires_an_explicit_grant_and_can_be_revoked() -> std::io::Result<()>
 }
 
 #[test]
+fn grant_can_be_revoked_after_root_is_removed() -> std::io::Result<()> {
+    let parent = tempfile::tempdir()?;
+    let root = parent.path().join("root");
+    fs::create_dir(&root)?;
+    let access = Access::default();
+    access.grant(&root, true)?;
+    fs::remove_dir(&root)?;
+    access.revoke(&root)?;
+    fs::create_dir(&root)?;
+    assert!(access.list(&root, 1).is_err());
+    Ok(())
+}
+
+#[test]
 fn content_requires_a_separate_grant_and_is_bounded() -> std::io::Result<()> {
     let tree = tempfile::tempdir()?;
     let file = tree.path().join("note.txt");
@@ -24,5 +38,49 @@ fn content_requires_a_separate_grant_and_is_bounded() -> std::io::Result<()> {
     assert!(access.preview(&file, 5).is_err());
     access.grant(tree.path(), true)?;
     assert_eq!(access.preview(&file, 5)?, b"hello");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_rejects_a_fifo() -> std::io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let fifo = tree.path().join("pipe");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status()?.success());
+    let access = Access::default();
+    access.grant(tree.path(), true)?;
+    assert_eq!(access.preview(&fifo, 10).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    Ok(())
+}
+
+#[test]
+fn search_is_bounded_and_cancellable() -> std::io::Result<()> {
+    use std::sync::atomic::AtomicBool;
+    let tree = tempfile::tempdir()?;
+    fs::write(tree.path().join("one.txt"), "1")?;
+    fs::write(tree.path().join("two.txt"), "2")?;
+    let access = Access::default();
+    access.grant(tree.path(), false)?;
+    assert_eq!(access.search(tree.path(), ".txt", 1, &AtomicBool::new(false))?.entries.len(), 1);
+    assert_eq!(access.search(tree.path(), ".txt", 10, &AtomicBool::new(true)).unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn outside_paths_and_symlink_escapes_are_denied() -> std::io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir()?;
+    let outside = tempfile::tempdir()?;
+    fs::write(outside.path().join("secret"), "secret")?;
+    symlink(outside.path(), root.path().join("escape"))?;
+    let access = Access::default();
+    access.grant(root.path(), true)?;
+    assert!(access.list(outside.path(), 10).is_err());
+    assert_eq!(access.list(outside.path().join("missing"), 10).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(access.list(root.path().join("escape"), 10).is_err());
+    assert!(access.preview(root.path().join("escape/secret"), 10).is_err());
+    let search = access.search(root.path(), "secret", 10, &std::sync::atomic::AtomicBool::new(false))?;
+    assert!(search.entries.is_empty());
     Ok(())
 }

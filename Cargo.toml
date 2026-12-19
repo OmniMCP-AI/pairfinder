@@ -5,6 +5,11 @@ edition = "2021"
 
 [dependencies]
 cap-std = "4"
+libc = "0.2"
+rmcp = { version = "3.16", default-features = false, features = ["server", "client", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util"] }
 
 [dev-dependencies]
 tempfile = "3"
