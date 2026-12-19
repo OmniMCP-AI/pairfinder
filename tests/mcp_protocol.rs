@@ -96,3 +96,54 @@ async fn client_can_see_when_a_list_is_truncated() {
     client.cancel().await.unwrap();
     running.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn preview_stops_before_an_incomplete_utf8_character() {
+    let tree = tempfile::tempdir().unwrap();
+    let file = tree.path().join("unicode.txt");
+    std::fs::write(&file, "a€b").unwrap();
+    let access = Arc::new(Access::default());
+    access.grant(tree.path(), true).unwrap();
+    let (server_io, client_io) = tokio::io::duplex(8192);
+    let server = tokio::spawn(async move { Server::new(access).serve(server_io).await.unwrap() });
+    let client = ().serve(client_io).await.unwrap();
+    let running = server.await.unwrap();
+    let args = serde_json::json!({"path": file.to_str().unwrap(), "limit": 3});
+    let result = client
+        .call_tool(
+            CallToolRequestParams::new("preview").with_arguments(args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    assert_ne!(result.is_error, Some(true));
+    assert_eq!(result.content[0].as_text().unwrap().text, "a");
+    client.cancel().await.unwrap();
+    running.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn client_receives_busy_when_worker_capacity_is_exhausted() {
+    let tree = tempfile::tempdir().unwrap();
+    let access = Arc::new(Access::default());
+    access.grant(tree.path(), false).unwrap();
+    let (server_io, client_io) = tokio::io::duplex(8192);
+    let server = tokio::spawn(async move {
+        Server::with_capacity(access, 0)
+            .serve(server_io)
+            .await
+            .unwrap()
+    });
+    let client = ().serve(client_io).await.unwrap();
+    let running = server.await.unwrap();
+    let args = serde_json::json!({"path": tree.path().to_str().unwrap(), "limit": 1});
+    let result = client
+        .call_tool(
+            CallToolRequestParams::new("list").with_arguments(args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.is_error, Some(true));
+    assert!(result.content[0].as_text().unwrap().text.contains("busy"));
+    client.cancel().await.unwrap();
+    running.cancel().await.unwrap();
+}

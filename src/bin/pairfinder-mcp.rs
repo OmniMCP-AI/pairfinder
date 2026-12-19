@@ -13,7 +13,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.next() != Some(OsString::from("--root")) {
         return Err("usage: pairfinder-mcp --root PATH [--allow-content]".into());
     }
-    let root = args.next().ok_or("missing root")?;
+    let root = std::path::PathBuf::from(args.next().ok_or("missing root")?);
     let content = match args.next() {
         None => false,
         Some(flag) if flag == "--allow-content" => true,
@@ -23,12 +23,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("too many arguments".into());
     }
     let access = Arc::new(Access::default());
-    access.grant(root, content)?;
-    Server::new(access)
+    access.grant(&root, content)?;
+    let mut revoke_signal =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
+    let service = Server::new(access.clone())
         .serve(rmcp::transport::stdio())
-        .await?
-        .waiting()
         .await?;
+    let signal_task = tokio::spawn(async move {
+        if revoke_signal.recv().await.is_some() {
+            let _ = access.revoke(root);
+        }
+    });
+    let result = service.waiting().await;
+    signal_task.abort();
+    result?;
     Ok(())
 }
 

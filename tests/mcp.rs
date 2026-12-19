@@ -29,6 +29,69 @@ fn grant_can_be_revoked_after_root_is_removed() -> std::io::Result<()> {
 }
 
 #[test]
+fn conflicting_overlapping_grants_are_rejected() -> std::io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let child = tree.path().join("child");
+    fs::create_dir(&child)?;
+    let access = Access::default();
+    access.grant(tree.path(), true)?;
+    assert_eq!(
+        access.grant(&child, false).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    access.revoke(tree.path())?;
+    access.grant(&child, false)?;
+    assert_eq!(
+        access.grant(tree.path(), true).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    Ok(())
+}
+
+#[test]
+fn revocation_does_not_wait_for_a_paused_search() -> std::io::Result<()> {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    };
+    use std::time::Duration;
+    let tree = tempfile::tempdir()?;
+    let access = Arc::new(Access::default());
+    access.grant(tree.path(), false)?;
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
+    let search_access = access.clone();
+    let root = tree.path().to_path_buf();
+    let search = std::thread::spawn(move || {
+        let first = AtomicBool::new(true);
+        search_access.search_with(root, "", 10, || {
+            if first.swap(false, Ordering::SeqCst) {
+                entered_tx.send(()).unwrap();
+                resume_rx.recv().unwrap();
+            }
+            false
+        })
+    });
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (revoked_tx, revoked_rx) = mpsc::channel();
+    let revoke_access = access.clone();
+    let root = tree.path().to_path_buf();
+    let revoke = std::thread::spawn(move || {
+        revoked_tx.send(revoke_access.revoke(root)).unwrap();
+    });
+    let completed = revoked_rx.recv_timeout(Duration::from_millis(500));
+    resume_tx.send(()).unwrap();
+    let result = search.join().unwrap();
+    revoke.join().unwrap();
+    assert!(completed.unwrap().is_ok());
+    assert_eq!(
+        result.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    Ok(())
+}
+
+#[test]
 fn content_requires_a_separate_grant_and_is_bounded() -> std::io::Result<()> {
     let tree = tempfile::tempdir()?;
     let file = tree.path().join("note.txt");

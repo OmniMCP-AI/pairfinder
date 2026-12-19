@@ -25,12 +25,20 @@ pub struct SearchRequest {
 #[derive(Clone)]
 pub struct Server {
     access: Arc<Access>,
+    slots: Arc<tokio::sync::Semaphore>,
 }
 
 #[tool_router]
 impl Server {
     pub fn new(access: Arc<Access>) -> Self {
-        Self { access }
+        Self::with_capacity(access, 4)
+    }
+
+    pub fn with_capacity(access: Arc<Access>, capacity: usize) -> Self {
+        Self {
+            access,
+            slots: Arc::new(tokio::sync::Semaphore::new(capacity.min(4))),
+        }
     }
 
     #[tool(description = "List names in a granted directory, bounded to 1000 entries")]
@@ -39,8 +47,13 @@ impl Server {
         Parameters(args): Parameters<PathRequest>,
         ctx: RequestContext<RoleServer>,
     ) -> CallToolResult {
+        let permit = match self.slots.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => return render(Err("server busy".into())),
+        };
         let access = self.access.clone();
         let result = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             access.list_with(args.path, args.limit, || ctx.ct.is_cancelled())
         })
         .await;
@@ -63,8 +76,13 @@ impl Server {
         Parameters(args): Parameters<SearchRequest>,
         ctx: RequestContext<RoleServer>,
     ) -> CallToolResult {
+        let permit = match self.slots.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => return render(Err("server busy".into())),
+        };
         let access = self.access.clone();
         let result = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             access.search_with(args.path, &args.query, args.limit, || ctx.ct.is_cancelled())
         })
         .await;
@@ -87,8 +105,14 @@ impl Server {
         Parameters(args): Parameters<PathRequest>,
         ctx: RequestContext<RoleServer>,
     ) -> CallToolResult {
+        let permit = match self.slots.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => return render(Err("server busy".into())),
+        };
         let access = self.access.clone();
+        let limit = args.limit.min(65536);
         let result = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             access.preview_with(args.path, args.limit, || ctx.ct.is_cancelled())
         })
         .await;
@@ -96,8 +120,21 @@ impl Server {
             result
                 .map_err(|e| e.to_string())
                 .and_then(|r| r.map_err(|e| e.to_string()))
-                .and_then(|v| String::from_utf8(v).map_err(|e| e.to_string())),
+                .and_then(|v| decode_preview(v, limit)),
         )
+    }
+}
+
+fn decode_preview(bytes: Vec<u8>, limit: usize) -> Result<String, String> {
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(text),
+        Err(error)
+            if error.utf8_error().error_len().is_none() && error.as_bytes().len() == limit =>
+        {
+            let end = error.utf8_error().valid_up_to();
+            Ok(String::from_utf8(error.into_bytes()[..end].to_vec()).expect("UTF-8 prefix"))
+        }
+        Err(error) => Err(error.to_string()),
     }
 }
 

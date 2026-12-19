@@ -54,6 +54,24 @@ async fn explicit_root_enables_a_stdio_client() {
         .await
         .unwrap();
     assert_eq!(preview.is_error, Some(true));
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGUSR1) }, 0);
+    let args = serde_json::json!({"path": tree.path().to_str().unwrap(), "limit": 5});
+    let mut denied = false;
+    for _ in 0..100 {
+        let result = client
+            .call_tool(
+                CallToolRequestParams::new("list")
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        if result.is_error == Some(true) {
+            denied = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(denied, "grant was not revoked");
     client.cancel().await.unwrap();
     drop(child);
     #[cfg(unix)]

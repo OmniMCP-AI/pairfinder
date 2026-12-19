@@ -4,7 +4,9 @@ This work is incomplete and must not be treated as a security boundary or releas
 Run the host explicitly with `pairfinder-mcp --root PATH` to grant metadata access
 to one local root over standard input and output. Add `--allow-content` only when
 content preview is authorized. Nothing starts the host automatically. Stopping the
-process revokes its grant; an embedding application can also call `Access::revoke`.
+process revokes its grant; on Unix, sending it `SIGUSR1` also revokes the grant
+while keeping the connection open. An embedding application can call `Access::revoke`.
+Overlapping roots are rejected to prevent conflicting content permissions.
 
 The server advertises list, filename search, and UTF-8 preview on Unix. It does
 not offer writes, disk usage, or duplicate detection. Listings and searches report
@@ -12,8 +14,10 @@ whether they were truncated; list and result counts are capped at 1,000, search
 visits at most 10,000 entries and 64 directory levels, and preview reads at most
 65,536 bytes. Search does not descend into symlinks. A cancelled request is checked
 between directory entries or preview chunks, but cannot interrupt a filesystem
-operation already blocked in the kernel. Operations hold the grant lock until they
-finish, so revocation can wait for an in-flight operation.
+operation already blocked in the kernel. Revocation invalidates an in-flight grant;
+workers check it between operations, but cannot interrupt a blocked system call.
+At most four blocking operations are admitted per server; further calls receive a
+busy error. The permit stays held until the worker exits, even after cancellation.
 
 Preview first checks the path and then opens it relative to the granted directory
 with `O_NONBLOCK`, checks the opened descriptor is a regular file, and only then

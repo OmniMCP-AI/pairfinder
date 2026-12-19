@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
 };
 
@@ -17,11 +17,12 @@ struct Grant {
     dir: Dir,
     content: bool,
     requested: PathBuf,
+    active: AtomicBool,
 }
 
 #[derive(Default)]
 pub struct Access {
-    roots: Mutex<HashMap<PathBuf, Grant>>,
+    roots: Mutex<HashMap<PathBuf, Arc<Grant>>>,
 }
 
 #[derive(Debug)]
@@ -45,35 +46,84 @@ fn authorized_path(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     })
 }
 
+fn check(grant: &Grant, cancelled: &impl Fn() -> bool) -> io::Result<()> {
+    let was_cancelled = cancelled();
+    if !grant.active.load(Ordering::Acquire) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "grant revoked",
+        ));
+    }
+    if was_cancelled {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+    }
+    Ok(())
+}
+
 impl Access {
     pub fn grant(&self, root: impl AsRef<Path>, content: bool) -> io::Result<()> {
         let requested = absolute(root.as_ref())?;
         let root = fs::canonicalize(&requested)?;
         let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
-        self.roots.lock().unwrap().insert(
+        let mut roots = self.roots.lock().unwrap();
+        if roots.keys().any(|existing| {
+            existing != &root && (root.starts_with(existing) || existing.starts_with(&root))
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "overlapping grants are not supported",
+            ));
+        }
+        if let Some(previous) = roots.insert(
             root,
-            Grant {
+            Arc::new(Grant {
                 dir,
                 content,
                 requested,
-            },
-        );
+                active: AtomicBool::new(true),
+            }),
+        ) {
+            previous.active.store(false, Ordering::Release);
+        }
         Ok(())
     }
 
     pub fn revoke(&self, root: impl AsRef<Path>) -> io::Result<()> {
         let requested = absolute(root.as_ref())?;
-        let mut roots = self.roots.lock().unwrap();
-        if let Some(key) = roots
-            .iter()
-            .find(|(_, grant)| grant.requested == requested)
-            .map(|(key, _)| key.clone())
         {
-            roots.remove(&key);
-        } else if let Ok(key) = fs::canonicalize(requested) {
-            roots.remove(&key);
+            let mut roots = self.roots.lock().unwrap();
+            if let Some(key) = roots
+                .iter()
+                .find(|(_, grant)| grant.requested == requested)
+                .map(|(key, _)| key.clone())
+            {
+                if let Some(grant) = roots.remove(&key) {
+                    grant.active.store(false, Ordering::Release);
+                }
+                return Ok(());
+            }
+        }
+        if let Ok(key) = fs::canonicalize(requested) {
+            if let Some(grant) = self.roots.lock().unwrap().remove(&key) {
+                grant.active.store(false, Ordering::Release);
+            }
         }
         Ok(())
+    }
+
+    fn resolve(&self, path: impl AsRef<Path>) -> io::Result<(PathBuf, PathBuf, Arc<Grant>)> {
+        let path = authorized_path(path)?;
+        let roots = self.roots.lock().unwrap();
+        let (root, grant) = roots
+            .iter()
+            .find(|(root, _)| path.starts_with(root))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "path unavailable or outside granted roots",
+                )
+            })?;
+        Ok((path.clone(), root.clone(), grant.clone()))
     }
 
     pub fn list(&self, path: impl AsRef<Path>, limit: usize) -> io::Result<Vec<PathBuf>> {
@@ -86,21 +136,12 @@ impl Access {
         limit: usize,
         cancelled: impl Fn() -> bool,
     ) -> io::Result<ListResult> {
-        let roots = self.roots.lock().unwrap();
         if cancelled() {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
         }
-        let path = authorized_path(path)?;
-        let (root, grant) = roots
-            .iter()
-            .find(|(root, _)| path.starts_with(root))
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "path unavailable or outside granted roots",
-                )
-            })?;
-        let relative = path.strip_prefix(root).unwrap();
+        let (path, root, grant) = self.resolve(path)?;
+        check(&grant, &cancelled)?;
+        let relative = path.strip_prefix(&root).unwrap();
         let mut result = Vec::new();
         for entry in grant
             .dir
@@ -111,9 +152,7 @@ impl Access {
             })?
             .entries()?
         {
-            if cancelled() {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-            }
+            check(&grant, &cancelled)?;
             let entry = entry?;
             if result.len() == limit.min(1000) {
                 return Ok(ListResult {
@@ -123,6 +162,7 @@ impl Access {
             }
             result.push(path.join(entry.file_name()));
         }
+        check(&grant, &cancelled)?;
         Ok(ListResult {
             entries: result,
             truncated: false,
@@ -139,26 +179,15 @@ impl Access {
         self.search_with(path, query, limit, || cancelled.load(Ordering::Relaxed))
     }
 
-    pub(crate) fn search_with(
+    pub fn search_with(
         &self,
         path: impl AsRef<Path>,
         query: &str,
         limit: usize,
         cancelled: impl Fn() -> bool,
     ) -> io::Result<SearchResult> {
-        let roots = self.roots.lock().unwrap();
-        let path = authorized_path(path)?;
-        let (root, grant) = roots
-            .iter()
-            .filter(|(root, _)| path.starts_with(root))
-            .max_by_key(|(root, _)| root.components().count())
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "path unavailable or outside granted roots",
-                )
-            })?;
-        let relative = path.strip_prefix(root).unwrap();
+        let (path, root, grant) = self.resolve(path)?;
+        let relative = path.strip_prefix(&root).unwrap();
         let mut pending = vec![(
             if relative.as_os_str().is_empty() {
                 PathBuf::from(".")
@@ -170,13 +199,9 @@ impl Access {
         let mut entries = Vec::new();
         let mut scanned = 0usize;
         while let Some((directory, depth)) = pending.pop() {
-            if cancelled() {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-            }
+            check(&grant, &cancelled)?;
             for entry in grant.dir.open_dir(&directory)?.entries()? {
-                if cancelled() {
-                    return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-                }
+                check(&grant, &cancelled)?;
                 if scanned == 10_000 || entries.len() == limit.min(1000) {
                     return Ok(SearchResult {
                         entries,
@@ -202,6 +227,7 @@ impl Access {
                 }
             }
         }
+        check(&grant, &cancelled)?;
         Ok(SearchResult {
             entries,
             truncated: false,
@@ -230,28 +256,18 @@ impl Access {
         limit: usize,
         cancelled: impl Fn() -> bool,
     ) -> io::Result<Vec<u8>> {
-        let roots = self.roots.lock().unwrap();
         if cancelled() {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
         }
-        let path = authorized_path(path)?;
-        let (root, grant) = roots
-            .iter()
-            .filter(|(root, _)| path.starts_with(root))
-            .max_by_key(|(root, _)| root.components().count())
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "path unavailable or outside granted roots",
-                )
-            })?;
+        let (path, root, grant) = self.resolve(path)?;
+        check(&grant, &cancelled)?;
         if !grant.content {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "content access not granted",
             ));
         }
-        let relative = path.strip_prefix(root).unwrap();
+        let relative = path.strip_prefix(&root).unwrap();
         if !grant.dir.metadata(relative)?.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -275,18 +291,14 @@ impl Access {
         let mut file = file.take(limit.min(65536) as u64);
         let mut chunk = [0u8; 8192];
         loop {
-            if cancelled() {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-            }
+            check(&grant, &cancelled)?;
             let n = file.read(&mut chunk)?;
             if n == 0 {
                 break;
             }
             bytes.extend_from_slice(&chunk[..n]);
         }
-        if cancelled() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-        }
+        check(&grant, &cancelled)?;
         Ok(bytes)
     }
 
