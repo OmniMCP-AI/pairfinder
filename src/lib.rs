@@ -1,5 +1,7 @@
 //! Portable filesystem operations for PairFinder.
 
+pub mod mcp;
+
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
