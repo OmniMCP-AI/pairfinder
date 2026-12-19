@@ -90,6 +90,17 @@ check before release.
 
 ## Contributing
 
+The portable Rust core can be tested with `cargo test` from the repository root. Its
+directory listing returns direct children in native filename order, with paths and metadata;
+directory read errors are returned to the caller and per-entry metadata errors stay with the
+entry. Symlinks are listed without following them. The tests use disposable directories,
+controlled timestamps and permission checks; CI runs them on Linux and macOS.
+
+The native shell can call `pairfinder_core::list_directory` through a small platform adapter:
+pass the selected filesystem path to the core, then map each entry and any I/O error into the
+shell's presentation model. Keep native UI and OS handoffs in that adapter or shell, outside the
+portable core.
+
 Start with [docs/ROADMAP.md](docs/ROADMAP.md) to see what is unblocked, then the spec. The core/UI split is deliberate: behaviour changes belong in
 the core crate so they become testable and portable to other platforms.
 
