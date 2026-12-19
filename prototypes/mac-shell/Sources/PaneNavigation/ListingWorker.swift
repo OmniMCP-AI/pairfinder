@@ -1,0 +1,173 @@
+import Foundation
+import Darwin
+
+public final class ListingWorker {
+    private typealias Request = (Int, String, String, () -> Void, (Result<Data, Error>) -> Void)
+    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "pairfinder.listing", qos: .userInitiated)
+    private var pending: Request?
+    private var generation = 0
+    private var active: pid_t?
+    private var running = false
+
+    public init() {}
+
+    @discardableResult
+    public func submit(executable: String, path: String, onStart: @escaping () -> Void = {}, completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
+        lock.lock()
+        generation += 1
+        pending = (generation, executable, path, onStart, completion)
+        let waiting = running
+        if !running {
+            running = true
+            queue.async { self.run() }
+        }
+        if let active { kill(active, SIGKILL) }
+        lock.unlock()
+        return waiting
+    }
+
+    public func cancel() {
+        lock.lock()
+        generation += 1
+        pending = nil
+        if let active { kill(active, SIGKILL) }
+        lock.unlock()
+    }
+
+    private func run() {
+        while true {
+            lock.lock()
+            guard let request = pending else {
+                running = false
+                lock.unlock()
+                return
+            }
+            pending = nil
+            lock.unlock()
+            let result: Result<Data, Error>
+            do { result = .success(try execute(request)) }
+            catch { result = .failure(error) }
+            lock.lock()
+            let current = generation == request.0
+            lock.unlock()
+            if current { DispatchQueue.main.async { request.4(result) } }
+        }
+    }
+
+    private func execute(_ request: Request) throws -> Data {
+        var out: [Int32] = [0, 0]
+        var err: [Int32] = [0, 0]
+        guard pipe(&out) == 0 else { throw posixError(errno) }
+        guard pipe(&err) == 0 else {
+            let code = errno
+            close(out[0]); close(out[1])
+            throw posixError(code)
+        }
+        for fd in [out[0], out[1], err[0], err[1]] {
+            if fcntl(fd, F_SETFD, FD_CLOEXEC) == -1 {
+                let code = errno
+                close(out[0]); close(out[1]); close(err[0]); close(err[1])
+                throw posixError(code)
+            }
+        }
+        defer { close(out[0]); close(err[0]) }
+        var actions: posix_spawn_file_actions_t?
+        var code = posix_spawn_file_actions_init(&actions)
+        let actionsInitialized = code == 0
+        if code == 0 { code = posix_spawn_file_actions_adddup2(&actions, out[1], STDOUT_FILENO) }
+        if code == 0 { code = posix_spawn_file_actions_adddup2(&actions, err[1], STDERR_FILENO) }
+        for fd in [out[0], out[1], err[0], err[1]] where code == 0 {
+            code = posix_spawn_file_actions_addclose(&actions, fd)
+        }
+        let executable = strdup(request.1)!
+        let argument = strdup(request.2)!
+        let environment = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)")! }
+        defer { free(executable); free(argument); environment.forEach { free($0) } }
+        var argv: [UnsafeMutablePointer<CChar>?] = [executable, argument, nil]
+        var envp: [UnsafeMutablePointer<CChar>?] = environment.map { $0 } + [nil]
+        var pid: pid_t = 0
+        var attributes: posix_spawnattr_t?
+        let attributeCode = posix_spawnattr_init(&attributes)
+        if code == 0 { code = attributeCode }
+        if code == 0 { code = posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) }
+        if code == 0 { code = posix_spawn(&pid, executable, &actions, &attributes, &argv, &envp) }
+        if attributeCode == 0 { posix_spawnattr_destroy(&attributes) }
+        if actionsInitialized { posix_spawn_file_actions_destroy(&actions) }
+        close(out[1]); close(err[1])
+        guard code == 0 else { throw posixError(code) }
+
+        lock.lock()
+        active = pid
+        let started = generation == request.0
+        if !started { kill(pid, SIGKILL) }
+        lock.unlock()
+        if started { DispatchQueue.main.async { request.3() } }
+
+        var descriptors = [pollfd(fd: out[0], events: Int16(POLLIN), revents: 0), pollfd(fd: err[0], events: Int16(POLLIN), revents: 0)]
+        var buffers = [Data(), Data()]
+        var status: Int32 = 0
+        var exited = false
+        var waitError: Int32 = 0
+        var ioError: Int32 = 0
+        var postExitDeadline: TimeInterval = 0
+        var postExitBytes = 0
+        var excessOutput = false
+        while !exited || descriptors.contains(where: { $0.fd >= 0 }) {
+            if !exited {
+                lock.lock()
+                let waited = waitpid(pid, &status, WNOHANG)
+                if waited == pid || (waited < 0 && errno != EINTR) {
+                    if waited < 0 { waitError = errno }
+                    active = nil
+                    exited = true
+                    postExitDeadline = ProcessInfo.processInfo.systemUptime + 0.25
+                }
+                lock.unlock()
+            }
+            if exited && !descriptors.contains(where: { $0.fd >= 0 }) { break }
+            if exited && ProcessInfo.processInfo.systemUptime >= postExitDeadline {
+                excessOutput = true
+                break
+            }
+            let ready = poll(&descriptors, nfds_t(descriptors.count), exited ? 0 : 100)
+            if ready > 0 {
+                for index in descriptors.indices where descriptors[index].fd >= 0 && descriptors[index].revents != 0 {
+                    var bytes = [UInt8](repeating: 0, count: 16_384)
+                    let count = read(descriptors[index].fd, &bytes, bytes.count)
+                    if count > 0 {
+                        buffers[index].append(contentsOf: bytes.prefix(count))
+                        if exited { postExitBytes += count }
+                    }
+                    else if count == 0 || errno != EINTR { descriptors[index].fd = -1 }
+                }
+                if exited && (postExitBytes > 4_194_304 || ProcessInfo.processInfo.systemUptime >= postExitDeadline) {
+                    excessOutput = true
+                    break
+                }
+            } else if ready == 0 && exited {
+                break
+            } else if ready < 0 && errno != EINTR {
+                ioError = errno
+                lock.lock()
+                if let active { kill(active, SIGKILL) }
+                lock.unlock()
+                for index in descriptors.indices { descriptors[index].fd = -1 }
+            }
+        }
+        if waitError != 0 { throw posixError(waitError) }
+        if ioError != 0 { throw posixError(ioError) }
+        if excessOutput {
+            throw NSError(domain: "PairFinder", code: 1, userInfo: [NSLocalizedDescriptionKey: "Listing output continued after the listing process exited."])
+        }
+        guard status == 0 else {
+            let message = String(data: buffers[1], encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NSError(domain: "PairFinder", code: Int(status), userInfo: [NSLocalizedDescriptionKey: message?.isEmpty == false ? message! : "Unable to read this location."])
+        }
+        return buffers[0]
+    }
+
+    private func posixError(_ code: Int32) -> Error {
+        NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+    }
+}

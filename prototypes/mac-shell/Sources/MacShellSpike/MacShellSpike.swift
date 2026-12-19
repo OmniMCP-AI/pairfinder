@@ -1,80 +1,189 @@
+import AppKit
 import SwiftUI
+import PaneNavigation
 
-private let launchTime = ProcessInfo.processInfo.systemUptime
+private struct Item: Identifiable, Hashable {
+    let id: String
+    let path: String?
+    let directory: Bool
+    let name: String
+}
+
+private final class PaneModel: ObservableObject {
+    @Published var navigation: PaneNavigation
+    @Published var items: [Item] = []
+    @Published var selection: String?
+    @Published var error: String?
+    @Published var loading = false
+    @Published var waiting = false
+    private var generation = 0
+    private let worker = ListingWorker()
+
+    init(path: String) { navigation = PaneNavigation(path: path); reload() }
+    func open(_ path: String) { navigation.open(path); reload() }
+    func back() { guard navigation.canGoBack else { return }; navigation.back(); reload() }
+    func forward() { guard navigation.canGoForward else { return }; navigation.forward(); reload() }
+    func up() { open(URL(fileURLWithPath: navigation.path).deletingLastPathComponent().path) }
+    func activate() {
+        guard let item = items.first(where: { $0.id == selection }), let path = item.path else { return }
+        if item.directory { open(path) }
+        else { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+    }
+
+    func stop() { generation += 1; worker.cancel() }
+
+    func reload() {
+        generation += 1
+        let request = generation
+        loading = true
+        error = nil
+        items = []
+        selection = nil
+        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_LIST"]
+            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("target/debug/pairfinder-list").path
+        waiting = worker.submit(executable: executable, path: navigation.path, onStart: { [weak self] in
+            guard let self, self.generation == request else { return }
+            self.waiting = false
+        }) { [weak self] result in
+            guard let self, self.generation == request else { return }
+            self.loading = false
+            self.waiting = false
+            switch result {
+            case .success(let data):
+                self.items = data.split(separator: 0).map { record in
+                    let bytes = Data(record.dropFirst())
+                    let path = String(data: bytes, encoding: .utf8)
+                    let id = bytes.map { String(format: "%02x", $0) }.joined()
+                    let name = path.map { URL(fileURLWithPath: $0).lastPathComponent }
+                        ?? "Cannot display non-UTF-8 filename (path bytes: \(id))"
+                    return Item(id: id, path: path, directory: record.first == 100, name: name)
+                }
+            case .failure(let error): self.error = error.localizedDescription
+            }
+        }
+    }
+}
 
 @main
 struct MacShellSpike: App {
-    init() { _ = launchTime }
-
     var body: some Scene {
-        WindowGroup("PairFinder shell spike") {
-            ShellView()
-                .frame(minWidth: 700, minHeight: 400)
-        }
+        WindowGroup("PairFinder") { ShellView().frame(minWidth: 700, minHeight: 400) }
     }
 }
 
 private struct ShellView: View {
-    @State private var leftSelection: Int? = 0
-    @State private var rightSelection: Int? = 0
-    @State private var showPreview = true
-    @FocusState private var focusedPane: Pane?
-
     private enum Pane: Hashable { case left, right }
+    @StateObject private var left = PaneModel(path: NSHomeDirectory())
+    @StateObject private var right = PaneModel(path: NSHomeDirectory())
+    @FocusState private var focus: Pane?
+    @State private var keyMonitor: Any?
+    @State private var window: NSWindow?
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("100,000 synthetic rows per pane")
-                Spacer()
-                Button(showPreview ? "Hide Preview" : "Show Preview") {
-                    showPreview.toggle()
+        HSplitView {
+            pane("Left", model: left, pane: .left)
+            pane("Right", model: right, pane: .right)
+        }
+        .background(WindowReader { window = $0 })
+        .onAppear {
+            focus = .left
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                guard let window, NSApp.keyWindow === window, event.window === window,
+                      Self.isPaneResponder(window.firstResponder), let active = focus else { return event }
+                let model = active == .left ? left : right
+                if event.keyCode == 48 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.shift).isEmpty {
+                    focus = active == .left ? .right : .left
+                    return nil
                 }
-                .keyboardShortcut("p", modifiers: [.command, .shift])
-            }
-            .padding(8)
-            HSplitView {
-                pane("Left", selection: $leftSelection, pane: .left)
-                pane("Right", selection: $rightSelection, pane: .right)
-                if showPreview {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Preview").font(.headline)
-                        Text("\(focusedPane == .right ? "Right" : "Left") selection")
-                        Text(rowName((focusedPane == .right ? rightSelection : leftSelection) ?? 0))
-                        Text("Synthetic metadata only; no file is opened.")
-                            .foregroundStyle(.secondary)
-                        Spacer()
+                if event.keyCode == 36 { model.activate(); return nil }
+                if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
+                    switch event.keyCode {
+                    case 123: model.back(); return nil
+                    case 124: model.forward(); return nil
+                    case 126: model.up(); return nil
+                    case 15: model.reload(); return nil
+                    case 31: model.activate(); return nil
+                    default: break
                     }
-                    .padding()
-                    .frame(minWidth: 180, maxWidth: 260, maxHeight: .infinity, alignment: .topLeading)
                 }
+                return event
             }
+        }
+        .onDisappear {
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+            keyMonitor = nil
+            left.stop()
+            right.stop()
         }
     }
 
-    private func pane(_ title: String, selection: Binding<Int?>, pane: Pane) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(title).font(.headline).padding(8)
-            List(selection: selection) {
-                ForEach(0..<100_000, id: \.self) { index in
-                    Text(rowName(index))
-                        .tag(index)
-                        .onAppear {
-                            if index == 0 && pane == .left {
-                                let elapsed = ProcessInfo.processInfo.systemUptime - launchTime
-                                print(String(format: "First row appeared: %.3f s after app initialization", elapsed))
-                                fflush(stdout)
-                            }
-                        }
-                }
-            }
-            .focused($focusedPane, equals: pane)
-            .accessibilityLabel("\(title) pane")
+    private static func isPaneResponder(_ responder: NSResponder?) -> Bool {
+        var current = responder
+        while let value = current {
+            if value is NSTextView { return false }
+            if value is NSTableView { return true }
+            current = value.nextResponder
         }
-        .frame(minWidth: 200, maxWidth: .infinity, maxHeight: .infinity)
+        return false
+    }
+
+    private func pane(_ title: String, model: PaneModel, pane: Pane) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("\(title)\(focus == pane ? " — Active" : "")").font(.headline)
+                Button("Back") { model.back() }.disabled(!model.navigation.canGoBack)
+                Button("Forward") { model.forward() }.disabled(!model.navigation.canGoForward)
+                Button("Up") { model.up() }
+                Button("Volumes") { model.open("/Volumes") }
+                Button("Refresh") { model.reload() }
+            }.padding(.horizontal, 8)
+            PathField(path: model.navigation.path, onOpen: model.open).padding(.horizontal, 8)
+            if model.loading { ProgressView(model.waiting ? "Waiting for previous listing to stop or finish…" : "Loading…").padding(8) }
+            if let error = model.error { Text(error).foregroundColor(.red).textSelection(.enabled).padding(8) }
+            List(model.items, selection: Binding(get: { model.selection }, set: { model.selection = $0; focus = pane })) { item in
+                HStack {
+                    Image(systemName: item.directory ? "folder" : "doc")
+                    Text(item.name)
+                }
+                .tag(item.id)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { model.selection = item.id; model.activate() }
+            }
+            .focused($focus, equals: pane)
+            .accessibilityLabel("\(title) pane\(focus == pane ? ", active" : "")")
+        }
+        .padding(.vertical, 8)
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(focus == pane ? Color.accentColor : Color.clear, lineWidth: 3))
+        .frame(minWidth: 250, maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
-private func rowName(_ index: Int) -> String {
-    String(format: "Item %06d.txt", index + 1)
+private struct WindowReader: NSViewRepresentable {
+    let onWindow: (NSWindow?) -> Void
+    func makeNSView(context: Context) -> WindowView { WindowView(onWindow: onWindow) }
+    func updateNSView(_ view: WindowView, context: Context) { view.onWindow = onWindow }
+
+    final class WindowView: NSView {
+        var onWindow: (NSWindow?) -> Void
+        init(onWindow: @escaping (NSWindow?) -> Void) { self.onWindow = onWindow; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let current = window
+            DispatchQueue.main.async { self.onWindow(current) }
+        }
+    }
+}
+
+private struct PathField: View {
+    let path: String
+    let onOpen: (String) -> Void
+    @State private var text = ""
+    var body: some View {
+        TextField("Path", text: $text, onCommit: { onOpen((text as NSString).expandingTildeInPath) })
+            .accessibilityLabel("Location path")
+            .onAppear { text = path }
+            .onChange(of: path) { text = $0 }
+    }
 }
