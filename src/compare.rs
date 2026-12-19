@@ -1,0 +1,396 @@
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// Paths in exclusions are relative to the compared roots.
+#[derive(Debug, Default)]
+pub struct CompareOptions {
+    pub recursive: bool,
+    pub verify_contents: bool,
+    pub timestamp_tolerance: Duration,
+    pub exclusions: Vec<PathBuf>,
+}
+
+/// Newer and Older describe the left file relative to the right file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompareStatus {
+    UniqueLeft,
+    UniqueRight,
+    Newer,
+    Older,
+    Differs,
+    Unverified,
+    VerificationUnsupported,
+    Equal,
+    Uninspected,
+    Scanned,
+    Excluded,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompareSide {
+    Left,
+    Right,
+}
+
+#[derive(Debug)]
+pub struct CompareEntry {
+    pub path: PathBuf,
+    pub status: CompareStatus,
+}
+
+#[derive(Debug)]
+pub struct CompareError {
+    pub path: PathBuf,
+    pub side: CompareSide,
+    pub error: io::Error,
+}
+
+/// A complete result has no cancelled, excluded, uninspected, unavailable, or unsupported entries.
+/// Individual file comparisons can still be unverified when byte checking is disabled.
+#[derive(Debug, Default)]
+pub struct CompareResult {
+    pub entries: Vec<CompareEntry>,
+    pub errors: Vec<CompareError>,
+    pub cancelled: bool,
+    pub complete: bool,
+}
+
+/// Compare directory entries without writing. Results reflect a live, non-atomic view of the trees.
+/// Child links are never followed. Root path ancestors are resolved by the operating system.
+/// Content verification is currently unsupported and is reported for every equal-size
+/// regular-file pair when requested, regardless of timestamp differences.
+pub fn compare_directories(
+    left: impl AsRef<Path>,
+    right: impl AsRef<Path>,
+    options: &CompareOptions,
+    cancel: &AtomicBool,
+) -> CompareResult {
+    platform::compare(left.as_ref(), right.as_ref(), options, cancel)
+}
+
+#[cfg(not(unix))]
+mod platform {
+    use super::*;
+    pub fn compare(_: &Path, _: &Path, _: &CompareOptions, cancel: &AtomicBool) -> CompareResult {
+        CompareResult {
+            errors: vec![CompareError {
+                path: PathBuf::new(),
+                side: CompareSide::Left,
+                error: io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "safe directory comparison is unavailable on this platform",
+                ),
+            }],
+            cancelled: cancel.load(Ordering::Relaxed),
+            ..Default::default()
+        }
+    }
+}
+
+#[cfg(unix)]
+mod platform {
+    use super::*;
+    use rustix::fd::OwnedFd;
+    use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStrExt;
+
+    fn record(
+        result: &mut CompareResult,
+        path: &Path,
+        side: CompareSide,
+        error: impl Into<io::Error>,
+    ) {
+        result.errors.push(CompareError {
+            path: path.to_path_buf(),
+            side,
+            error: error.into(),
+        });
+    }
+
+    fn root(path: &Path, side: CompareSide, result: &mut CompareResult) -> Option<OwnedFd> {
+        match fs::open(
+            path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => Some(fd),
+            Err(error) => {
+                record(result, Path::new(""), side, error);
+                None
+            }
+        }
+    }
+
+    pub fn compare(
+        left: &Path,
+        right: &Path,
+        options: &CompareOptions,
+        cancel: &AtomicBool,
+    ) -> CompareResult {
+        let mut result = CompareResult::default();
+        if !cancel.load(Ordering::Relaxed) {
+            let left = root(left, CompareSide::Left, &mut result);
+            let right = root(right, CompareSide::Right, &mut result);
+            scan(
+                left.as_ref(),
+                right.as_ref(),
+                Path::new(""),
+                options,
+                cancel,
+                &mut result,
+            );
+        }
+        result.cancelled = cancel.load(Ordering::Relaxed);
+        result.complete = !result.cancelled
+            && result.errors.is_empty()
+            && !result.entries.iter().any(|e| {
+                matches!(
+                    e.status,
+                    CompareStatus::Excluded
+                        | CompareStatus::Uninspected
+                        | CompareStatus::Unavailable
+                        | CompareStatus::VerificationUnsupported
+                )
+            });
+        result
+    }
+
+    fn listing(
+        dir: Option<&OwnedFd>,
+        path: &Path,
+        side: CompareSide,
+        cancel: &AtomicBool,
+        result: &mut CompareResult,
+    ) -> (BTreeSet<OsString>, bool) {
+        let mut names = BTreeSet::new();
+        let Some(dir) = dir else {
+            return (names, false);
+        };
+        let mut reader = match Dir::read_from(dir) {
+            Ok(reader) => reader,
+            Err(error) => {
+                record(result, path, side, error);
+                return (names, false);
+            }
+        };
+        while let Some(entry) = reader.read() {
+            if cancel.load(Ordering::Relaxed) {
+                return (names, false);
+            }
+            match entry {
+                Ok(entry) => {
+                    let name = entry.file_name().to_bytes();
+                    if name != b"." && name != b".." {
+                        names.insert(OsStr::from_bytes(name).to_os_string());
+                    }
+                }
+                Err(error) => {
+                    record(result, path, side, error);
+                    return (names, false);
+                }
+            }
+        }
+        (names, true)
+    }
+
+    fn stat(
+        dir: &OwnedFd,
+        name: &OsStr,
+        path: &Path,
+        side: CompareSide,
+        result: &mut CompareResult,
+    ) -> Option<fs::Stat> {
+        match fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => Some(stat),
+            Err(error) => {
+                record(result, path, side, error);
+                None
+            }
+        }
+    }
+
+    fn child(
+        dir: &OwnedFd,
+        name: &OsStr,
+        path: &Path,
+        side: CompareSide,
+        result: &mut CompareResult,
+    ) -> Option<OwnedFd> {
+        match fs::openat(
+            dir,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => Some(fd),
+            Err(error) => {
+                record(result, path, side, error);
+                None
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::os::unix::fs::symlink;
+
+        #[test]
+        fn replacement_with_symlink_cannot_be_opened_after_classification() -> io::Result<()> {
+            let tree = tempfile::tempdir()?;
+            let outside = tempfile::tempdir()?;
+            std::fs::create_dir(tree.path().join("child"))?;
+            let mut result = CompareResult::default();
+            let parent = root(tree.path(), CompareSide::Left, &mut result).unwrap();
+            let name = OsStr::new("child");
+            let path = Path::new("child");
+            let before = stat(&parent, name, path, CompareSide::Left, &mut result).unwrap();
+            assert_eq!(FileType::from_raw_mode(before.st_mode), FileType::Directory);
+            std::fs::rename(tree.path().join("child"), tree.path().join("moved"))?;
+            symlink(outside.path(), tree.path().join("child"))?;
+            assert!(child(&parent, name, path, CompareSide::Left, &mut result).is_none());
+            assert_eq!(result.errors.len(), 1);
+            Ok(())
+        }
+
+        #[test]
+        fn opened_directory_stays_pinned_after_path_replacement() -> io::Result<()> {
+            let tree = tempfile::tempdir()?;
+            let outside = tempfile::tempdir()?;
+            std::fs::create_dir(tree.path().join("child"))?;
+            std::fs::write(tree.path().join("child/inside"), b"")?;
+            std::fs::write(outside.path().join("outside"), b"")?;
+            let mut result = CompareResult::default();
+            let parent = root(tree.path(), CompareSide::Left, &mut result).unwrap();
+            let fd = child(
+                &parent,
+                OsStr::new("child"),
+                Path::new("child"),
+                CompareSide::Left,
+                &mut result,
+            )
+            .unwrap();
+            std::fs::rename(tree.path().join("child"), tree.path().join("moved"))?;
+            symlink(outside.path(), tree.path().join("child"))?;
+            let (names, complete) = listing(
+                Some(&fd),
+                Path::new("child"),
+                CompareSide::Left,
+                &AtomicBool::new(false),
+                &mut result,
+            );
+            assert!(complete);
+            assert!(names.contains(OsStr::new("inside")));
+            assert!(!names.contains(OsStr::new("outside")));
+            Ok(())
+        }
+    }
+
+    fn scan(
+        left: Option<&OwnedFd>,
+        right: Option<&OwnedFd>,
+        relative: &Path,
+        options: &CompareOptions,
+        cancel: &AtomicBool,
+        result: &mut CompareResult,
+    ) {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let (ln, lc) = listing(left, relative, CompareSide::Left, cancel, result);
+        let (rn, rc) = listing(right, relative, CompareSide::Right, cancel, result);
+        let mut names = BTreeMap::new();
+        for name in ln {
+            names.entry(name).or_insert((false, false)).0 = true;
+        }
+        for name in rn {
+            names.entry(name).or_insert((false, false)).1 = true;
+        }
+        for (name, (has_l, has_r)) in names {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let path = relative.join(&name);
+            let mut descend = false;
+            let status = if options
+                .exclusions
+                .iter()
+                .any(|excluded| path.starts_with(excluded))
+            {
+                CompareStatus::Excluded
+            } else if !has_r {
+                if rc {
+                    CompareStatus::UniqueLeft
+                } else {
+                    CompareStatus::Unavailable
+                }
+            } else if !has_l {
+                if lc {
+                    CompareStatus::UniqueRight
+                } else {
+                    CompareStatus::Unavailable
+                }
+            } else {
+                let l = stat(left.unwrap(), &name, &path, CompareSide::Left, result);
+                let r = stat(right.unwrap(), &name, &path, CompareSide::Right, result);
+                match (l, r) {
+                    (Some(l), Some(r)) => {
+                        let lt = FileType::from_raw_mode(l.st_mode);
+                        let rt = FileType::from_raw_mode(r.st_mode);
+                        if lt != rt {
+                            CompareStatus::Differs
+                        } else if lt == FileType::Directory {
+                            descend = options.recursive;
+                            if descend {
+                                CompareStatus::Scanned
+                            } else {
+                                CompareStatus::Uninspected
+                            }
+                        } else if lt != FileType::RegularFile {
+                            CompareStatus::Uninspected
+                        } else if l.st_size != r.st_size {
+                            CompareStatus::Differs
+                        } else if options.verify_contents {
+                            CompareStatus::VerificationUnsupported
+                        } else {
+                            let lm = (l.st_mtime as i128) * 1_000_000_000 + l.st_mtime_nsec as i128;
+                            let rm = (r.st_mtime as i128) * 1_000_000_000 + r.st_mtime_nsec as i128;
+                            let tolerance = options
+                                .timestamp_tolerance
+                                .as_nanos()
+                                .min(i128::MAX as u128)
+                                as i128;
+                            if lm - rm > tolerance {
+                                CompareStatus::Newer
+                            } else if rm - lm > tolerance {
+                                CompareStatus::Older
+                            } else {
+                                CompareStatus::Unverified
+                            }
+                        }
+                    }
+                    _ => CompareStatus::Unavailable,
+                }
+            };
+            let index = result.entries.len();
+            result.entries.push(CompareEntry {
+                path: path.clone(),
+                status,
+            });
+            if descend {
+                let errors = result.errors.len();
+                let l = child(left.unwrap(), &name, &path, CompareSide::Left, result);
+                let r = child(right.unwrap(), &name, &path, CompareSide::Right, result);
+                scan(l.as_ref(), r.as_ref(), &path, options, cancel, result);
+                if result.errors.len() != errors || cancel.load(Ordering::Relaxed) {
+                    result.entries[index].status = CompareStatus::Unavailable;
+                }
+            }
+        }
+    }
+}

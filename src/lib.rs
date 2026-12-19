@@ -23,6 +23,12 @@ fn candidate_path(path: &Path, number: usize) -> io::Result<PathBuf> {
     Ok(path.with_file_name(name))
 }
 
+mod compare;
+pub use compare::{
+    compare_directories, CompareEntry, CompareError, CompareOptions, CompareResult, CompareSide,
+    CompareStatus,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CollisionPolicy {
     Skip,
