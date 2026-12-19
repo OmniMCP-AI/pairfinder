@@ -74,8 +74,10 @@ pub enum CopyOutcome {
 /// Ownership, timestamps, extended attributes and other metadata are not preserved.
 /// Only Unix is supported; symlinks and files changed during copying are rejected.
 /// Metadata checks detect ordinary concurrent source edits, but are not a snapshot.
-/// Callers must prevent concurrent changes to the destination directory and its
-/// ancestors while staging and publishing the copy.
+/// Staging is private to the owner, but does not isolate other processes running as
+/// the same user. Callers must protect the destination directory and its ancestors
+/// from untrusted renames or modifications while copying. Abrupt termination may
+/// leave the private staging directory behind.
 #[cfg(unix)]
 pub fn copy_file(
     source: impl AsRef<Path>,
@@ -99,7 +101,10 @@ pub fn copy_file(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    let staging_dir = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)?;
+    let mut staged = tempfile::NamedTempFile::new_in(staging_dir.path())?;
     io::copy(&mut input, &mut staged)?;
     let after = input.metadata()?;
     if (
