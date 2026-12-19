@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use pairfinder_core::{compare_directories, CompareOptions, CompareStatus};
 use std::fs::{self, File, FileTimes};
 use std::sync::atomic::AtomicBool;
@@ -28,6 +30,45 @@ fn equal_metadata_reports_unsupported_byte_verification() -> std::io::Result<()>
         CompareStatus::VerificationUnsupported
     );
     assert!(!result.complete);
+    Ok(())
+}
+
+#[test]
+fn verification_is_unsupported_even_with_different_timestamps() -> std::io::Result<()> {
+    let left = tempfile::tempdir()?;
+    let right = tempfile::tempdir()?;
+    let base = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    let options = CompareOptions {
+        verify_contents: true,
+        ..Default::default()
+    };
+    let cancel = AtomicBool::new(false);
+    for right_bytes in [b"abc", b"xyz"] {
+        for (left_time, right_time) in [
+            (base, base + Duration::from_secs(3)),
+            (base + Duration::from_secs(3), base),
+        ] {
+            for (root, bytes, time) in [
+                (left.path(), b"abc", left_time),
+                (right.path(), right_bytes, right_time),
+            ] {
+                let path = root.join("file");
+                fs::write(&path, bytes)?;
+                File::options()
+                    .write(true)
+                    .open(path)?
+                    .set_times(FileTimes::new().set_modified(time))?;
+            }
+            let result = compare_directories(left.path(), right.path(), &options, &cancel);
+            assert_eq!(
+                result.entries[0].status,
+                CompareStatus::VerificationUnsupported
+            );
+            assert!(!result.complete);
+            assert_eq!(fs::read(left.path().join("file"))?, b"abc");
+            assert_eq!(fs::read(right.path().join("file"))?, right_bytes);
+        }
+    }
     Ok(())
 }
 

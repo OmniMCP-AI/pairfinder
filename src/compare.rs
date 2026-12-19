@@ -60,7 +60,8 @@ pub struct CompareResult {
 
 /// Compare directory entries without writing. Results reflect a live, non-atomic view of the trees.
 /// Child links are never followed. Root path ancestors are resolved by the operating system.
-/// Content verification is currently unsupported and is reported per matching file.
+/// Content verification is currently unsupported and is reported for every equal-size
+/// regular-file pair when requested, regardless of timestamp differences.
 pub fn compare_directories(
     left: impl AsRef<Path>,
     right: impl AsRef<Path>,
@@ -354,6 +355,8 @@ mod platform {
                             CompareStatus::Uninspected
                         } else if l.st_size != r.st_size {
                             CompareStatus::Differs
+                        } else if options.verify_contents {
+                            CompareStatus::VerificationUnsupported
                         } else {
                             let lm = (l.st_mtime as i128) * 1_000_000_000 + l.st_mtime_nsec as i128;
                             let rm = (r.st_mtime as i128) * 1_000_000_000 + r.st_mtime_nsec as i128;
@@ -366,8 +369,6 @@ mod platform {
                                 CompareStatus::Newer
                             } else if rm - lm > tolerance {
                                 CompareStatus::Older
-                            } else if options.verify_contents {
-                                CompareStatus::VerificationUnsupported
                             } else {
                                 CompareStatus::Unverified
                             }
