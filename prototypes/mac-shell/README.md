@@ -21,6 +21,13 @@ shown in hexadecimal; their original bytes are retained for opening and history.
 When the current path is not UTF-8, the path field displays its bytes in
 hexadecimal; type a normal path there to navigate to another location.
 
+Space in a file pane toggles the preview beside the two panes. It follows the
+active pane's selection, shows file size and modification time, and uses the
+macOS Quick Look view for text, images, PDFs and audiovisual files. Other types
+and folders show a fallback; inaccessible or missing files show an error.
+Metadata is fetched off the UI thread and results from cancelled selections are
+discarded. Quick Look support depends on macOS and installed preview providers.
+
 The shell choice remains provisional. Real-device checks are still needed for
 focus, VoiceOver, keyboard navigation, Finder handoffs and a disconnected share,
 as well as the large-directory performance targets in issue #3. Listing currently
@@ -29,7 +36,7 @@ listing subprocess. When superseded or the window closes, it receives SIGKILL
 and the worker waits to reap it. If the operating system cannot terminate a
 process stuck in filesystem I/O, that pane waits for it before starting the most
 recent request; the other pane remains usable. The shell
-does not yet implement file operations, preview or Finder integration.
+does not yet implement file operations or Finder integration.
 
 After the direct listing process exits, the worker drains currently available
 output without waiting for descendants to close inherited pipes. It stops after

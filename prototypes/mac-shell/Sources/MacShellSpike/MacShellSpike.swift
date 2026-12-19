@@ -1,6 +1,8 @@
 import AppKit
 import SwiftUI
 import PaneNavigation
+import QuickLookUI
+import UniformTypeIdentifiers
 
 private struct Item: Identifiable, Hashable {
     let id: String
@@ -91,11 +93,23 @@ private struct ShellView: View {
     @FocusState private var focus: Pane?
     @State private var keyMonitor: Any?
     @State private var window: NSWindow?
+    @State private var previewOpen = false
+
+    private var previewPath: Data? {
+        let model = focus == .right ? right : left
+        return model.items.first(where: { $0.id == model.selection })?.path
+    }
 
     var body: some View {
         HSplitView {
-            pane("Left", model: left, pane: .left)
-            pane("Right", model: right, pane: .right)
+            HSplitView {
+                pane("Left", model: left, pane: .left)
+                pane("Right", model: right, pane: .right)
+            }
+            if previewOpen {
+                PreviewPane(path: previewPath, close: { previewOpen = false })
+                    .frame(minWidth: 220, idealWidth: 320, maxWidth: 500)
+            }
         }
         .background(WindowReader { window = $0 })
         .onAppear {
@@ -104,6 +118,10 @@ private struct ShellView: View {
                 guard let window, NSApp.keyWindow === window, event.window === window,
                       Self.isPaneResponder(window.firstResponder), let active = focus else { return event }
                 let model = active == .left ? left : right
+                if event.keyCode == 49 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
+                    previewOpen.toggle()
+                    return nil
+                }
                 if event.keyCode == 48 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.shift).isEmpty {
                     focus = active == .left ? .right : .left
                     return nil
@@ -168,6 +186,79 @@ private struct ShellView: View {
         .padding(.vertical, 8)
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(focus == pane ? Color.accentColor : Color.clear, lineWidth: 3))
         .frame(minWidth: 250, maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct PreviewPane: View {
+    let path: Data?
+    let close: () -> Void
+    @State private var details: PreviewDetails?
+    @State private var error: String?
+    @State private var loading = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Preview").font(.headline)
+                Spacer()
+                Button("Close", action: close)
+            }
+            if loading {
+                ProgressView("Loading preview…")
+            } else if let error {
+                Text("Preview unavailable: \(error)").textSelection(.enabled)
+            } else if let details {
+                Text(details.name).font(.headline).lineLimit(2).textSelection(.enabled)
+                if let size = details.size, !details.isDirectory {
+                    Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+                }
+                if let modified = details.modified {
+                    Text("Modified \(modified.formatted(date: .abbreviated, time: .shortened))")
+                }
+                if supportsPreview(details) {
+                    QuickLookView(url: details.url)
+                } else {
+                    Text(details.isDirectory ? "Folder preview is unavailable." : "No preview is available for this file type.")
+                    Spacer()
+                }
+            } else {
+                Text("Select a file to preview.")
+                Spacer()
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .task(id: path) {
+            details = nil
+            error = nil
+            guard let path else { loading = false; return }
+            loading = true
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try PreviewDetails.inspect(rawPath: path) }
+            }.value
+            guard !Task.isCancelled else { return }
+            loading = false
+            switch result {
+            case .success(let value): details = value
+            case .failure(let failure): error = failure.localizedDescription
+            }
+        }
+    }
+
+    private func supportsPreview(_ details: PreviewDetails) -> Bool {
+        guard !details.isDirectory,
+              let type = UTType(filenameExtension: details.url.pathExtension) else { return false }
+        return type.conforms(to: .text) || type.conforms(to: .image) || type.conforms(to: .pdf) || type.conforms(to: .audiovisualContent)
+    }
+}
+
+private struct QuickLookView: NSViewRepresentable {
+    let url: URL
+    func makeNSView(context: Context) -> QLPreviewView {
+        QLPreviewView(frame: .zero, style: .normal)!
+    }
+    func updateNSView(_ view: QLPreviewView, context: Context) {
+        view.previewItem = url as NSURL
     }
 }
 
