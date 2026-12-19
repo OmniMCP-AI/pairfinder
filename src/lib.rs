@@ -5,6 +5,22 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+fn candidate_path(path: &Path, number: usize) -> io::Result<PathBuf> {
+    if number == 1 {
+        return Ok(path.to_path_buf());
+    }
+    let stem = path.file_stem().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "destination has no filename")
+    })?;
+    let mut name = stem.to_os_string();
+    name.push(format!(" ({number})"));
+    if let Some(extension) = path.extension() {
+        name.push(".");
+        name.push(extension);
+    }
+    Ok(path.with_file_name(name))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CollisionPolicy {
     Skip,
@@ -26,20 +42,7 @@ pub fn create_empty_file(
 ) -> io::Result<CreateOutcome> {
     let path = path.as_ref();
     for number in 1..=10_000 {
-        let candidate = if number == 1 {
-            path.to_path_buf()
-        } else {
-            let stem = path.file_stem().ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "destination has no filename")
-            })?;
-            let mut name = stem.to_os_string();
-            name.push(format!(" ({number})"));
-            if let Some(extension) = path.extension() {
-                name.push(".");
-                name.push(extension);
-            }
-            path.with_file_name(name)
-        };
+        let candidate = candidate_path(path, number)?;
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -57,6 +60,107 @@ pub fn create_empty_file(
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
         "no available destination name",
+    ))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CopyOutcome {
+    Copied(PathBuf),
+    Skipped(PathBuf),
+}
+
+/// Copy a regular file into a new entry, without replacing existing entries.
+/// The caller must authorize and protect both paths. Copies do not yet support undo.
+/// Ownership, timestamps, extended attributes and other metadata are not preserved.
+/// Only Unix is supported; symlinks and files changed during copying are rejected.
+/// Metadata checks detect ordinary concurrent source edits, but are not a snapshot.
+/// Staging is private to the owner, but does not isolate other processes running as
+/// the same user. Callers must protect the destination directory and its ancestors
+/// from untrusted renames or modifications while copying. Abrupt termination may
+/// leave the private staging directory behind.
+#[cfg(unix)]
+pub fn copy_file(
+    source: impl AsRef<Path>,
+    destination: impl AsRef<Path>,
+    policy: CollisionPolicy,
+) -> io::Result<CopyOutcome> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let mut input = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(source)?;
+    let before = input.metadata()?;
+    if !before.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "source is not a regular file",
+        ));
+    }
+    let destination = destination.as_ref();
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let staging_dir = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)?;
+    let mut staged = tempfile::NamedTempFile::new_in(staging_dir.path())?;
+    io::copy(&mut input, &mut staged)?;
+    let after = input.metadata()?;
+    if (
+        before.dev(),
+        before.ino(),
+        before.len(),
+        before.mtime(),
+        before.mtime_nsec(),
+        before.ctime(),
+        before.ctime_nsec(),
+    ) != (
+        after.dev(),
+        after.ino(),
+        after.len(),
+        after.mtime(),
+        after.mtime_nsec(),
+        after.ctime(),
+        after.ctime_nsec(),
+    ) {
+        return Err(io::Error::new(
+            io::ErrorKind::Other,
+            "source changed while copying",
+        ));
+    }
+    staged
+        .as_file()
+        .set_permissions(fs::Permissions::from_mode(before.mode() & 0o777))?;
+    staged.as_file().sync_all()?;
+    for number in 1..=10_000 {
+        let candidate = candidate_path(destination, number)?;
+        match staged.persist_noclobber(&candidate) {
+            Ok(_) => return Ok(CopyOutcome::Copied(candidate)),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                staged = error.file;
+                if policy == CollisionPolicy::Skip {
+                    return Ok(CopyOutcome::Skipped(candidate));
+                }
+            }
+            Err(error) => return Err(error.error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no available destination name",
+    ))
+}
+
+#[cfg(not(unix))]
+pub fn copy_file(
+    _source: impl AsRef<Path>,
+    _destination: impl AsRef<Path>,
+    _policy: CollisionPolicy,
+) -> io::Result<CopyOutcome> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "copy is not supported on this platform",
     ))
 }
 

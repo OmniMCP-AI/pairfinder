@@ -3,5 +3,6 @@ name = "pairfinder-core"
 version = "0.1.0"
 edition = "2021"
 
-[dev-dependencies]
+[dependencies]
+libc = "0.2"
 tempfile = "3"
