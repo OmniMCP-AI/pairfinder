@@ -5,6 +5,102 @@ use rmcp::ServiceExt;
 use std::sync::Arc;
 
 #[tokio::test]
+async fn cancellation_reaches_an_in_flight_reader() {
+    use pairfinder_core::mcp::{ListResult, ReadAccess, SearchResult};
+    use rmcp::{model::CallToolRequest, service::PeerRequestOptions};
+    use std::{
+        io,
+        path::Path,
+        sync::Mutex,
+        time::{Duration, Instant},
+    };
+    struct WaitingReader {
+        entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        cancelled: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+    impl ReadAccess for WaitingReader {
+        fn list(&self, _: &Path, _: usize, cancelled: &dyn Fn() -> bool) -> io::Result<ListResult> {
+            self.entered
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap()
+                .send(())
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !cancelled() && Instant::now() < deadline {
+                std::thread::park_timeout(Duration::from_millis(1));
+            }
+            if cancelled() {
+                self.cancelled
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .send(())
+                    .unwrap();
+                Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "cancellation not received",
+                ))
+            }
+        }
+        fn search(
+            &self,
+            _: &Path,
+            _: &str,
+            _: usize,
+            _: &dyn Fn() -> bool,
+        ) -> io::Result<SearchResult> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn preview(&self, _: &Path, _: usize, _: &dyn Fn() -> bool) -> io::Result<Vec<u8>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (cancelled_tx, cancelled_rx) = tokio::sync::oneshot::channel();
+    let tree = tempfile::tempdir().unwrap();
+    let reader = Arc::new(WaitingReader {
+        entered: Mutex::new(Some(entered_tx)),
+        cancelled: Mutex::new(Some(cancelled_tx)),
+    });
+    let (server_io, client_io) = tokio::io::duplex(8192);
+    let server = tokio::spawn(async move {
+        Server::with_reader(reader, 1)
+            .serve(server_io)
+            .await
+            .unwrap()
+    });
+    let client = ().serve(client_io).await.unwrap();
+    let running = server.await.unwrap();
+    let args = serde_json::json!({"path": tree.path(), "limit": 1});
+    let request = CallToolRequest::new(
+        CallToolRequestParams::new("list").with_arguments(args.as_object().unwrap().clone()),
+    );
+    let handle = client
+        .send_cancellable_request(request.into(), PeerRequestOptions::no_options())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), entered_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    handle
+        .cancel(Some("test cancellation".into()))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), cancelled_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    client.cancel().await.unwrap();
+    running.cancel().await.unwrap();
+}
+
+#[tokio::test]
 async fn client_sees_only_read_only_tools() {
     let (server_io, client_io) = tokio::io::duplex(8192);
     let server = tokio::spawn(async move {

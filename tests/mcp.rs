@@ -49,6 +49,29 @@ fn replacing_a_granted_root_denies_access_until_regranted() -> std::io::Result<(
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn regranting_a_retargeted_root_revokes_the_previous_grant() -> std::io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let parent = tempfile::tempdir()?;
+    let first = parent.path().join("first");
+    let second = first.join("second");
+    let alias = parent.path().join("alias");
+    fs::create_dir(&first)?;
+    fs::create_dir(&second)?;
+    fs::write(first.join("secret"), "secret")?;
+    symlink(&first, &alias)?;
+    let access = Access::default();
+    access.grant(&alias, true)?;
+    fs::remove_file(&alias)?;
+    symlink(&second, &alias)?;
+    access.grant(&alias, false)?;
+    assert!(access.preview(first.join("secret"), 10).is_err());
+    access.revoke(&alias)?;
+    assert!(access.list(&second, 10).is_err());
+    Ok(())
+}
+
 #[test]
 fn conflicting_overlapping_grants_are_rejected() -> std::io::Result<()> {
     let tree = tempfile::tempdir()?;

@@ -37,6 +37,58 @@ pub struct ListResult {
     pub truncated: bool,
 }
 
+#[cfg(unix)]
+pub trait ReadAccess: Send + Sync {
+    fn list(
+        &self,
+        path: &Path,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<ListResult>;
+    fn search(
+        &self,
+        path: &Path,
+        query: &str,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<SearchResult>;
+    fn preview(
+        &self,
+        path: &Path,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Vec<u8>>;
+}
+
+#[cfg(unix)]
+impl ReadAccess for Access {
+    fn list(
+        &self,
+        path: &Path,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<ListResult> {
+        self.list_with(path, limit, cancelled)
+    }
+    fn search(
+        &self,
+        path: &Path,
+        query: &str,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<SearchResult> {
+        self.search_with(path, query, limit, cancelled)
+    }
+    fn preview(
+        &self,
+        path: &Path,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Vec<u8>> {
+        self.preview_with(path, limit, cancelled)
+    }
+}
+
 fn authorized_path(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     fs::canonicalize(path).map_err(|_| {
         io::Error::new(
@@ -86,13 +138,24 @@ impl Access {
         let root = fs::canonicalize(&requested)?;
         let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
         let mut roots = self.roots.lock().unwrap();
-        if roots.keys().any(|existing| {
-            existing != &root && (root.starts_with(existing) || existing.starts_with(&root))
+        if roots.iter().any(|(existing, grant)| {
+            grant.requested != requested
+                && existing != &root
+                && (root.starts_with(existing) || existing.starts_with(&root))
         }) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "overlapping grants are not supported",
             ));
+        }
+        if let Some(key) = roots
+            .iter()
+            .find(|(_, grant)| grant.requested == requested)
+            .map(|(key, _)| key.clone())
+        {
+            if let Some(previous) = roots.remove(&key) {
+                previous.active.store(false, Ordering::Release);
+            }
         }
         if let Some(previous) = roots.insert(
             root,

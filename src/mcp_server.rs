@@ -1,4 +1,4 @@
-use crate::mcp::Access;
+use crate::mcp::{Access, ReadAccess};
 use rmcp::{
     handler::server::wrapper::Parameters,
     model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig},
@@ -24,7 +24,7 @@ pub struct SearchRequest {
 
 #[derive(Clone)]
 pub struct Server {
-    access: Arc<Access>,
+    access: Arc<dyn ReadAccess>,
     slots: Arc<tokio::sync::Semaphore>,
 }
 
@@ -35,6 +35,10 @@ impl Server {
     }
 
     pub fn with_capacity(access: Arc<Access>, capacity: usize) -> Self {
+        Self::with_reader(access, capacity)
+    }
+
+    pub fn with_reader(access: Arc<dyn ReadAccess>, capacity: usize) -> Self {
         Self {
             access,
             slots: Arc::new(tokio::sync::Semaphore::new(capacity.min(4))),
@@ -54,7 +58,7 @@ impl Server {
         let access = self.access.clone();
         let result = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            access.list_with(args.path, args.limit, || ctx.ct.is_cancelled())
+            access.list(args.path.as_ref(), args.limit, &|| ctx.ct.is_cancelled())
         })
         .await;
         render(
@@ -83,7 +87,9 @@ impl Server {
         let access = self.access.clone();
         let result = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            access.search_with(args.path, &args.query, args.limit, || ctx.ct.is_cancelled())
+            access.search(args.path.as_ref(), &args.query, args.limit, &|| {
+                ctx.ct.is_cancelled()
+            })
         })
         .await;
         render(
@@ -113,7 +119,7 @@ impl Server {
         let limit = args.limit.min(65536);
         let result = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            access.preview_with(args.path, args.limit, || ctx.ct.is_cancelled())
+            access.preview(args.path.as_ref(), args.limit, &|| ctx.ct.is_cancelled())
         })
         .await;
         render(

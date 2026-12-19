@@ -29,10 +29,12 @@ The [macOS open(2) documentation](https://man.freebsd.org/cgi/man.cgi?manpath=ma
 describes the flag, but does not establish an atomic regular-file-only readable
 open. Safe handling of untrusted concurrent replacement needs further platform work.
 
-The client tests exercise protocol calls and grant revocation; cancellation is
-tested at the core seam but not yet deterministically through an in-flight MCP
-request. A controllably stalled filesystem or an approved observable synchronization
-seam is needed to verify that path without relying on timing. On Unix, workers compare
+The client tests exercise protocol calls and grant revocation. A controlled reader
+test also verifies that an in-flight MCP cancellation reaches the reader; the core
+tests separately exercise cancellation while searching. This does not verify interruption
+of a blocked filesystem call. Embedders using `Server::with_reader` must supply a
+trusted implementation that enforces its own authorization, bounds and cancellation;
+the server does not impose the `Access` grant policy on custom readers. On Unix, workers compare
 the granted directory descriptor with the requested root's device and inode and
 invalidate the grant if a replacement is observed. This does not make the check
 atomic with subsequent filesystem operations, detect a swap that is restored between
