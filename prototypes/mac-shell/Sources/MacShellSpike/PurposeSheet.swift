@@ -17,24 +17,31 @@ struct PurposeSheet: View {
     @State private var purpose = ""
     @State private var source: String?
     @State private var error: String?
-    @State private var busy = false
+    @State private var busy = true
+    @State private var confirmForget = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Folder purpose").font(.headline)
             Text(folder).textSelection(.enabled)
             if let source { Text(source == folder ? "Explicit purpose for this folder" : "Inherited from \(source)").font(.caption) }
-            TextEditor(text: $purpose).frame(minHeight: 100).border(Color.gray)
+            TextEditor(text: $purpose).frame(minHeight: 100).border(Color.gray).disabled(busy)
             if let error { Text(error).foregroundColor(.red).textSelection(.enabled) }
             HStack {
                 Button("Reset to parent") { run("reset") }.disabled(busy)
-                Button("Forget this tree") { run("forget") }.disabled(busy)
+                Button("Forget this tree") { confirmForget = true }.disabled(busy)
                 Spacer()
                 Button("Close") { dismiss() }
                 Button("Save") { run("set") }.disabled(busy || purpose.utf8.count > 100_000 || purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding().frame(width: 540)
+        .alert("Forget purposes in this tree?", isPresented: $confirmForget) {
+            Button("Cancel", role: .cancel) { }
+            Button("Forget purposes", role: .destructive) { run("forget") }
+        } message: {
+            Text("This removes saved purposes for \(folder) and all its descendant folders. This cannot be undone.")
+        }
         .onAppear { run("get") }
     }
 
@@ -45,9 +52,8 @@ struct PurposeSheet: View {
         let folder = folder
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-                let data = base.appendingPathComponent("PairFinder", isDirectory: true)
-                try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+                let data = try preparePurposeStorage(folder: URL(fileURLWithPath: folder), storage: base.appendingPathComponent("PairFinder", isDirectory: true))
                 let executable = ProcessInfo.processInfo.environment["PAIRFINDER_PURPOSE"] ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("target/debug/pairfinder-purpose").path
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: executable)

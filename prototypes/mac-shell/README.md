@@ -27,6 +27,9 @@ stored in Application Support/PairFinder, outside the managed tree. The purpose
 adapter can be located with `PAIRFINDER_PURPOSE`. Purpose editing currently
 requires a UTF-8 folder path. This prototype does not connect purposes to a model
 or grant access to any folder.
+Forgetting the tree requires confirmation. If the selected folder contains the
+Application Support storage location, the shell rejects the choice before
+creating storage; the prototype does not yet offer another storage location.
 When the current path is not UTF-8, the path field displays its bytes in
 hexadecimal; type a normal path there to navigate to another location.
 
