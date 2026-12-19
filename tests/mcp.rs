@@ -28,6 +28,27 @@ fn grant_can_be_revoked_after_root_is_removed() -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn replacing_a_granted_root_denies_access_until_regranted() -> std::io::Result<()> {
+    let parent = tempfile::tempdir()?;
+    let root = parent.path().join("root");
+    fs::create_dir(&root)?;
+    fs::write(root.join("old"), "old")?;
+    let access = Access::default();
+    access.grant(&root, true)?;
+    fs::rename(&root, parent.path().join("old-root"))?;
+    fs::create_dir(&root)?;
+    fs::write(root.join("new"), "new")?;
+    assert!(access.list(&root, 10).is_err());
+    access.grant(&root, true)?;
+    assert_eq!(
+        access.list(&root, 10)?,
+        vec![fs::canonicalize(root.join("new"))?]
+    );
+    Ok(())
+}
+
 #[test]
 fn conflicting_overlapping_grants_are_rejected() -> std::io::Result<()> {
     let tree = tempfile::tempdir()?;

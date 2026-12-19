@@ -32,5 +32,9 @@ open. Safe handling of untrusted concurrent replacement needs further platform w
 The client tests exercise protocol calls and grant revocation; cancellation is
 tested at the core seam but not yet deterministically through an in-flight MCP
 request. A controllably stalled filesystem or an approved observable synchronization
-seam is needed to verify that path without relying on timing. Root replacement and
-mount changes also need review before this implementation is trusted.
+seam is needed to verify that path without relying on timing. On Unix, workers compare
+the granted directory descriptor with the requested root's device and inode and
+invalidate the grant if a replacement is observed. This does not make the check
+atomic with subsequent filesystem operations, detect a swap that is restored between
+checks, or constrain nested mount changes. Mount changes and concurrent replacement
+therefore remain unresolved before this implementation can be trusted.

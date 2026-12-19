@@ -57,6 +57,26 @@ fn check(grant: &Grant, cancelled: &impl Fn() -> bool) -> io::Result<()> {
     if was_cancelled {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
     }
+    #[cfg(unix)]
+    {
+        use cap_std::fs::MetadataExt as CapMetadataExt;
+        use std::os::unix::fs::MetadataExt as StdMetadataExt;
+        let unchanged = grant
+            .dir
+            .dir_metadata()
+            .and_then(|opened| {
+                fs::metadata(&grant.requested)
+                    .map(|current| opened.dev() == current.dev() && opened.ino() == current.ino())
+            })
+            .unwrap_or(false);
+        if !unchanged {
+            grant.active.store(false, Ordering::Release);
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "granted root changed",
+            ));
+        }
+    }
     Ok(())
 }
 
