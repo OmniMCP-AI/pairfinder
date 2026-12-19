@@ -1,0 +1,32 @@
+# Experimental MCP host
+
+This work is incomplete and must not be treated as a security boundary or released.
+Run the host explicitly with `pairfinder-mcp --root PATH` to grant metadata access
+to one local root over standard input and output. Add `--allow-content` only when
+content preview is authorized. Nothing starts the host automatically. Stopping the
+process revokes its grant; an embedding application can also call `Access::revoke`.
+
+The server advertises list, filename search, and UTF-8 preview on Unix. It does
+not offer writes, disk usage, or duplicate detection. Listings and searches report
+whether they were truncated; list and result counts are capped at 1,000, search
+visits at most 10,000 entries and 64 directory levels, and preview reads at most
+65,536 bytes. Search does not descend into symlinks. A cancelled request is checked
+between directory entries or preview chunks, but cannot interrupt a filesystem
+operation already blocked in the kernel. Operations hold the grant lock until they
+finish, so revocation can wait for an in-flight operation.
+
+Preview first checks the path and then opens it relative to the granted directory
+with `O_NONBLOCK`, checks the opened descriptor is a regular file, and only then
+reads. This rejects a FIFO in the tested case, including when the open observes a
+FIFO. It does not eliminate a replacement race: a device substituted before open
+may invoke its driver before the descriptor can be checked. `O_NONBLOCK` also does
+not guarantee prompt regular or block-device I/O on Linux; see [open(2)](https://man7.org/linux/man-pages/man2/open.2.html).
+The [macOS open(2) documentation](https://man.freebsd.org/cgi/man.cgi?manpath=macOS+27.0&query=open&sektion=2)
+describes the flag, but does not establish an atomic regular-file-only readable
+open. Safe handling of untrusted concurrent replacement needs further platform work.
+
+The client tests exercise protocol calls and grant revocation; cancellation is
+tested at the core seam but not yet deterministically through an in-flight MCP
+request. A controllably stalled filesystem or an approved observable synchronization
+seam is needed to verify that path without relying on timing. Root replacement and
+mount changes also need review before this implementation is trusted.

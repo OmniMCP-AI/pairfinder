@@ -1,0 +1,61 @@
+#![cfg(unix)]
+use rmcp::{model::CallToolRequestParams, ServiceExt};
+use std::process::{Child, Command, Stdio};
+
+struct ChildGuard(Child);
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn host_requires_an_explicit_root() {
+    let result = Command::new(env!("CARGO_BIN_EXE_pairfinder-mcp"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+}
+
+#[tokio::test]
+async fn explicit_root_enables_a_stdio_client() {
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("note.txt"), "secret").unwrap();
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_pairfinder-mcp"))
+            .arg("--root")
+            .arg(tree.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = child.0.id();
+    let stdout = tokio::process::ChildStdout::from_std(child.0.stdout.take().unwrap()).unwrap();
+    let stdin = tokio::process::ChildStdin::from_std(child.0.stdin.take().unwrap()).unwrap();
+    let client = ().serve((stdout, stdin)).await.unwrap();
+    let args = serde_json::json!({"path": tree.path().to_str().unwrap(), "limit": 5});
+    let list = client
+        .call_tool(
+            CallToolRequestParams::new("list").with_arguments(args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    assert!(list.content[0].as_text().unwrap().text.contains("note.txt"));
+    let args =
+        serde_json::json!({"path": tree.path().join("note.txt").to_str().unwrap(), "limit": 5});
+    let preview = client
+        .call_tool(
+            CallToolRequestParams::new("preview").with_arguments(args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(preview.is_error, Some(true));
+    client.cancel().await.unwrap();
+    drop(child);
+    #[cfg(unix)]
+    assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
+}

@@ -1,6 +1,7 @@
 //! Portable filesystem operations for PairFinder.
 
 pub mod mcp;
+#[cfg(unix)]
 mod mcp_server;
 
 use std::fs;

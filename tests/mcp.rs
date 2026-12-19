@@ -38,6 +38,13 @@ fn content_requires_a_separate_grant_and_is_bounded() -> std::io::Result<()> {
     assert!(access.preview(&file, 5).is_err());
     access.grant(tree.path(), true)?;
     assert_eq!(access.preview(&file, 5)?, b"hello");
+    assert_eq!(
+        access
+            .preview_cancellable(&file, 5, &std::sync::atomic::AtomicBool::new(true))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::Interrupted
+    );
     Ok(())
 }
 
@@ -46,10 +53,16 @@ fn content_requires_a_separate_grant_and_is_bounded() -> std::io::Result<()> {
 fn preview_rejects_a_fifo() -> std::io::Result<()> {
     let tree = tempfile::tempdir()?;
     let fifo = tree.path().join("pipe");
-    assert!(std::process::Command::new("mkfifo").arg(&fifo).status()?.success());
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()?
+        .success());
     let access = Access::default();
     access.grant(tree.path(), true)?;
-    assert_eq!(access.preview(&fifo, 10).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        access.preview(&fifo, 10).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
     Ok(())
 }
 
@@ -61,8 +74,20 @@ fn search_is_bounded_and_cancellable() -> std::io::Result<()> {
     fs::write(tree.path().join("two.txt"), "2")?;
     let access = Access::default();
     access.grant(tree.path(), false)?;
-    assert_eq!(access.search(tree.path(), ".txt", 1, &AtomicBool::new(false))?.entries.len(), 1);
-    assert_eq!(access.search(tree.path(), ".txt", 10, &AtomicBool::new(true)).unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+    assert_eq!(
+        access
+            .search(tree.path(), ".txt", 1, &AtomicBool::new(false))?
+            .entries
+            .len(),
+        1
+    );
+    assert_eq!(
+        access
+            .search(tree.path(), ".txt", 10, &AtomicBool::new(true))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::Interrupted
+    );
     Ok(())
 }
 
@@ -77,10 +102,23 @@ fn outside_paths_and_symlink_escapes_are_denied() -> std::io::Result<()> {
     let access = Access::default();
     access.grant(root.path(), true)?;
     assert!(access.list(outside.path(), 10).is_err());
-    assert_eq!(access.list(outside.path().join("missing"), 10).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        access
+            .list(outside.path().join("missing"), 10)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
     assert!(access.list(root.path().join("escape"), 10).is_err());
-    assert!(access.preview(root.path().join("escape/secret"), 10).is_err());
-    let search = access.search(root.path(), "secret", 10, &std::sync::atomic::AtomicBool::new(false))?;
+    assert!(access
+        .preview(root.path().join("escape/secret"), 10)
+        .is_err());
+    let search = access.search(
+        root.path(),
+        "secret",
+        10,
+        &std::sync::atomic::AtomicBool::new(false),
+    )?;
     assert!(search.entries.is_empty());
     Ok(())
 }
