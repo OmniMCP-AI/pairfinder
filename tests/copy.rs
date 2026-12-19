@@ -1,5 +1,19 @@
+#![cfg(unix)]
+
 use pairfinder_core::{copy_file, CollisionPolicy, CopyOutcome};
 use std::fs;
+
+#[test]
+fn failed_publication_cleans_up_staging() -> std::io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let source = tree.path().join("source");
+    fs::write(&source, b"contents")?;
+    let invalid_destination = tree.path().join("x".repeat(1024));
+    assert!(copy_file(&source, invalid_destination, CollisionPolicy::Skip).is_err());
+    assert_eq!(fs::read_dir(tree.path())?.count(), 1);
+    assert_eq!(fs::read(source)?, b"contents");
+    Ok(())
+}
 
 #[cfg(unix)]
 #[test]

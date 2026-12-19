@@ -72,7 +72,7 @@ pub enum CopyOutcome {
 /// Copy a regular file into a new entry, without replacing existing entries.
 /// The caller must authorize and protect both paths. Copies do not yet support undo.
 /// Ownership, timestamps, extended attributes and other metadata are not preserved.
-/// Only Unix is supported; symlinks and files changed during copying are rejected.
+/// Only Unix is supported; a source whose final component is a symlink is rejected.
 /// Metadata checks detect ordinary concurrent source edits, but are not a snapshot.
 /// Staging is private to the owner, but does not isolate other processes running as
 /// the same user. Callers must protect the destination directory and its ancestors
