@@ -27,3 +27,11 @@ remove empty records. Durability depends on filesystem support for directory
 sync and atomic exclusive rename. Missing volumes, access failures and full
 filesystems return errors; callers must offer another protected same-volume
 destination or cancellation and communicate ambiguous outcomes.
+
+Enumeration uses the open recovery directory and reports damaged records
+individually alongside healthy records. Unrelated filenames are ignored. Before
+enumeration and mutations the API checks whether the chosen path still names the
+open directory; it checks again after renames. These checks cannot prevent a
+concurrent relocation between checks. A post-rename error explicitly reports an
+ambiguous outcome, the record ID, the last known recovery location, and, for a
+restore, the destination. A relocated directory may no longer be at that path.

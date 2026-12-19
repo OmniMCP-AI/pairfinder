@@ -8,10 +8,10 @@
 //! removes an item from recovery except an explicitly requested restore.
 
 use serde::{Deserialize, Serialize};
-use std::ffi::{CString, OsStr};
-use std::fs::{self, File};
+use std::ffi::{CStr, CString, OsStr};
+use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -27,8 +27,41 @@ struct Record {
 #[derive(Debug)]
 pub struct RecoveryItem {
     pub id: String,
-    pub original_path: PathBuf,
+    pub status: RecoveryStatus,
 }
+
+#[derive(Debug)]
+pub enum RecoveryStatus {
+    Ready { original_path: PathBuf },
+    Damaged { error: String },
+}
+
+#[derive(Debug)]
+pub struct AmbiguousOutcome {
+    pub action: &'static str,
+    pub id: String,
+    pub last_known_recovery_item: PathBuf,
+    pub restore_destination: Option<PathBuf>,
+    pub cause: io::Error,
+}
+
+impl std::fmt::Display for AmbiguousOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "ambiguous {} after rename for recovery ID {}; last known recovery location {}",
+            self.action,
+            self.id,
+            self.last_known_recovery_item.display()
+        )?;
+        if let Some(destination) = &self.restore_destination {
+            write!(f, "; restore destination {}", destination.display())?;
+        }
+        write!(f, ": {}", self.cause)
+    }
+}
+
+impl std::error::Error for AmbiguousOutcome {}
 
 pub struct Recovery {
     root: PathBuf,
@@ -121,7 +154,98 @@ fn split(path: &Path) -> io::Result<(&Path, &OsStr)> {
     ))
 }
 
+fn valid_id(id: &str) -> bool {
+    let parts: Vec<_> = id.split('-').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn errno_ptr() -> *mut libc::c_int {
+    libc::__error()
+}
+#[cfg(target_os = "linux")]
+unsafe fn errno_ptr() -> *mut libc::c_int {
+    libc::__errno_location()
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn directory_names(dir: &File) -> io::Result<Vec<String>> {
+    let fd = open_at(dir, OsStr::new("."), libc::O_RDONLY | libc::O_DIRECTORY, 0)?.into_raw_fd();
+    let stream = unsafe { libc::fdopendir(fd) };
+    if stream.is_null() {
+        let error = io::Error::last_os_error();
+        unsafe {
+            libc::close(fd);
+        }
+        return Err(error);
+    }
+    let mut names = Vec::new();
+    let result = loop {
+        unsafe {
+            *errno_ptr() = 0;
+        }
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            let error = unsafe { *errno_ptr() };
+            break if error == 0 {
+                Ok(names)
+            } else {
+                Err(io::Error::from_raw_os_error(error))
+            };
+        }
+        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if let Ok(name) = name.to_str() {
+            if valid_id(name) {
+                names.push(name.to_owned());
+            }
+        }
+    };
+    unsafe {
+        libc::closedir(stream);
+    }
+    result
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn directory_names(_: &File) -> io::Result<Vec<String>> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "recovery enumeration unavailable",
+    ))
+}
+
 impl Recovery {
+    fn check_root(&self) -> io::Result<()> {
+        let current = open_dir(&self.root).and_then(|dir| dir.metadata());
+        let pinned = self.dir.metadata()?;
+        match current {
+            Ok(current) if (current.dev(), current.ino()) == (pinned.dev(), pinned.ino()) => Ok(()),
+            _ => Err(io::Error::other(format!(
+                "recovery directory at {} is unavailable or has been relocated",
+                self.root.display()
+            ))),
+        }
+    }
+
+    fn ambiguous(
+        &self,
+        action: &'static str,
+        id: &str,
+        destination: Option<&Path>,
+        error: io::Error,
+    ) -> io::Error {
+        io::Error::other(AmbiguousOutcome {
+            action,
+            id: id.to_owned(),
+            last_known_recovery_item: self.root.join(id).join("item"),
+            restore_destination: destination.map(Path::to_path_buf),
+            cause: error,
+        })
+    }
+
     /// Open an existing, owner-only recovery directory selected by the user.
     pub fn open(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = root.as_ref();
@@ -145,6 +269,7 @@ impl Recovery {
     /// Move a regular file on the same volume. Errors after a rename may leave
     /// an item in recovery; inspect records before retrying.
     pub fn move_file(&self, source: impl AsRef<Path>) -> io::Result<String> {
+        self.check_root()?;
         let source = source.as_ref();
         let (parent, name) = split(source)?;
         let parent = open_dir(parent)?;
@@ -201,26 +326,30 @@ impl Recovery {
         journal.sync_all()?;
         entry.sync_all()?;
         self.dir.sync_all()?;
+        self.check_root()?;
         rename_exclusive(&parent, name, &entry, OsStr::new("item"))?;
-        let moved = open_at(
-            &entry,
-            OsStr::new("item"),
-            libc::O_RDONLY | libc::O_NONBLOCK,
-            0,
-        )?
-        .metadata()?;
-        if (moved.dev(), moved.ino()) != (meta.dev(), meta.ino()) {
-            return Err(io::Error::other(format!(
-                "source changed during move; inspect recovery record {id}"
-            )));
-        }
-        entry.sync_all()?;
-        parent.sync_all()?;
+        let result = (|| -> io::Result<()> {
+            let moved = open_at(
+                &entry,
+                OsStr::new("item"),
+                libc::O_RDONLY | libc::O_NONBLOCK,
+                0,
+            )?
+            .metadata()?;
+            if (moved.dev(), moved.ino()) != (meta.dev(), meta.ino()) {
+                return Err(io::Error::other("source changed during move"));
+            }
+            entry.sync_all()?;
+            parent.sync_all()?;
+            self.check_root()?;
+            Ok(())
+        })();
+        result.map_err(|error| self.ambiguous("move", &id, None, error))?;
         Ok(id)
     }
 
     fn entry(&self, id: &str) -> io::Result<File> {
-        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+        if !valid_id(id) {
             return Err(invalid("invalid recovery id"));
         }
         open_at(
@@ -242,34 +371,48 @@ impl Recovery {
 
     /// List records whose item is still in recovery.
     pub fn items(&self) -> io::Result<Vec<RecoveryItem>> {
+        self.check_root()?;
         let mut items = Vec::new();
-        for item in fs::read_dir(&self.root)? {
-            let item = item?;
-            let Some(id) = item.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            let entry = self.entry(&id)?;
-            match open_at(
-                &entry,
-                OsStr::new("item"),
-                libc::O_RDONLY | libc::O_NONBLOCK,
-                0,
-            ) {
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
+        for id in directory_names(&self.dir)? {
+            let status = (|| -> io::Result<Option<RecoveryStatus>> {
+                let entry = self.entry(&id)?;
+                let record = Self::record(&entry)?;
+                let file = match open_at(
+                    &entry,
+                    OsStr::new("item"),
+                    libc::O_RDONLY | libc::O_NONBLOCK,
+                    0,
+                ) {
+                    Ok(file) => file,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                    Err(error) => return Err(error),
+                };
+                let meta = file.metadata()?;
+                if !meta.is_file() || (meta.dev(), meta.ino()) != (record.device, record.inode) {
+                    return Err(io::Error::other("recovery item identity changed"));
+                }
+                Ok(Some(RecoveryStatus::Ready {
+                    original_path: PathBuf::from(std::ffi::OsString::from_vec(record.original)),
+                }))
+            })();
+            match status {
+                Ok(Some(status)) => items.push(RecoveryItem { id, status }),
+                Ok(None) => {}
+                Err(error) => items.push(RecoveryItem {
+                    id,
+                    status: RecoveryStatus::Damaged {
+                        error: error.to_string(),
+                    },
+                }),
             }
-            let record = Self::record(&entry)?;
-            items.push(RecoveryItem {
-                id,
-                original_path: PathBuf::from(std::ffi::OsString::from_vec(record.original)),
-            });
         }
+        self.check_root()?;
         Ok(items)
     }
 
     /// Restore to a caller-selected unoccupied destination on the same volume.
     pub fn restore(&self, id: &str, destination: impl AsRef<Path>) -> io::Result<()> {
+        self.check_root()?;
         let entry = self.entry(id)?;
         let record = Self::record(&entry)?;
         let file = open_at(
@@ -284,17 +427,60 @@ impl Recovery {
                 "recovery item changed; inspect it manually",
             ));
         }
-        let (parent, name) = split(destination.as_ref())?;
+        let destination = destination.as_ref();
+        let (parent, name) = split(destination)?;
         let parent = open_dir(parent)?;
+        self.check_root()?;
         rename_exclusive(&entry, OsStr::new("item"), &parent, name)?;
-        let restored = open_at(&parent, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)?.metadata()?;
-        if (restored.dev(), restored.ino()) != (meta.dev(), meta.ino()) {
-            return Err(io::Error::other(
-                "recovery item changed during restore; inspect destination",
-            ));
-        }
-        entry.sync_all()?;
-        parent.sync_all()?;
-        Ok(())
+        let result = (|| -> io::Result<()> {
+            let restored =
+                open_at(&parent, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)?.metadata()?;
+            if (restored.dev(), restored.ino()) != (meta.dev(), meta.ino()) {
+                return Err(io::Error::other(
+                    "recovery item changed during restore; inspect destination",
+                ));
+            }
+            entry.sync_all()?;
+            parent.sync_all()?;
+            self.check_root()?;
+            Ok(())
+        })();
+        result.map_err(|error| self.ambiguous("restore", id, Some(destination), error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn post_rename_errors_identify_both_locations_and_record() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("recovery");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let recovery = Recovery::open(&root).unwrap();
+        let destination = fixture.path().join("destination");
+        let error = recovery.ambiguous(
+            "restore",
+            "1-2-3",
+            Some(&destination),
+            io::Error::other("sync failed"),
+        );
+        let outcome = error
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<AmbiguousOutcome>()
+            .unwrap();
+        assert_eq!(outcome.id, "1-2-3");
+        assert_eq!(outcome.restore_destination.as_ref(), Some(&destination));
+        let error = error.to_string();
+        assert!(error.contains("ambiguous restore after rename"));
+        assert!(error.contains("1-2-3"));
+        assert!(error.contains(root.to_str().unwrap()));
+        assert!(error.contains(destination.to_str().unwrap()));
+        assert!(error.contains("sync failed"));
     }
 }
