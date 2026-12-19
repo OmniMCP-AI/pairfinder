@@ -96,6 +96,7 @@ private struct ShellView: View {
     @State private var previewOpen = false
     @State private var lastActive = PreviewPaneFocus()
     @State private var previewWorker = PreviewWorker()
+    @State private var purposeFolder: String?
 
     private var previewPath: Data? {
         let model = lastActive.active == .right ? right : left
@@ -114,6 +115,9 @@ private struct ShellView: View {
             }
         }
         .background(WindowReader { window = $0 })
+        .sheet(item: Binding(get: { purposeFolder.map(PurposeFolder.init) }, set: { purposeFolder = $0?.path })) { folder in
+            PurposeSheet(folder: folder.path)
+        }
         .onChange(of: focus) { lastActive.record($0) }
         .onAppear {
             focus = .left
@@ -171,6 +175,8 @@ private struct ShellView: View {
                 Button("Up") { model.up() }
                 Button("Volumes") { model.open("/Volumes") }
                 Button("Refresh") { model.reload() }
+                Button("Purpose") { purposeFolder = String(data: model.navigation.rawPath, encoding: .utf8) }
+                    .disabled(String(data: model.navigation.rawPath, encoding: .utf8) == nil)
             }.padding(.horizontal, 8)
             PathField(path: model.navigation.path, editablePath: String(data: model.navigation.rawPath, encoding: .utf8), onOpen: model.open).padding(.horizontal, 8)
             if model.loading { ProgressView(model.waiting ? "Waiting for previous listing to stop or finish…" : "Loading…").padding(8) }

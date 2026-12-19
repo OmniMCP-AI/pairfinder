@@ -6,6 +6,7 @@ repository root, build the adapter and run the shell:
 
 ```sh
 cargo build --bin pairfinder-list
+cargo build --bin pairfinder-purpose
 swift run --package-path prototypes/mac-shell MacShellSpike
 ```
 
@@ -18,6 +19,14 @@ refresh the active pane. Double-click also opens a selection. Directory reads
 run outside the UI process; failures appear in the affected pane. A newer request
 supersedes a slower result. Filenames that cannot be represented as UTF-8 are
 shown in hexadecimal; their original bytes are retained for opening and history.
+
+Each pane's Purpose button opens the current folder's locally stored purpose.
+Save explicitly approves the text; Reset removes this folder's override and
+Forget removes assignments for this folder and its descendants. Purposes are
+stored in Application Support/PairFinder, outside the managed tree. The purpose
+adapter can be located with `PAIRFINDER_PURPOSE`. Purpose editing currently
+requires a UTF-8 folder path. This prototype does not connect purposes to a model
+or grant access to any folder.
 When the current path is not UTF-8, the path field displays its bytes in
 hexadecimal; type a normal path there to navigate to another location.
 
