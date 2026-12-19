@@ -5,6 +5,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+mod compare;
+pub use compare::{
+    compare_directories, CompareEntry, CompareError, CompareOptions, CompareResult, CompareSide,
+    CompareStatus,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CollisionPolicy {
     Skip,
