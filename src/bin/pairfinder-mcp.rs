@@ -11,12 +11,14 @@ use std::{ffi::OsString, sync::Arc};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     if args.next() != Some(OsString::from("--root")) {
-        return Err("usage: pairfinder-mcp --root PATH [--allow-content]".into());
+        return Err("usage: pairfinder-mcp --root PATH".into());
     }
     let root = std::path::PathBuf::from(args.next().ok_or("missing root")?);
     let content = match args.next() {
         None => false,
-        Some(flag) if flag == "--allow-content" => true,
+        Some(flag) if flag == "--allow-content" => {
+            return Err("content preview is unavailable".into())
+        }
         Some(_) => return Err("unknown argument".into()),
     };
     if args.next().is_some() {

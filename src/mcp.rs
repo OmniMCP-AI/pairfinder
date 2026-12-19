@@ -4,8 +4,7 @@ pub use crate::mcp_server::Server;
 use cap_std::{ambient_authority, fs::Dir};
 use std::{
     collections::HashMap,
-    fs,
-    io::{self, Read},
+    fs, io,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -15,7 +14,6 @@ use std::{
 
 struct Grant {
     dir: Dir,
-    content: bool,
     requested: PathBuf,
     active: AtomicBool,
 }
@@ -132,8 +130,48 @@ fn check(grant: &Grant, cancelled: &impl Fn() -> bool) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn open_directory(grant: &Grant, path: &Path) -> io::Result<Dir> {
+    use cap_std::fs::{MetadataExt, OpenOptions, OpenOptionsExt};
+    use std::path::Component;
+    let device = grant.dir.dir_metadata()?.dev();
+    let mut dir = grant.dir.try_clone()?;
+    for component in path.components() {
+        match component {
+            Component::CurDir => continue,
+            Component::Normal(name) => {
+                let mut options = OpenOptions::new();
+                options
+                    .read(true)
+                    .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+                let opened = dir.open_with(name, &options)?;
+                let metadata = opened.metadata()?;
+                if !metadata.is_dir() || metadata.dev() != device {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "directory crosses grant device",
+                    ));
+                }
+                dir = Dir::from_std_file(opened.into_std());
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "invalid directory path",
+                ))
+            }
+        }
+    }
+    Ok(dir)
+}
+
+#[cfg(not(unix))]
+fn open_directory(grant: &Grant, path: &Path) -> io::Result<Dir> {
+    grant.dir.open_dir(path)
+}
+
 impl Access {
-    pub fn grant(&self, root: impl AsRef<Path>, content: bool) -> io::Result<()> {
+    pub fn grant(&self, root: impl AsRef<Path>, _content: bool) -> io::Result<()> {
         let requested = absolute(root.as_ref())?;
         let root = fs::canonicalize(&requested)?;
         let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
@@ -161,7 +199,6 @@ impl Access {
             root,
             Arc::new(Grant {
                 dir,
-                content,
                 requested,
                 active: AtomicBool::new(true),
             }),
@@ -226,14 +263,15 @@ impl Access {
         check(&grant, &cancelled)?;
         let relative = path.strip_prefix(&root).unwrap();
         let mut result = Vec::new();
-        for entry in grant
-            .dir
-            .open_dir(if relative.as_os_str().is_empty() {
+        for entry in open_directory(
+            &grant,
+            if relative.as_os_str().is_empty() {
                 Path::new(".")
             } else {
                 relative
-            })?
-            .entries()?
+            },
+        )?
+        .entries()?
         {
             check(&grant, &cancelled)?;
             let entry = entry?;
@@ -283,7 +321,7 @@ impl Access {
         let mut scanned = 0usize;
         while let Some((directory, depth)) = pending.pop() {
             check(&grant, &cancelled)?;
-            for entry in grant.dir.open_dir(&directory)?.entries()? {
+            for entry in open_directory(&grant, &directory)?.entries()? {
                 check(&grant, &cancelled)?;
                 if scanned == 10_000 || entries.len() == limit.min(1000) {
                     return Ok(SearchResult {
@@ -335,54 +373,14 @@ impl Access {
     #[cfg(unix)]
     pub(crate) fn preview_with(
         &self,
-        path: impl AsRef<Path>,
-        limit: usize,
-        cancelled: impl Fn() -> bool,
+        _path: impl AsRef<Path>,
+        _limit: usize,
+        _cancelled: impl Fn() -> bool,
     ) -> io::Result<Vec<u8>> {
-        if cancelled() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-        }
-        let (path, root, grant) = self.resolve(path)?;
-        check(&grant, &cancelled)?;
-        if !grant.content {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "content access not granted",
-            ));
-        }
-        let relative = path.strip_prefix(&root).unwrap();
-        if !grant.dir.metadata(relative)?.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not a regular file",
-            ));
-        }
-        #[cfg(unix)]
-        let file = {
-            use cap_std::fs::{OpenOptions, OpenOptionsExt};
-            let mut options = OpenOptions::new();
-            options.read(true).custom_flags(libc::O_NONBLOCK);
-            grant.dir.open_with(relative, &options)?
-        };
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not a regular file",
-            ));
-        }
-        let mut bytes = Vec::new();
-        let mut file = file.take(limit.min(65536) as u64);
-        let mut chunk = [0u8; 8192];
-        loop {
-            check(&grant, &cancelled)?;
-            let n = file.read(&mut chunk)?;
-            if n == 0 {
-                break;
-            }
-            bytes.extend_from_slice(&chunk[..n]);
-        }
-        check(&grant, &cancelled)?;
-        Ok(bytes)
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "content preview is unavailable",
+        ))
     }
 
     #[cfg(not(unix))]

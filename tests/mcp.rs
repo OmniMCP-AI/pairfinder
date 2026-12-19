@@ -2,6 +2,20 @@ use pairfinder_core::mcp::Access;
 use std::fs;
 
 #[test]
+fn content_preview_is_unavailable_even_with_a_content_grant() -> std::io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let file = tree.path().join("note");
+    fs::write(&file, "secret")?;
+    let access = Access::default();
+    access.grant(tree.path(), true)?;
+    assert_eq!(
+        access.preview(&file, 10).unwrap_err().kind(),
+        std::io::ErrorKind::Unsupported
+    );
+    Ok(())
+}
+
+#[test]
 fn access_requires_an_explicit_grant_and_can_be_revoked() -> std::io::Result<()> {
     let tree = tempfile::tempdir()?;
     fs::write(tree.path().join("note.txt"), "hello")?;
@@ -66,7 +80,7 @@ fn regranting_a_retargeted_root_revokes_the_previous_grant() -> std::io::Result<
     fs::remove_file(&alias)?;
     symlink(&second, &alias)?;
     access.grant(&alias, false)?;
-    assert!(access.preview(first.join("secret"), 10).is_err());
+    assert!(access.list(&first, 10).is_err());
     access.revoke(&alias)?;
     assert!(access.list(&second, 10).is_err());
     Ok(())
@@ -136,7 +150,7 @@ fn revocation_does_not_wait_for_a_paused_search() -> std::io::Result<()> {
 }
 
 #[test]
-fn content_requires_a_separate_grant_and_is_bounded() -> std::io::Result<()> {
+fn content_preview_stays_unavailable_after_regrant() -> std::io::Result<()> {
     let tree = tempfile::tempdir()?;
     let file = tree.path().join("note.txt");
     fs::write(&file, "hello world")?;
@@ -144,20 +158,23 @@ fn content_requires_a_separate_grant_and_is_bounded() -> std::io::Result<()> {
     access.grant(tree.path(), false)?;
     assert!(access.preview(&file, 5).is_err());
     access.grant(tree.path(), true)?;
-    assert_eq!(access.preview(&file, 5)?, b"hello");
+    assert_eq!(
+        access.preview(&file, 5).unwrap_err().kind(),
+        std::io::ErrorKind::Unsupported
+    );
     assert_eq!(
         access
             .preview_cancellable(&file, 5, &std::sync::atomic::AtomicBool::new(true))
             .unwrap_err()
             .kind(),
-        std::io::ErrorKind::Interrupted
+        std::io::ErrorKind::Unsupported
     );
     Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-fn preview_rejects_a_fifo() -> std::io::Result<()> {
+fn preview_is_unavailable_for_a_fifo() -> std::io::Result<()> {
     let tree = tempfile::tempdir()?;
     let fifo = tree.path().join("pipe");
     assert!(std::process::Command::new("mkfifo")
@@ -168,7 +185,7 @@ fn preview_rejects_a_fifo() -> std::io::Result<()> {
     access.grant(tree.path(), true)?;
     assert_eq!(
         access.preview(&fifo, 10).unwrap_err().kind(),
-        std::io::ErrorKind::InvalidInput
+        std::io::ErrorKind::Unsupported
     );
     Ok(())
 }
@@ -195,6 +212,30 @@ fn search_is_bounded_and_cancellable() -> std::io::Result<()> {
             .kind(),
         std::io::ErrorKind::Interrupted
     );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn search_rejects_a_directory_replaced_by_a_symlink() -> std::io::Result<()> {
+    use std::{cell::Cell, os::unix::fs::symlink};
+    let parent = tempfile::tempdir()?;
+    let root = parent.path().join("root");
+    let child = root.join("child");
+    fs::create_dir(&root)?;
+    fs::create_dir(&child)?;
+    let access = Access::default();
+    access.grant(&root, false)?;
+    let checks = Cell::new(0);
+    let result = access.search_with(&root, "", 10, || {
+        checks.set(checks.get() + 1);
+        if checks.get() == 3 {
+            fs::rename(&child, parent.path().join("moved")).unwrap();
+            symlink(".", &child).unwrap();
+        }
+        false
+    });
+    assert!(result.is_err());
     Ok(())
 }
 

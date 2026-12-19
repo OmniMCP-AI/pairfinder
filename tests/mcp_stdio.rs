@@ -20,6 +20,20 @@ fn host_requires_an_explicit_root() {
     assert!(result.stdout.is_empty());
 }
 
+#[test]
+fn host_rejects_unavailable_content_access() {
+    let tree = tempfile::tempdir().unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_pairfinder-mcp"))
+        .arg("--root")
+        .arg(tree.path())
+        .arg("--allow-content")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("content preview is unavailable"));
+}
+
 #[tokio::test]
 async fn explicit_root_enables_a_stdio_client() {
     let tree = tempfile::tempdir().unwrap();
@@ -45,15 +59,6 @@ async fn explicit_root_enables_a_stdio_client() {
         .await
         .unwrap();
     assert!(list.content[0].as_text().unwrap().text.contains("note.txt"));
-    let args =
-        serde_json::json!({"path": tree.path().join("note.txt").to_str().unwrap(), "limit": 5});
-    let preview = client
-        .call_tool(
-            CallToolRequestParams::new("preview").with_arguments(args.as_object().unwrap().clone()),
-        )
-        .await
-        .unwrap();
-    assert_eq!(preview.is_error, Some(true));
     assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGUSR1) }, 0);
     let args = serde_json::json!({"path": tree.path().to_str().unwrap(), "limit": 5});
     let mut denied = false;

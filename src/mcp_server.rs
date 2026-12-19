@@ -104,44 +104,6 @@ impl Server {
                 }),
         )
     }
-
-    #[tool(description = "Preview explicitly permitted UTF-8 content, bounded to 65536 bytes")]
-    async fn preview(
-        &self,
-        Parameters(args): Parameters<PathRequest>,
-        ctx: RequestContext<RoleServer>,
-    ) -> CallToolResult {
-        let permit = match self.slots.clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) => return render(Err("server busy".into())),
-        };
-        let access = self.access.clone();
-        let limit = args.limit.min(65536);
-        let result = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            access.preview(args.path.as_ref(), args.limit, &|| ctx.ct.is_cancelled())
-        })
-        .await;
-        render(
-            result
-                .map_err(|e| e.to_string())
-                .and_then(|r| r.map_err(|e| e.to_string()))
-                .and_then(|v| decode_preview(v, limit)),
-        )
-    }
-}
-
-fn decode_preview(bytes: Vec<u8>, limit: usize) -> Result<String, String> {
-    match String::from_utf8(bytes) {
-        Ok(text) => Ok(text),
-        Err(error)
-            if error.utf8_error().error_len().is_none() && error.as_bytes().len() == limit =>
-        {
-            let end = error.utf8_error().valid_up_to();
-            Ok(String::from_utf8(error.into_bytes()[..end].to_vec()).expect("UTF-8 prefix"))
-        }
-        Err(error) => Err(error.to_string()),
-    }
 }
 
 fn render(result: Result<String, String>) -> CallToolResult {

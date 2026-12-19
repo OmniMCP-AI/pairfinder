@@ -113,13 +113,17 @@ async fn client_sees_only_read_only_tools() {
     let running = server.await.unwrap();
     let tools = client.list_all_tools().await.unwrap();
     let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
-    assert_eq!(names, ["list", "preview", "search"]);
+    assert_eq!(names, ["list", "search"]);
+    let preview = client
+        .call_tool(CallToolRequestParams::new("preview"))
+        .await;
+    assert!(preview.is_err() || preview.unwrap().is_error == Some(true));
     client.cancel().await.unwrap();
     running.cancel().await.unwrap();
 }
 
 #[tokio::test]
-async fn client_can_read_only_granted_content_and_revocation_takes_effect() {
+async fn client_can_read_granted_metadata_and_revocation_takes_effect() {
     let tree = tempfile::tempdir().unwrap();
     std::fs::write(tree.path().join("note.txt"), "hello world").unwrap();
     let access = Arc::new(Access::default());
@@ -131,7 +135,6 @@ async fn client_can_read_only_granted_content_and_revocation_takes_effect() {
     let client = ().serve(client_io).await.unwrap();
     let running = server.await.unwrap();
     let root = tree.path().to_str().unwrap();
-    let file = tree.path().join("note.txt").to_str().unwrap().to_owned();
     let call = |name: &'static str, value: serde_json::Value| {
         CallToolRequestParams::new(name).with_arguments(value.as_object().unwrap().clone())
     };
@@ -152,14 +155,9 @@ async fn client_can_read_only_granted_content_and_revocation_takes_effect() {
         .unwrap()
         .text
         .contains("note.txt"));
-    let preview = client
-        .call_tool(call("preview", serde_json::json!({"path":file,"limit":5})))
-        .await
-        .unwrap();
-    assert_eq!(preview.content[0].as_text().unwrap().text, "hello");
     access.revoke(tree.path()).unwrap();
     let denied = client
-        .call_tool(call("preview", serde_json::json!({"path":file,"limit":5})))
+        .call_tool(call("list", serde_json::json!({"path":root,"limit":5})))
         .await
         .unwrap();
     assert_eq!(denied.is_error, Some(true));
@@ -189,30 +187,6 @@ async fn client_can_see_when_a_list_is_truncated() {
         serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
     assert_eq!(body["entries"].as_array().unwrap().len(), 1);
     assert_eq!(body["truncated"], true);
-    client.cancel().await.unwrap();
-    running.cancel().await.unwrap();
-}
-
-#[tokio::test]
-async fn preview_stops_before_an_incomplete_utf8_character() {
-    let tree = tempfile::tempdir().unwrap();
-    let file = tree.path().join("unicode.txt");
-    std::fs::write(&file, "a€b").unwrap();
-    let access = Arc::new(Access::default());
-    access.grant(tree.path(), true).unwrap();
-    let (server_io, client_io) = tokio::io::duplex(8192);
-    let server = tokio::spawn(async move { Server::new(access).serve(server_io).await.unwrap() });
-    let client = ().serve(client_io).await.unwrap();
-    let running = server.await.unwrap();
-    let args = serde_json::json!({"path": file.to_str().unwrap(), "limit": 3});
-    let result = client
-        .call_tool(
-            CallToolRequestParams::new("preview").with_arguments(args.as_object().unwrap().clone()),
-        )
-        .await
-        .unwrap();
-    assert_ne!(result.is_error, Some(true));
-    assert_eq!(result.content[0].as_text().unwrap().text, "a");
     client.cancel().await.unwrap();
     running.cancel().await.unwrap();
 }
