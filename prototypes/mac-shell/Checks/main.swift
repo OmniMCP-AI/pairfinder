@@ -24,6 +24,26 @@ func runChecks() throws {
     let first = ListingWorker()
     let second = ListingWorker()
     defer { first.cancel(); second.cancel() }
+    let streaming = directory.appendingPathComponent("streaming")
+    try "#!/bin/sh\nprintf 'first\\0'\nexec /bin/sleep 30\n".write(to: streaming, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: streaming.path)
+    var received = Data()
+    first.submit(executable: streaming.path, path: "unused", onData: { received.append($0) }) { _ in }
+    let streamDeadline = Date().addingTimeInterval(5)
+    while received.isEmpty && Date() < streamDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    try check(received == Data([102, 105, 114, 115, 116, 0]), "rows were not delivered before the process finished")
+    first.cancel()
+    let failing = directory.appendingPathComponent("failing")
+    try "#!/bin/sh\nprintf 'partial\\0'\necho unavailable >&2\nexit 1\n".write(to: failing, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: failing.path)
+    var partial = Data()
+    var failed = false
+    first.submit(executable: failing.path, path: "unused", onData: { partial.append($0) }) { result in
+        if case .failure = result { failed = true }
+    }
+    let failureDeadline = Date().addingTimeInterval(5)
+    while !failed && Date() < failureDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    try check(failed && partial == Data("partial\0".utf8), "partial rows and failure were not both delivered")
     var rawArgumentPassed = false
     first.submit(executable: "/bin/echo", rawPath: nonUTF8) { result in
         if case .success(let data) = result { rawArgumentPassed = data == nonUTF8 + Data([10]) }

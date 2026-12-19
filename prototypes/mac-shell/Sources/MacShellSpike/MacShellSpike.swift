@@ -19,6 +19,7 @@ private final class PaneModel: ObservableObject {
     @Published var loading = false
     @Published var waiting = false
     private var generation = 0
+    private var partialRecord = Data()
     private let worker = ListingWorker()
 
     init(path: String) { navigation = PaneNavigation(path: path); reload() }
@@ -52,6 +53,7 @@ private final class PaneModel: ObservableObject {
         loading = true
         error = nil
         items = []
+        partialRecord = Data()
         selection = nil
         let executable = ProcessInfo.processInfo.environment["PAIRFINDER_LIST"]
             ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
@@ -59,21 +61,29 @@ private final class PaneModel: ObservableObject {
         waiting = worker.submit(executable: executable, rawPath: navigation.rawPath, onStart: { [weak self] in
             guard let self, self.generation == request else { return }
             self.waiting = false
+        }, onData: { [weak self] chunk in
+            guard let self, self.generation == request else { return }
+            self.partialRecord.append(chunk)
+            guard let end = self.partialRecord.lastIndex(of: 0) else { return }
+            let records = self.partialRecord.prefix(through: end).split(separator: 0)
+            let added: [Item] = records.map { record in
+                let bytes = Data(record.dropFirst())
+                let id = bytes.base64EncodedString()
+                let component = bytes.split(separator: 47).last.map(Data.init) ?? bytes
+                let name = String(data: component, encoding: .utf8)
+                    ?? "[non-UTF-8 name: \(component.map { String(format: "%02x", $0) }.joined())]"
+                return Item(id: id, path: bytes, directory: record.first == 100, name: name)
+            }
+            self.partialRecord.removeSubrange(...end)
+            self.items.append(contentsOf: added)
         }) { [weak self] result in
             guard let self, self.generation == request else { return }
             self.loading = false
             self.waiting = false
             switch result {
-            case .success(let data):
-                self.items = data.split(separator: 0).map { record in
-                    let bytes = Data(record.dropFirst())
-                    let id = bytes.map { String(format: "%02x", $0) }.joined()
-                    let component = bytes.split(separator: 47).last.map(Data.init) ?? bytes
-                    let name = String(data: component, encoding: .utf8)
-                        ?? "[non-UTF-8 name: \(component.map { String(format: "%02x", $0) }.joined())]"
-                    return Item(id: id, path: bytes, directory: record.first == 100, name: name)
-                }
-            case .failure(let error): self.error = error.localizedDescription
+            case .success:
+                if !self.partialRecord.isEmpty { self.error = "Incomplete listing: invalid output." }
+            case .failure(let error): self.error = "Incomplete listing: \(error.localizedDescription)"
             }
         }
     }
@@ -173,7 +183,7 @@ private struct ShellView: View {
                 Button("Refresh") { model.reload() }
             }.padding(.horizontal, 8)
             PathField(path: model.navigation.path, editablePath: String(data: model.navigation.rawPath, encoding: .utf8), onOpen: model.open).padding(.horizontal, 8)
-            if model.loading { ProgressView(model.waiting ? "Waiting for previous listing to stop or finish…" : "Loading…").padding(8) }
+            if model.loading { ProgressView(model.waiting ? "Waiting for previous listing to stop or finish…" : "Listing incomplete — loading…").padding(8) }
             if let error = model.error { Text(error).foregroundColor(.red).textSelection(.enabled).padding(8) }
             List(model.items, selection: Binding(get: { model.selection }, set: { model.selection = $0; lastActive.record(pane); focus = pane })) { item in
                 HStack {
