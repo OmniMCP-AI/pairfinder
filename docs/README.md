@@ -9,6 +9,7 @@ Read in this order when starting on PairFinder.
 | [research/ecosystem-survey.md](research/ecosystem-survey.md) | Competitive landscape, the fork-versus-rewrite decision, Beyond Compare survey, cross-platform feasibility |
 | [research/naming-and-brand.md](research/naming-and-brand.md) | Name screening, Apple trademark risk and red lines, logo direction |
 | [research/original-idea-notes.md](research/original-idea-notes.md) | Where the idea came from and the xplorer2 keep-versus-cut study |
+| [ROADMAP.md](ROADMAP.md) | Issue map: what is blocked on a decision, the MVP build order, and dependencies |
 
 ## Conventions
 

@@ -8,9 +8,9 @@ or you, in plain language — work with your files. New capabilities do not requ
 developer: describe a repeated file task in words and PairFinder generates a plugin
 (a menu item plus a parameterized command template) that you preview and enable in one click.
 
-> **Status:** pre-alpha. Requirements and MVP spec are published; implementation has not started.
-> See [docs/requirements/base-requirements.md](docs/requirements/base-requirements.md) and
-> [docs/specs/spec-v0.1-mvp.md](docs/specs/spec-v0.1-mvp.md).
+> **Status:** pre-alpha. Requirements, MVP spec and issue map are published; implementation has not
+> started. Four product decisions listed in [docs/ROADMAP.md](docs/ROADMAP.md) block the first code.
+> Work is tracked in [issues](https://github.com/OmniMCP-AI/pairfinder/issues).
 
 ## Why
 
@@ -90,12 +90,16 @@ check before release.
 
 ## Contributing
 
-Start with the spec and open issues. The core/UI split is deliberate: behaviour changes belong in
+Start with [docs/ROADMAP.md](docs/ROADMAP.md) to see what is unblocked, then the spec. The core/UI split is deliberate: behaviour changes belong in
 the core crate so they become testable and portable to other platforms.
 
-Open decisions that block implementation are tracked as issues labelled `question`. The material
-ones are the license, the GUI toolkit choice (self-rendered versus iced versus Slint), and the AI
-model policy (external API only versus local model support).
+Open decisions that block implementation are tracked as issues labelled `question` and
+`ready-for-human`: the [license](https://github.com/OmniMCP-AI/pairfinder/issues/2), the
+[GUI toolkit](https://github.com/OmniMCP-AI/pairfinder/issues/3), the
+[AI model policy](https://github.com/OmniMCP-AI/pairfinder/issues/4), and
+[confirmation of the test seam and priority split](https://github.com/OmniMCP-AI/pairfinder/issues/5).
+Issues labelled `ready-for-agent` have a goal, boundaries and acceptance criteria clear enough to
+implement.
 
 ## License
 
