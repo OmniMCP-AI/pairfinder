@@ -43,7 +43,6 @@ fn reports_a_missing_directory() -> std::io::Result<()> {
 fn reports_an_unreadable_directory() -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
-    // Restore permissions even if an assertion panics, so tempfile can remove the tree.
     struct Restore(std::path::PathBuf, fs::Permissions);
     impl Drop for Restore {
         fn drop(&mut self) {
