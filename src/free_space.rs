@@ -152,7 +152,7 @@ impl Monitor {
         if now < last.at || now - last.at > 2 * DAY {
             return Status::Unavailable;
         }
-        if last.free <= self.reserve {
+        if last.free < self.reserve {
             return Status::Low;
         }
         let recent: Vec<_> = history

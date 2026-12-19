@@ -75,7 +75,7 @@ fn run() -> io::Result<()> {
         Status::Disabled => println!("Monitoring disabled"),
         Status::Snoozed => println!("Alerts snoozed"),
         Status::Normal => println!("No low-space warning"),
-        Status::Low => println!("Free space is at or below your reserve"),
+        Status::Low => println!("Free space is below your reserve"),
         Status::Forecast {
             interval,
             consumed,

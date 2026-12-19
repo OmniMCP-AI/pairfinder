@@ -4,6 +4,16 @@ const DAY: u64 = 86_400;
 const GB: u64 = 1_000_000_000;
 
 #[test]
+fn low_space_warning_starts_below_reserve() {
+    let mut monitor = Monitor::new(10 * GB);
+    let reading = |free| Reading { at: DAY, capacity: 100 * GB, free };
+    monitor.record("disk", reading(10 * GB)).unwrap();
+    assert_eq!(monitor.status("disk", DAY), Status::Normal);
+    monitor.record("disk", reading(10 * GB - 1)).unwrap();
+    assert_eq!(monitor.status("disk", DAY), Status::Low);
+}
+
+#[test]
 fn sustained_decline_forecasts_reserve_with_evidence() {
     let mut monitor = Monitor::new(10 * GB);
     for day in 0..=7 {
