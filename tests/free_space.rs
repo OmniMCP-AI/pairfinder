@@ -6,7 +6,11 @@ const GB: u64 = 1_000_000_000;
 #[test]
 fn low_space_warning_starts_below_reserve() {
     let mut monitor = Monitor::new(10 * GB);
-    let reading = |free| Reading { at: DAY, capacity: 100 * GB, free };
+    let reading = |free| Reading {
+        at: DAY,
+        capacity: 100 * GB,
+        free,
+    };
     monitor.record("disk", reading(10 * GB)).unwrap();
     assert_eq!(monitor.status("disk", DAY), Status::Normal);
     monitor.record("disk", reading(10 * GB - 1)).unwrap();
