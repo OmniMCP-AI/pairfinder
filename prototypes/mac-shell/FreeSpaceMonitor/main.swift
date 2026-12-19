@@ -74,7 +74,7 @@ final class SpaceModel: ObservableObject {
 struct FreeSpaceApp: App {
     @StateObject private var model = SpaceModel()
     var body: some Scene {
-        WindowGroup("PairFinder Free Space") {
+        Window("PairFinder Free Space", id: "free-space") {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Free space").font(.title)
                 Text(model.capacity)

@@ -29,4 +29,5 @@ Launch it from the repository root, or set `PAIRFINDER_SPACE` to the built execu
 the startup volume at launch, hourly and after wake, writes state under Application Support, and
 provides reserve, snooze, disable and clear controls. This separate window does not yet integrate
 with the main shell, enumerate other local volumes, produce system notifications, offer Review,
-or sample after file operations. Keep only one instance open to avoid competing state writes.
+or sample after file operations. State updates are serialized across windows and processes using
+an app-owned lock file; the file remains beside the state so all instances use the same lock.

@@ -2,6 +2,7 @@ use pairfinder_core::free_space::{Monitor, Reading, Status};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+use std::os::fd::AsRawFd;
 use std::path::Path;
 
 fn main() {
@@ -17,6 +18,22 @@ fn run() -> io::Result<()> {
         return Err(io::Error::other("expected state path, action and volume"));
     }
     let path = Path::new(&args[1]);
+    let mut lock_name = path.as_os_str().to_os_string();
+    lock_name.push(".lock");
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(lock_name)?;
+    loop {
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            break;
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
     let mut monitor = match fs::File::open(path) {
         Ok(file) => Monitor::load(file)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Monitor::new(10_000_000_000),
@@ -45,20 +62,14 @@ fn run() -> io::Result<()> {
         "unavailable" => monitor.volume_unavailable(&args[3]),
         _ => return Err(io::Error::other("unknown action")),
     }
-    let temp = path.with_extension(format!("tmp-{}", std::process::id()));
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        monitor.save(&mut file)?;
-        file.flush()?;
-        fs::rename(&temp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    monitor.save(&mut temp)?;
+    temp.flush()?;
+    temp.persist(path).map_err(|error| error.error)?;
     match monitor.status(&args[3], now) {
         Status::Unavailable => println!("No recent reading"),
         Status::Disabled => println!("Monitoring disabled"),
