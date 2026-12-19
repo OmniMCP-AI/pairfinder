@@ -29,6 +29,12 @@ process stuck in filesystem I/O, that pane waits for it before starting the most
 recent request; the other pane remains usable. The shell
 does not yet implement file operations, preview or Finder integration.
 
+After the direct listing process exits, the worker drains currently available
+output without waiting for descendants to close inherited pipes. It stops after
+250 ms or 4 MiB of post-exit output and reports an error if output continues
+past either limit. Descendants are not terminated by the worker; the bundled
+listing adapter does not create them.
+
 ## Initial spike evidence and provisional choice
 
 The earlier synthetic-list spike displayed 100,000 generated names in each pane

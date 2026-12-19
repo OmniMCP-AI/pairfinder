@@ -110,6 +110,9 @@ public final class ListingWorker {
         var exited = false
         var waitError: Int32 = 0
         var ioError: Int32 = 0
+        var postExitDeadline: TimeInterval = 0
+        var postExitBytes = 0
+        var excessOutput = false
         while !exited || descriptors.contains(where: { $0.fd >= 0 }) {
             if !exited {
                 lock.lock()
@@ -118,18 +121,32 @@ public final class ListingWorker {
                     if waited < 0 { waitError = errno }
                     active = nil
                     exited = true
+                    postExitDeadline = ProcessInfo.processInfo.systemUptime + 0.25
                 }
                 lock.unlock()
             }
             if exited && !descriptors.contains(where: { $0.fd >= 0 }) { break }
-            let ready = poll(&descriptors, nfds_t(descriptors.count), 100)
+            if exited && ProcessInfo.processInfo.systemUptime >= postExitDeadline {
+                excessOutput = true
+                break
+            }
+            let ready = poll(&descriptors, nfds_t(descriptors.count), exited ? 0 : 100)
             if ready > 0 {
                 for index in descriptors.indices where descriptors[index].fd >= 0 && descriptors[index].revents != 0 {
                     var bytes = [UInt8](repeating: 0, count: 16_384)
                     let count = read(descriptors[index].fd, &bytes, bytes.count)
-                    if count > 0 { buffers[index].append(contentsOf: bytes.prefix(count)) }
+                    if count > 0 {
+                        buffers[index].append(contentsOf: bytes.prefix(count))
+                        if exited { postExitBytes += count }
+                    }
                     else if count == 0 || errno != EINTR { descriptors[index].fd = -1 }
                 }
+                if exited && (postExitBytes > 4_194_304 || ProcessInfo.processInfo.systemUptime >= postExitDeadline) {
+                    excessOutput = true
+                    break
+                }
+            } else if ready == 0 && exited {
+                break
             } else if ready < 0 && errno != EINTR {
                 ioError = errno
                 lock.lock()
@@ -140,6 +157,9 @@ public final class ListingWorker {
         }
         if waitError != 0 { throw posixError(waitError) }
         if ioError != 0 { throw posixError(ioError) }
+        if excessOutput {
+            throw NSError(domain: "PairFinder", code: 1, userInfo: [NSLocalizedDescriptionKey: "Listing output continued after the listing process exited."])
+        }
         guard status == 0 else {
             let message = String(data: buffers[1], encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
             throw NSError(domain: "PairFinder", code: Int(status), userInfo: [NSLocalizedDescriptionKey: message?.isEmpty == false ? message! : "Unable to read this location."])

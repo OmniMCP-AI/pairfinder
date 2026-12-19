@@ -57,6 +57,42 @@ func runChecks() throws {
     let missingDeadline = Date().addingTimeInterval(5)
     while !missingReported && Date() < missingDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
     try check(missingReported, "failed spawn was not reported")
+
+    let descendantPidPath = directory.appendingPathComponent("descendant-pid")
+    let spawning = directory.appendingPathComponent("spawning")
+    try "#!/bin/sh\n/bin/sleep 3 &\necho $! > '\(descendantPidPath.path)'\necho parent-complete\n".write(to: spawning, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: spawning.path)
+    defer {
+        if let text = try? String(contentsOf: descendantPidPath, encoding: .utf8),
+           let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            let cleanupDeadline = Date().addingTimeInterval(5)
+            while kill(pid, 0) == 0 && Date() < cleanupDeadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+            }
+            if kill(pid, 0) == 0 { fputs("Descendant still running: \(pid)\n", stderr) }
+        }
+    }
+    var parentFinished = false
+    first.submit(executable: spawning.path, path: "unused") { result in
+        if case .success(let data) = result { parentFinished = String(data: data, encoding: .utf8) == "parent-complete\n" }
+    }
+    let parentDeadline = Date().addingTimeInterval(0.8)
+    while !parentFinished && Date() < parentDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    try check(parentFinished, "inherited pipes blocked completion after the direct child exited")
+    let descendantPid = try Int32(String(contentsOf: descendantPidPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines))!
+    try check(kill(descendantPid, 0) == 0, "descendant was not alive during the check")
+    var afterDescendant = false
+    first.submit(executable: "/bin/echo", path: "next") { result in
+        if case .success(let data) = result { afterDescendant = String(data: data, encoding: .utf8) == "next\n" }
+    }
+    let nextDeadline = Date().addingTimeInterval(0.8)
+    while !afterDescendant && Date() < nextDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    try check(afterDescendant && kill(descendantPid, 0) == 0, "descendant blocked the replacement listing")
+    let cleanupDeadline = Date().addingTimeInterval(5)
+    while kill(descendantPid, 0) == 0 && Date() < cleanupDeadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+    }
+    try check(kill(descendantPid, 0) == -1 && errno == ESRCH, "test descendant did not exit")
 }
 
 do { try runChecks(); print("Listing worker checks passed") }
