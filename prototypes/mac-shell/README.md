@@ -26,7 +26,12 @@ active pane's selection, shows file size and modification time, and uses the
 macOS Quick Look view for text, images, PDFs and audiovisual files. Other types
 and folders show a fallback; inaccessible or missing files show an error.
 Metadata is fetched off the UI thread and results from cancelled selections are
-discarded. Quick Look support depends on macOS and installed preview providers.
+discarded. Each window runs at most one metadata request at a time and retains
+only the latest waiting selection, including across preview close and reopen.
+An operating-system filesystem call that is blocked cannot be interrupted; a
+new preview waits for it to return, while pane navigation remains usable. Quick
+Look support depends on macOS and installed preview providers. Quick Look is
+created only while preview is open and may perform its own provider work.
 
 The shell choice remains provisional. Real-device checks are still needed for
 focus, VoiceOver, keyboard navigation, Finder handoffs and a disconnected share,
@@ -72,7 +77,9 @@ cannot be met. Their licensing and distribution implications would need review.
   panes. Record method and repeated results. Test a real 100,000-entry folder
   separately, including final listing time and an unreachable share.
 - Verify independent keyboard focus, selection, preview collapse and VoiceOver
-  navigation; investigate the AppKit warnings. Exercise input methods.
+  navigation; check rapid selection, focus moving into preview, restoring pane
+  widths, unsupported formats and a disconnected share. Investigate the AppKit
+  warnings. Exercise input methods.
 - Implement and test real Finder clipboard and drag-and-drop in both directions,
   including modifiers and drop conflicts; test dragging a file into an attachment field.
 - Test Open With and document any missing native capability. Record actual
