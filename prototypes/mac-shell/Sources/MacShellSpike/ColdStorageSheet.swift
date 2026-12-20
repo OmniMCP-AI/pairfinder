@@ -7,6 +7,9 @@ struct ColdStorageRequest: Identifiable {
     let id = UUID()
     let source: Data
     let names: [Data]
+    var reviewedFile: Data? = nil
+
+    var selectionArguments: [Data] { names + (reviewedFile.map { [$0] } ?? []) }
 }
 
 private struct ArchiveEntry: Decodable, Identifiable {
@@ -133,6 +136,9 @@ struct ColdStorageSheet: View {
             } else {
                 Text("\(request.names.count) selected in \(display(request.source))")
                     .lineLimit(2).textSelection(.enabled)
+                if request.reviewedFile != nil, let path = request.names.first {
+                    Text(display(path)).lineLimit(2).textSelection(.enabled)
+                }
                 Button("Choose Archive Folder…") {
                     chooseFolder("Choose an archive folder, ideally on a separate disk") { path in
                         destination = path
@@ -268,7 +274,8 @@ struct ColdStorageSheet: View {
         do {
             let catalog = try catalogURL()
             try prepareCatalog(catalog, destination: folder)
-            submit([Data("preview".utf8), request.source, folder, Data(catalog.path.utf8)] + request.names,
+            let action = request.reviewedFile == nil ? "preview" : "preview-file"
+            submit([Data(action.utf8), request.source, folder, Data(catalog.path.utf8)] + request.selectionArguments,
                    progress: "Preparing preview…") { (report: ArchivePreview) in
                 preview = report
             }
@@ -280,8 +287,9 @@ struct ColdStorageSheet: View {
         do {
             let catalog = try catalogURL()
             preview = nil
-            submit([Data("create".utf8), request.source, destination, Data(catalog.path.utf8),
-                    Data(approved.approval.utf8)] + request.names,
+            let action = request.reviewedFile == nil ? "create" : "create-file"
+            submit([Data(action.utf8), request.source, destination, Data(catalog.path.utf8),
+                    Data(approved.approval.utf8)] + request.selectionArguments,
                    progress: "Copying and verifying archive…", writing: true) { (receipt: ArchiveReceipt) in
                 notice = "Verified archive saved at \(receipt.package). Originals remain in place."
                 didWrite()

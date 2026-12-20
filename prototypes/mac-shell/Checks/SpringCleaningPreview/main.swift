@@ -19,9 +19,10 @@ func fixture() throws {
     let signed = root.appendingPathComponent("Acme signed.pdf")
     let editable = root.appendingPathComponent("Acme proposal.docx")
     let uncertain = customer.appendingPathComponent("scan-017.pdf")
+    let draft = customer.appendingPathComponent("draft v1.zip")
     let excluded = root.appendingPathComponent("Private.pdf")
     let archive = root.appendingPathComponent("Acme approved delivery.zip")
-    let originals = [signed, editable, uncertain, excluded, archive]
+    let originals = [signed, editable, uncertain, draft, excluded, archive]
     let content = Data("original bytes".utf8)
     for file in originals { try content.write(to: file) }
     let linked = root.appendingPathComponent("linked.pdf")
@@ -65,6 +66,27 @@ func fixture() throws {
     for path in [["Acme"], [excluded.lastPathComponent], [linked.lastPathComponent], ["fifo.pdf"]] {
         try check(report.entries.contains { $0.path == path }, "Fixture entry was never reported.")
         try check(source(path) == nil, "This entry must stay metadata-only: \(path)")
+    }
+
+    let draftPath = ["Acme", draft.lastPathComponent]
+    guard let index = report.entries.firstIndex(where: { $0.path == draftPath }),
+          let archiveSource = report.archiveSource(root: rootBytes, entryAt: index) else {
+        throw CocoaError(.fileReadUnknown)
+    }
+    let selection = try archiveSource.archiveSelection()
+    try check(selection.path == Data("Acme/draft v1.zip".utf8), "Cold Storage must start with the selected original path.")
+    let review = try JSONSerialization.jsonObject(with: json) as? [String: Any]
+    let selected = (review?["entries"] as? [[String: Any]])?[index]
+    let expected = ["root_identity": review?["root_identity"], "preview_stamp": selected?["preview_stamp"], "size": selected?["size"]]
+    let actual = try JSONSerialization.jsonObject(with: selection.review) as? NSDictionary
+    try check(actual?.isEqual(to: expected.compactMapValues { $0 }) == true, "Cold Storage needs the original scan identity.")
+    for (index, entry) in report.entries.enumerated() where entry.path != draftPath {
+        try check(report.archiveSource(root: rootBytes, entryAt: index) == nil, "Cold Storage accepted another entry: \(entry.path)")
+    }
+    try files.moveItem(at: draft, to: customer.appendingPathComponent("former draft.zip"))
+    try content.write(to: draft)
+    if case .success = Result(catching: archiveSource.archiveSelection) {
+        try check(false, "Cold Storage accepted a replacement with matching bytes.")
     }
 
     func reject(_ preview: CleaningPreviewSource?, _ message: String) throws {
@@ -176,7 +198,7 @@ do {
     try fixture()
     try reviewedRenames(includeDelivery: false)
     try reviewedRenames(includeDelivery: true)
-    print("Spring Cleaning original content preview and reviewed rename validation passed")
+    print("Spring Cleaning original preview, Cold Storage selection and reviewed rename validation passed")
 } catch {
     FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
     exit(1)

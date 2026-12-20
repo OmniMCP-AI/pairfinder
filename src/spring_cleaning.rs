@@ -3,7 +3,7 @@
 use crate::{disk_scan::ScanScope, folder_purpose::EffectivePurpose};
 use rustix::fd::OwnedFd;
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io;
@@ -45,13 +45,13 @@ pub enum Status {
     Unchecked,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, PartialEq, Eq, Serialize)]
 pub(crate) struct RootIdentity {
     device: u64,
     inode: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, PartialEq, Eq, Serialize)]
 pub(crate) struct PreviewStamp {
     inode: u64,
     modified: (i64, i64),

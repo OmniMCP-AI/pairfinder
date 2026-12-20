@@ -11,10 +11,14 @@ fn main() {
     const USAGE: &str = "Usage:
   pairfinder-archive preview SOURCE_FOLDER ARCHIVE_FOLDER CATALOG_FOLDER NAME...
   pairfinder-archive create SOURCE_FOLDER ARCHIVE_FOLDER CATALOG_FOLDER APPROVAL NAME...
+  pairfinder-archive preview-file SOURCE_FOLDER ARCHIVE_FOLDER CATALOG_FOLDER PATH REVIEW_JSON
+  pairfinder-archive create-file SOURCE_FOLDER ARCHIVE_FOLDER CATALOG_FOLDER APPROVAL PATH REVIEW_JSON
   pairfinder-archive search CATALOG_FOLDER QUERY
   pairfinder-archive restore CATALOG_FOLDER VERSION ITEM DESTINATION_FOLDER NAME skip|keep-both
 
 Folder paths must be absolute and already exist. Select immediate children of SOURCE_FOLDER.
+For preview-file and create-file, PATH is the relative file path from Spring Cleaning and
+REVIEW_JSON contains its root_identity, preview_stamp and size.
 Copy the approval string from the reviewed preview. Choose a local catalog folder that stays
 available when the archive is disconnected. Restore ITEM is a relative path from search results.";
 
@@ -54,6 +58,31 @@ available when the archive is disconnected. Restore ITEM is a relative path from
                     Path::new(catalog),
                     string(approval)?,
                     &selection(names),
+                )?)?
+            }
+            [action, source, destination, catalog, path, reviewed] if action == "preview-file" => {
+                writable(destination)?;
+                writable(catalog)?;
+                serde_json::to_value(archive::preview_reviewed_file(
+                    Path::new(source),
+                    Path::new(destination),
+                    Path::new(catalog),
+                    Path::new(path),
+                    &serde_json::from_str(string(reviewed)?)?,
+                )?)?
+            }
+            [action, source, destination, catalog, approval, path, reviewed]
+                if action == "create-file" =>
+            {
+                writable(destination)?;
+                writable(catalog)?;
+                serde_json::to_value(archive::create_reviewed_file(
+                    Path::new(source),
+                    Path::new(destination),
+                    Path::new(catalog),
+                    string(approval)?,
+                    Path::new(path),
+                    &serde_json::from_str(string(reviewed)?)?,
                 )?)?
             }
             [action, catalog, query] if action == "search" => {
