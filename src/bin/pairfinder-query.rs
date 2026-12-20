@@ -20,7 +20,7 @@ fn run() -> io::Result<()> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "expected: find folder name [from until] | inspect folder basename | scope folder | answer folder scope (question on stdin) | passage folder scope relative-path line",
+            "expected: find folder name [from until] | inspect folder basename | scope folder | answer folder scope (question on stdin) | passage folder scope relative-path line | session folder scope",
         )
     };
     let date = |value: &std::ffi::OsStr| {
@@ -42,6 +42,9 @@ fn run() -> io::Result<()> {
                 &mut out,
                 &sources::answer(Path::new(root), utf8(scope)?, &question)?,
             )
+        }
+        [action, root, scope] if action == "session" => {
+            return session(Path::new(root), utf8(scope)?, &mut out);
         }
         [action, root, scope, path, line] if action == "passage" => {
             let line = line
@@ -69,6 +72,72 @@ fn run() -> io::Result<()> {
     };
     result.map_err(io::Error::other)?;
     writeln!(out)
+}
+
+#[cfg(unix)]
+fn session(root: &std::path::Path, scope: &str, out: &mut impl io::Write) -> io::Result<()> {
+    use pairfinder_core::folder_query::sources::SourceIndex;
+    use serde::{Deserialize, Serialize};
+    use std::io::{BufRead, Read};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    #[derive(Deserialize)]
+    struct Location {
+        path: Vec<u8>,
+        line: usize,
+        revision: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Request {
+        Question { question: String },
+        Passage { citation: Location },
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Reply<T> {
+        Result(T),
+        Error(String),
+    }
+
+    fn reply<T: Serialize>(out: &mut impl io::Write, result: io::Result<T>) -> io::Result<()> {
+        let message = match result {
+            Ok(result) => Reply::Result(result),
+            Err(error) => Reply::Error(error.to_string()),
+        };
+        serde_json::to_writer(&mut *out, &message).map_err(io::Error::other)?;
+        writeln!(out)?;
+        out.flush()
+    }
+
+    let mut input = io::stdin().lock();
+    let mut source_index = SourceIndex::new(root, scope);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if (&mut input).take(32 * 1024).read_until(b'\n', &mut line)? == 0 {
+            return Ok(());
+        }
+        if line.last() != Some(&b'\n') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Incomplete folder query request.",
+            ));
+        }
+        match serde_json::from_slice(&line).map_err(io::Error::other)? {
+            Request::Question { question } => reply(out, source_index.answer(&question))?,
+            Request::Passage { citation } => {
+                let path = Path::new(OsStr::from_bytes(&citation.path));
+                reply(
+                    out,
+                    source_index.passage(path, citation.line, &citation.revision),
+                )?;
+            }
+        }
+    }
 }
 
 #[cfg(not(unix))]

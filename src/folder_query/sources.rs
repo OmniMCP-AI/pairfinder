@@ -25,6 +25,7 @@ pub struct Citation {
     pub path: Vec<u8>,
     pub line: usize,
     pub text: String,
+    pub revision: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -68,67 +69,126 @@ pub fn source_scope(root: &Path) -> io::Result<String> {
 }
 
 pub fn answer(root: &Path, scope: &str, question: &str) -> io::Result<Answer> {
-    if question.len() > MAX_QUESTION_BYTES {
-        return Err(invalid(&format!(
-            "Enter a question of up to {MAX_QUESTION_BYTES} bytes."
-        )));
+    SourceIndex::new(root, scope).answer(question)
+}
+
+/// In-memory evidence for one approved root. Each query reconciles the index
+/// with the current tree and checks that files can still be opened for reading.
+pub struct SourceIndex<'a> {
+    root: &'a Path,
+    scope: &'a str,
+    files: BTreeMap<PathBuf, IndexedSource>,
+}
+
+struct IndexedSource {
+    stat: Stat,
+    text: String,
+    lower: String,
+}
+
+impl<'a> SourceIndex<'a> {
+    pub fn new(root: &'a Path, scope: &'a str) -> Self {
+        Self {
+            root,
+            scope,
+            files: BTreeMap::new(),
+        }
     }
-    let lower = question.to_lowercase();
-    let terms: BTreeSet<_> = words(&lower)
-        .filter(|word| !is_question_word(word))
-        .collect();
-    if terms.is_empty() {
-        return Err(invalid(
-            "Include a specific subject to look for in the folder.",
-        ));
-    }
-    let (directory, device) = check_scope(root, scope)?;
-    let mut scanner = Scanner {
-        root,
-        scope,
-        terms,
-        device,
-        visited: 0,
-        attempted: 0,
-        bytes: 0,
-        candidates: Vec::new(),
-        matching_sources: Vec::new(),
-        fields: BTreeMap::new(),
-        answer: Answer::default(),
-    };
-    scanner.visit(directory, Path::new(""), 0);
-    for (path, expected) in scanner.matching_sources {
-        recheck_source(root, scope, &path, &expected)?;
-    }
-    check_scope(root, scope)?;
-    scanner.answer.sufficient = scanner.candidates.first().is_some_and(|best| {
-        best.relevance.matched == scanner.terms.len() && best.relevance.adds_information
-    });
-    scanner.answer.citations = scanner
-        .candidates
-        .into_iter()
-        .map(|candidate| candidate.citation)
-        .collect();
-    scanner.answer.conflicts = scanner
-        .fields
-        .into_iter()
-        .filter_map(|(field, value)| {
-            Some(Conflict {
-                field,
-                citations: [value.citation, value.disagreement?],
+
+    pub fn answer(&mut self, question: &str) -> io::Result<Answer> {
+        let previous = std::mem::take(&mut self.files);
+        let (directory, device) = check_scope(self.root, self.scope)?;
+        if question.len() > MAX_QUESTION_BYTES {
+            return Err(invalid(&format!(
+                "Enter a question of up to {MAX_QUESTION_BYTES} bytes."
+            )));
+        }
+        let lower = question.to_lowercase();
+        let terms: BTreeSet<_> = words(&lower)
+            .filter(|word| !is_question_word(word))
+            .collect();
+        if terms.is_empty() {
+            return Err(invalid(
+                "Include a specific subject to look for in the folder.",
+            ));
+        }
+        let mut scanner = Scanner {
+            root: self.root,
+            scope: self.scope,
+            terms,
+            device,
+            visited: 0,
+            attempted: 0,
+            bytes: 0,
+            previous,
+            files: BTreeMap::new(),
+            candidates: Vec::new(),
+            matching_sources: Vec::new(),
+            fields: BTreeMap::new(),
+            answer: Answer::default(),
+        };
+        scanner.visit(directory, Path::new(""), 0);
+        for (path, expected) in scanner.matching_sources {
+            recheck_source(self.root, self.scope, &path, &expected)?;
+        }
+        check_scope(self.root, self.scope)?;
+        scanner.answer.sufficient = scanner.candidates.first().is_some_and(|best| {
+            best.relevance.matched == scanner.terms.len() && best.relevance.adds_information
+        });
+        scanner.answer.citations = scanner
+            .candidates
+            .into_iter()
+            .map(|candidate| candidate.citation)
+            .collect();
+        scanner.answer.conflicts = scanner
+            .fields
+            .into_iter()
+            .filter_map(|(field, value)| {
+                Some(Conflict {
+                    field,
+                    citations: [value.citation, value.disagreement?],
+                })
             })
-        })
-        .collect();
-    Ok(scanner.answer)
+            .collect();
+        self.files = scanner.files;
+        Ok(scanner.answer)
+    }
+
+    pub fn passage(&mut self, path: &Path, line: usize, revision: &str) -> io::Result<Passage> {
+        let result = read_passage(self.root, self.scope, path, line, Some(revision));
+        if result.is_err() {
+            self.files.remove(path);
+            if check_scope(self.root, self.scope).is_err() {
+                self.files.clear();
+            }
+        }
+        result
+    }
 }
 
 /// Open a citation again under the same scope and return numbered surrounding lines.
 pub fn passage(root: &Path, scope: &str, relative: &Path, line: usize) -> io::Result<Passage> {
+    read_passage(root, scope, relative, line, None)
+}
+
+fn read_passage(
+    root: &Path,
+    scope: &str,
+    relative: &Path,
+    line: usize,
+    revision: Option<&str>,
+) -> io::Result<Passage> {
     if line == 0 {
         return Err(invalid("Choose a cited line in an authorized text source."));
     }
     let (directory, name, stat) = resolve_source(root, scope, relative)?;
-    let text = read_source(&directory, name, &stat).map_err(io::Error::other)?;
+    if revision.is_some_and(|revision| revision != source_revision(&stat)) {
+        return Err(invalid(
+            "The cited source changed. Ask again for current evidence.",
+        ));
+    }
+    let file = open_source(&directory, name, &stat).map_err(io::Error::other)?;
+    let text = read_source(&directory, name, &stat, file).map_err(io::Error::other)?;
     let first_line = line.saturating_sub(2).max(1);
     let lines: Vec<_> = text
         .lines()
@@ -152,7 +212,7 @@ pub fn passage(root: &Path, scope: &str, relative: &Path, line: usize) -> io::Re
 
 fn recheck_source(root: &Path, scope: &str, relative: &Path, expected: &Stat) -> io::Result<()> {
     if resolve_source(root, scope, relative)
-        .is_ok_and(|(_, _, actual)| same_file_state(expected, &actual))
+        .is_ok_and(|(dir, name, _)| open_source(&dir, name, expected).is_ok())
     {
         Ok(())
     } else {
@@ -252,6 +312,8 @@ struct Scanner<'a> {
     visited: usize,
     attempted: usize,
     bytes: u64,
+    previous: BTreeMap<PathBuf, IndexedSource>,
+    files: BTreeMap<PathBuf, IndexedSource>,
     candidates: Vec<Candidate>,
     matching_sources: Vec<(PathBuf, Stat)>,
     fields: BTreeMap<String, FieldValue>,
@@ -324,10 +386,23 @@ impl Scanner<'_> {
                 if !same_file_state(&stat, &current) {
                     return Err(io::Error::other("Source changed before reading."));
                 }
-                match read_source(&parent, name, &stat) {
-                    Ok(text) => {
+                let source = open_source(&parent, name, &stat).and_then(|file| {
+                    if let Some(cached) = self
+                        .previous
+                        .remove(path)
+                        .filter(|cached| same_file_state(&stat, &cached.stat))
+                    {
+                        return Ok(cached);
+                    }
+                    let text = read_source(&parent, name, &stat, file)?;
+                    let lower = text.to_lowercase();
+                    Ok(IndexedSource { stat, text, lower })
+                });
+                match source {
+                    Ok(source) => {
                         self.answer.read += 1;
-                        self.collect(path, &text, stat);
+                        self.collect(path, &source);
+                        self.files.insert(path.to_owned(), source);
                     }
                     Err(reason) => self.issue(path, reason),
                 }
@@ -347,22 +422,21 @@ impl Scanner<'_> {
         }
     }
 
-    fn collect(&mut self, path: &Path, text: &str, stat: Stat) {
+    fn collect(&mut self, path: &Path, source: &IndexedSource) {
         let mut best: Option<(Relevance, usize, &str)> = None;
-        for (index, text) in text.lines().enumerate() {
-            let lower = text.to_lowercase();
-            let matched: BTreeSet<_> = words(&lower)
+        for (index, (text, lower)) in source.text.lines().zip(source.lower.lines()).enumerate() {
+            let matched: BTreeSet<_> = words(lower)
                 .filter(|word| self.terms.contains(word))
                 .collect();
             if matched.is_empty() {
                 continue;
             }
             self.answer.matching_lines += 1;
-            let field = split_field(&lower);
+            let field = split_field(lower);
             let relevance = Relevance {
                 matched: matched.len(),
                 adds_information: !text.trim_start().starts_with('#')
-                    && words(&lower)
+                    && words(lower)
                         .any(|word| !self.terms.contains(word) && !is_question_word(word)),
                 exact_field: field.is_some_and(|(label, _)| {
                     words(label.trim_start_matches("the ")).collect::<BTreeSet<_>>() == self.terms
@@ -370,7 +444,7 @@ impl Scanner<'_> {
                 has_field: field.is_some(),
             };
             if relevance.adds_information && relevance.matched == self.terms.len() {
-                self.record_field(path, index + 1, text, &lower);
+                self.record_field(path, index + 1, text, lower, &source.stat);
             }
             if best
                 .as_ref()
@@ -382,7 +456,7 @@ impl Scanner<'_> {
         let Some((relevance, line, text)) = best else {
             return;
         };
-        self.matching_sources.push((path.to_owned(), stat));
+        self.matching_sources.push((path.to_owned(), source.stat));
         // One citation per source keeps repeated text from crowding out other files.
         let path = path.as_os_str().as_bytes();
         let position = self.candidates.partition_point(|item| {
@@ -398,6 +472,7 @@ impl Scanner<'_> {
                         path: path.to_vec(),
                         line,
                         text: text.to_owned(),
+                        revision: source_revision(&source.stat),
                     },
                 },
             );
@@ -405,7 +480,7 @@ impl Scanner<'_> {
         }
     }
 
-    fn record_field(&mut self, path: &Path, line: usize, text: &str, lower: &str) {
+    fn record_field(&mut self, path: &Path, line: usize, text: &str, lower: &str, stat: &Stat) {
         let lower = lower.trim_start_matches([' ', '\t', '-', '*']);
         let Some((field, value)) = split_field(lower) else {
             return;
@@ -425,6 +500,7 @@ impl Scanner<'_> {
             path: path_bytes(path),
             line,
             text: text.to_owned(),
+            revision: source_revision(stat),
         };
         if let Some(previous) = self.fields.get_mut(&field) {
             if previous.disagreement.is_none()
@@ -456,7 +532,7 @@ fn child_directory(directory: &Dir, name: &OsStr, expected: &Stat) -> io::Result
     Ok(Dir::new(child)?)
 }
 
-fn read_source(directory: &Dir, name: &OsStr, expected: &Stat) -> Result<String, String> {
+fn open_source(directory: &Dir, name: &OsStr, expected: &Stat) -> Result<File, String> {
     if FileType::from_raw_mode(expected.st_mode) != FileType::RegularFile {
         return Err("Expected a regular text file.".into());
     }
@@ -466,9 +542,18 @@ fn read_source(directory: &Dir, name: &OsStr, expected: &Stat) -> Result<String,
     if !same_file_state(expected, &fs::fstat(&file).map_err(read_error)?) {
         return Err("Source changed before reading.".into());
     }
-    let file = File::from(file);
+    Ok(File::from(file))
+}
+
+fn read_source(
+    directory: &Dir,
+    name: &OsStr,
+    expected: &Stat,
+    file: File,
+) -> Result<String, String> {
     let metadata = file.metadata().map_err(read_error)?;
     let text = read_open_text(file, &metadata, &AtomicBool::new(false))?;
+    let parent = directory.fd().map_err(read_error)?;
     let current = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(read_error)?;
     if !same_file_state(expected, &current) {
         return Err("Source changed while reading.".into());
@@ -491,6 +576,18 @@ fn same_file_state(expected: &Stat, actual: &Stat) -> bool {
         && expected.st_mtime_nsec == actual.st_mtime_nsec
         && expected.st_ctime == actual.st_ctime
         && expected.st_ctime_nsec == actual.st_ctime_nsec
+}
+
+fn source_revision(stat: &Stat) -> String {
+    format!(
+        "{}:{}:{}:{}:{}:{}",
+        scope_id(stat),
+        stat.st_size,
+        stat.st_mtime,
+        stat.st_mtime_nsec,
+        stat.st_ctime,
+        stat.st_ctime_nsec
+    )
 }
 
 fn split_field(text: &str) -> Option<(&str, &str)> {
