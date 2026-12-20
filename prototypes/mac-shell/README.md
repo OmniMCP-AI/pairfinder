@@ -19,6 +19,14 @@ run outside the UI process; failures appear in the affected pane. A newer reques
 supersedes a slower result. Filenames that cannot be represented as UTF-8 are
 shown in hexadecimal; their original bytes are retained for opening and history.
 
+Choose **Workspaces**, enter a name, and select **Save Current** to keep the
+two pane locations, back and forward histories, and active pane. After relaunch,
+select a workspace and choose **Open** to restore it in the current window.
+Workspaces are kept locally under Application Support/PairFinder/Workspaces.
+The shell retains unavailable locations and reports listing errors in the
+affected pane. Use Back, edit the path, or refresh once the folder is available.
+The prototype still needs live tabs, a way to reopen closed tabs, and saved pane filters.
+
 Each pane's Purpose button opens the current folder's locally stored purpose.
 Save explicitly approves the text; Reset removes this folder's override and
 Forget removes assignments for this folder and its descendants. Purposes are

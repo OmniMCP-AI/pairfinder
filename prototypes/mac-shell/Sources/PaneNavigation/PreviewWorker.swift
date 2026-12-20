@@ -1,7 +1,7 @@
 import Foundation
 
 public struct PreviewPaneFocus {
-    public enum Pane: Hashable { case left, right }
+    public enum Pane: String, Hashable, Codable { case left, right }
     public private(set) var active: Pane = .left
     public init() {}
     public mutating func record(_ pane: Pane?) { if let pane { active = pane } }
