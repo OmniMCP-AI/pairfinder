@@ -35,15 +35,36 @@ enum BrowserKeyboard: String, CaseIterable {
     }
 }
 
-struct SelectionDurationDefinition {
-    static let maximumFileSize = 4_096
-    private static let format = "pairfinder.selection-video-duration.v1"
+enum SelectionFieldKind: String, CaseIterable {
+    case videoDuration = "pairfinder.selection-video-duration.v1"
+    case fileSize = "pairfinder.selection-file-size.v1"
 
+    var title: String {
+        switch self {
+        case .videoDuration: return "Video Duration"
+        case .fileSize: return "Selected File Size"
+        }
+    }
+
+    fileprivate var preferencesKey: String {
+        switch self {
+        case .videoDuration: return "PairFinder.selectionDurationField"
+        case .fileSize: return "PairFinder.selectionFileSizeField"
+        }
+    }
+}
+
+struct SelectionFieldDefinition {
+    static let maximumFileSize = 4_096
+    static let maximumLabelLength = 60
+
+    let kind: SelectionFieldKind
     let label: String
 
-    init?(label: String) {
+    init?(kind: SelectionFieldKind, label: String) {
         let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !label.isEmpty, label.count <= BrowserPreferences.SelectionDurationField.maximumLabelLength else { return nil }
+        guard !label.isEmpty, label.count <= Self.maximumLabelLength else { return nil }
+        self.kind = kind
         self.label = label
     }
 
@@ -51,13 +72,13 @@ struct SelectionDurationDefinition {
         guard data.count <= Self.maximumFileSize else { throw Failure.tooLarge }
         guard let fields = try? JSONSerialization.jsonObject(with: data) as? [String: String],
               fields.count == 2, let format = fields["format"], let label = fields["label"] else { throw Failure.invalidFile }
-        guard format == Self.format else { throw Failure.unsupportedFormat }
-        guard let definition = Self(label: label) else { throw Failure.invalidLabel }
+        guard let kind = SelectionFieldKind(rawValue: format) else { throw Failure.unsupportedFormat }
+        guard let definition = Self(kind: kind, label: label) else { throw Failure.invalidLabel }
         self = definition
     }
 
     func encoded() throws -> Data {
-        let data = try JSONSerialization.data(withJSONObject: ["format": Self.format, "label": label],
+        let data = try JSONSerialization.data(withJSONObject: ["format": kind.rawValue, "label": label],
                                               options: [.prettyPrinted, .sortedKeys])
         guard data.count <= Self.maximumFileSize else { throw Failure.tooLarge }
         return data
@@ -70,8 +91,8 @@ struct SelectionDurationDefinition {
             switch self {
             case .tooLarge: return "Status-field definitions must fit in 4 KB."
             case .invalidFile: return "Choose a PairFinder status-field definition exported as JSON."
-            case .unsupportedFormat: return "Choose a version 1 video-duration status-field definition."
-            case .invalidLabel: return "The status field needs a display name of 1 to \(BrowserPreferences.SelectionDurationField.maximumLabelLength) characters."
+            case .unsupportedFormat: return "Choose a version 1 definition for video duration or selected file size."
+            case .invalidLabel: return "The status field needs a display name of 1 to \(SelectionFieldDefinition.maximumLabelLength) characters."
             }
         }
     }
@@ -79,9 +100,7 @@ struct SelectionDurationDefinition {
 
 @MainActor
 final class BrowserPreferences: ObservableObject {
-    struct SelectionDurationField: Codable {
-        static let maximumLabelLength = 60
-
+    struct SelectionField: Codable {
         fileprivate(set) var label: String
         fileprivate(set) var isEnabled: Bool
         fileprivate var previousLabel: String?
@@ -102,7 +121,6 @@ final class BrowserPreferences: ObservableObject {
     private static let experienceKey = "PairFinder.browserExperience"
     private static let keyboardKey = "PairFinder.browserKeyboard"
     private static let shareMenuKey = "PairFinder.shareMenu"
-    private static let selectionDurationKey = "PairFinder.selectionDurationField"
     private let defaults: UserDefaults
 
     @Published var experience: BrowserExperience {
@@ -114,27 +132,20 @@ final class BrowserPreferences: ObservableObject {
     @Published private var shareMenu: ShareMenuState {
         didSet { defaults.set(shareMenu.rawValue, forKey: Self.shareMenuKey) }
     }
-    @Published private(set) var selectionDurationField: SelectionDurationField? {
-        didSet {
-            if let field = selectionDurationField, let data = try? JSONEncoder().encode(field) {
-                defaults.set(data, forKey: Self.selectionDurationKey)
-            } else {
-                defaults.removeObject(forKey: Self.selectionDurationKey)
-            }
-        }
-    }
+    @Published private var selectionFields: [SelectionFieldKind: SelectionField] = [:]
 
     var showsShare: Bool { shareMenu == .shown || shareMenu == .shownWithUndo }
     var canUndoMenuChange: Bool { shareMenu == .shownWithUndo || shareMenu == .hiddenWithUndo }
-    var canRollBackSelectionDuration: Bool { selectionDurationField?.previousLabel != nil }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         experience = defaults.string(forKey: Self.experienceKey).flatMap(BrowserExperience.init(rawValue:)) ?? .standard
         keyboard = defaults.string(forKey: Self.keyboardKey).flatMap(BrowserKeyboard.init(rawValue:)) ?? .pairFinder
         shareMenu = defaults.string(forKey: Self.shareMenuKey).flatMap(ShareMenuState.init(rawValue:)) ?? .shown
-        if let data = defaults.data(forKey: Self.selectionDurationKey) {
-            selectionDurationField = try? JSONDecoder().decode(SelectionDurationField.self, from: data)
+        for kind in SelectionFieldKind.allCases {
+            if let data = defaults.data(forKey: kind.preferencesKey) {
+                selectionFields[kind] = try? JSONDecoder().decode(SelectionField.self, from: data)
+            }
         }
     }
 
@@ -166,36 +177,58 @@ final class BrowserPreferences: ObservableObject {
         shareMenu = showsShare ? .hidden : .shown
     }
 
-    static func suggestSelectionDuration(_ description: String) -> String? {
+    static func suggestSelectionField(_ description: String) -> SelectionFieldKind? {
         let words = Set(description.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
-        guard !words.isDisjoint(with: ["duration", "runtime", "length"]),
-              !words.isDisjoint(with: ["video", "videos", "clip", "clips", "footage", "mp4", "m4v", "mov"]),
-              !words.isDisjoint(with: ["selection", "selected", "total", "status"])
-        else { return nil }
-        return "Video Duration"
+        let videoWords = ["video", "videos", "clip", "clips", "footage", "mp4", "m4v", "mov"]
+        let mentionsVideo = !words.isDisjoint(with: videoWords)
+        let duration = mentionsVideo && !words.isDisjoint(with: ["duration", "runtime", "length"])
+            && !words.isDisjoint(with: ["selection", "selected", "total", "status"])
+        let size = !words.isDisjoint(with: ["size", "sizes", "bytes"])
+            && !words.isDisjoint(with: ["selection", "selected"])
+            && (mentionsVideo || !words.isDisjoint(with: ["file", "files", "items"]))
+        switch (duration, size) {
+        case (true, false): return .videoDuration
+        case (false, true): return .fileSize
+        default: return nil
+        }
     }
 
-    func applySelectionDuration(_ label: String) {
-        guard let label = SelectionDurationDefinition(label: label)?.label,
-              label != selectionDurationField?.label
-        else { return }
-        selectionDurationField = SelectionDurationField(
-            label: label, isEnabled: selectionDurationField?.isEnabled ?? true, previousLabel: selectionDurationField?.label
+    func selectionField(_ kind: SelectionFieldKind) -> SelectionField? { selectionFields[kind] }
+
+    func canRollBackSelectionField(_ kind: SelectionFieldKind) -> Bool {
+        selectionFields[kind]?.previousLabel != nil
+    }
+
+    func applySelectionField(_ definition: SelectionFieldDefinition) {
+        let field = selectionFields[definition.kind]
+        guard definition.label != field?.label else { return }
+        saveSelectionField(
+            SelectionField(label: definition.label, isEnabled: field?.isEnabled ?? true, previousLabel: field?.label),
+            kind: definition.kind
         )
     }
 
-    func rollbackSelectionDuration() {
-        guard var field = selectionDurationField, let previousLabel = field.previousLabel else { return }
+    func rollbackSelectionField(_ kind: SelectionFieldKind) {
+        guard var field = selectionFields[kind], let previousLabel = field.previousLabel else { return }
         field.label = previousLabel
         field.previousLabel = nil
-        selectionDurationField = field
+        saveSelectionField(field, kind: kind)
     }
 
-    func setSelectionDurationEnabled(_ enabled: Bool) {
-        selectionDurationField?.isEnabled = enabled
+    func setSelectionFieldEnabled(_ kind: SelectionFieldKind, _ enabled: Bool) {
+        guard var field = selectionFields[kind], field.isEnabled != enabled else { return }
+        field.isEnabled = enabled
+        saveSelectionField(field, kind: kind)
     }
 
-    func removeSelectionDuration() {
-        selectionDurationField = nil
+    func removeSelectionField(_ kind: SelectionFieldKind) {
+        selectionFields[kind] = nil
+        defaults.removeObject(forKey: kind.preferencesKey)
+    }
+
+    private func saveSelectionField(_ field: SelectionField, kind: SelectionFieldKind) {
+        guard let data = try? JSONEncoder().encode(field) else { return }
+        defaults.set(data, forKey: kind.preferencesKey)
+        selectionFields[kind] = field
     }
 }
