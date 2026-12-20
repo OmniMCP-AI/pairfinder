@@ -1,4 +1,4 @@
-//! Apply a selected, newly created copy after rechecking its comparison evidence.
+//! Evidence for applying a selected copy after rechecking a comparison.
 
 use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
 use rustix::fs::{self, Access, AtFlags, FileType, Mode, OFlags, RenameFlags, Stat};
@@ -75,6 +75,8 @@ pub struct ReviewedCopy {
     source: DirectoryPath,
     destination: DirectoryPath,
     file: FileState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaced_file: Option<FileState>,
 }
 
 pub(crate) struct ReviewRoot {
@@ -128,11 +130,52 @@ impl ReviewedCopy {
     ) -> io::Result<Self> {
         let name = relative.file_name().unwrap();
         let stat = fs::statat(source.1, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        require_missing(destination.1, name)?;
+        Self::capture_file(direction, relative, source, destination, stat, None)
+    }
+
+    pub(crate) fn capture_replacement(
+        direction: CopyDirection,
+        relative: &Path,
+        source: (&ReviewRoot, &OwnedFd, Stat),
+        destination: (&ReviewRoot, &OwnedFd, Stat),
+    ) -> io::Result<Self> {
+        let original = FileState::from(destination.2);
+        if FileType::from_raw_mode(destination.2.st_mode) != FileType::RegularFile
+            || destination.2.st_nlink != 1
+            || original.identity == Identity::from(source.2)
+        {
+            return Err(io::Error::other(
+                "the counterpart cannot be safely replaced",
+            ));
+        }
+        Self::capture_file(
+            direction,
+            relative,
+            (source.0, source.1),
+            (destination.0, destination.1),
+            source.2,
+            Some(original),
+        )
+    }
+
+    fn capture_file(
+        direction: CopyDirection,
+        relative: &Path,
+        source: (&ReviewRoot, &OwnedFd),
+        destination: (&ReviewRoot, &OwnedFd),
+        stat: Stat,
+        replaced_file: Option<FileState>,
+    ) -> io::Result<Self> {
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
             return Err(io::Error::other("selected copy requires a regular file"));
         }
-        require_missing(destination.1, name)?;
-        fs::accessat(source.1, name, Access::READ_OK, AtFlags::EACCESS)?;
+        fs::accessat(
+            source.1,
+            relative.file_name().unwrap(),
+            Access::READ_OK,
+            AtFlags::EACCESS,
+        )?;
         fs::accessat(
             destination.1,
             ".",
@@ -158,6 +201,7 @@ impl ReviewedCopy {
             source: location(source)?,
             destination: location(destination)?,
             file: stat.into(),
+            replaced_file,
         })
     }
 
@@ -173,9 +217,39 @@ impl ReviewedCopy {
         ))
     }
 
+    pub(crate) fn check_parents(&self) -> io::Result<()> {
+        let relative = self.relative_path()?;
+        self.source.open_parent(relative)?;
+        self.destination.open_parent(relative)?;
+        Ok(())
+    }
+
+    pub(crate) fn check_replacement(
+        &self,
+        input: Stat,
+        parent: &File,
+        original: Stat,
+    ) -> io::Result<()> {
+        self.check_parents()?;
+        if FileState::from(input) != self.file {
+            return Err(io::Error::other("source changed since comparison"));
+        }
+        if identity(parent)? != self.destination.parent_identity
+            || self.replaced_file.as_ref() != Some(&FileState::from(original))
+        {
+            return Err(io::Error::other("destination changed since comparison"));
+        }
+        Ok(())
+    }
+
     /// Copy without replacing any entry. The caller must authorize both paths.
     /// Returns an inspection status if the copy was published but could not be confirmed.
     pub fn apply(&self) -> io::Result<CopyConfirmation> {
+        if self.replaced_file.is_some() {
+            return Err(io::Error::other(
+                "replacement requires separate confirmation",
+            ));
+        }
         let path = self.relative_path()?;
         let name = path.file_name().unwrap();
         let source = self.source.open_parent(path)?;

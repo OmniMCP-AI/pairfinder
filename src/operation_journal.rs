@@ -14,6 +14,7 @@ mod replacement;
 
 pub use folder_copy::copy_folder;
 pub use rename_review::{capture_rename_source, review_rename};
+pub use replacement::ReplacementConfirmation;
 
 use crate::recovery::{open_dir, private_directory_metadata, AmbiguousOutcome, Recovery};
 use crate::reviewed_copy::Stage;

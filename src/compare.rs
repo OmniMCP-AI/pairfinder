@@ -41,6 +41,8 @@ pub struct CompareEntry {
     pub status: CompareStatus,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub reviewed_copy: Option<Result<crate::reviewed_copy::ReviewedCopy, io::Error>>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub reviewed_replacements: Vec<crate::reviewed_copy::ReviewedCopy>,
 }
 
 #[derive(Debug)]
@@ -73,7 +75,7 @@ pub fn compare_directories(
     platform::compare(left.as_ref(), right.as_ref(), options, cancel, false)
 }
 
-/// Compare folders and capture no-replacement copy evidence for reviewed regular files.
+/// Compare folders and capture copy evidence for reviewed regular files.
 pub fn review_directory_copies(
     left: impl AsRef<Path>,
     right: impl AsRef<Path>,
@@ -528,6 +530,8 @@ mod platform {
             }
             let path = relative.join(&name);
             let mut descend = false;
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let mut regular_files = None;
             let status = if options
                 .exclusions
                 .iter()
@@ -553,6 +557,10 @@ mod platform {
                     (Some(l), Some(r)) => {
                         let lt = FileType::from_raw_mode(l.st_mode);
                         let rt = FileType::from_raw_mode(r.st_mode);
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        if lt == FileType::RegularFile && rt == FileType::RegularFile {
+                            regular_files = Some((l, r));
+                        }
                         if lt != rt {
                             CompareStatus::Differs
                         } else if lt == FileType::Directory {
@@ -615,11 +623,49 @@ mod platform {
                 };
                 Some(ReviewedCopy::capture(direction, &path, source, destination))
             })();
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let reviewed_replacements = (|| {
+                if !lc
+                    || !rc
+                    || !matches!(
+                        status,
+                        CompareStatus::Differs | CompareStatus::Newer | CompareStatus::Older
+                    )
+                {
+                    return None;
+                }
+                let (left_root, right_root) = review_roots?;
+                let (left_stat, right_stat) = regular_files?;
+                let left = (left_root, left?, left_stat);
+                let right = (right_root, right?, right_stat);
+                Some(
+                    [
+                        ReviewedCopy::capture_replacement(
+                            CopyDirection::LeftToRight,
+                            &path,
+                            left,
+                            right,
+                        ),
+                        ReviewedCopy::capture_replacement(
+                            CopyDirection::RightToLeft,
+                            &path,
+                            right,
+                            left,
+                        ),
+                    ]
+                    .into_iter()
+                    .filter_map(Result::ok)
+                    .collect(),
+                )
+            })()
+            .unwrap_or_default();
             result.entries.push(CompareEntry {
                 path: path.clone(),
                 status,
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 reviewed_copy,
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                reviewed_replacements,
             });
             if descend {
                 let errors = result.errors.len();
