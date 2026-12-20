@@ -3,11 +3,21 @@ name = "pairfinder-core"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+experimental-mcp = ["dep:cap-std", "dep:rmcp", "dep:tokio"]
+
+[[bin]]
+name = "pairfinder-mcp"
+required-features = ["experimental-mcp"]
+
 [dependencies]
+cap-std = { version = "4", optional = true }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
+rmcp = { version = "3.16", optional = true, default-features = false, features = ["server", "client", "macros", "transport-io"] }
 rustix = { version = "1", features = ["fs"] }
+tokio = { version = "1", optional = true, features = ["rt-multi-thread", "macros", "io-util", "io-std", "process", "sync", "time", "signal"] }

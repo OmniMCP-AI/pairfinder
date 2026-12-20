@@ -1,0 +1,108 @@
+#![cfg(all(unix, feature = "experimental-mcp"))]
+use rmcp::{model::CallToolRequestParams, ServiceExt};
+use std::process::{Child, Command, Stdio};
+
+struct ChildGuard(Child);
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn host_requires_an_explicit_root() {
+    let result = Command::new(env!("CARGO_BIN_EXE_pairfinder-mcp"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+}
+
+#[test]
+fn host_rejects_unavailable_content_access() {
+    let tree = tempfile::tempdir().unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_pairfinder-mcp"))
+        .arg("--root")
+        .arg(tree.path())
+        .arg("--allow-content")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("content preview is unavailable"));
+}
+
+#[tokio::test]
+async fn explicit_root_enables_a_stdio_client() {
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("note.txt"), "secret").unwrap();
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_pairfinder-mcp"))
+            .arg("--root")
+            .arg(tree.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = child.0.id();
+    let stdout = tokio::process::ChildStdout::from_std(child.0.stdout.take().unwrap()).unwrap();
+    let stdin = tokio::process::ChildStdin::from_std(child.0.stdin.take().unwrap()).unwrap();
+    let client = ().serve((stdout, stdin)).await.unwrap();
+    let args = serde_json::json!({"path": tree.path().to_str().unwrap(), "limit": 5});
+    let list = client
+        .call_tool(
+            CallToolRequestParams::new("list").with_arguments(args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    assert!(list.content[0].as_text().unwrap().text.contains("note.txt"));
+    let search_args = serde_json::json!({"path": tree.path(), "query": "note", "limit": 1});
+    let search = client
+        .call_tool(
+            CallToolRequestParams::new("search")
+                .with_arguments(search_args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    assert!(search.content[0]
+        .as_text()
+        .unwrap()
+        .text
+        .contains("note.txt"));
+    let preview_args = serde_json::json!({"path": tree.path().join("note.txt")});
+    let preview = client
+        .call_tool(
+            CallToolRequestParams::new("preview")
+                .with_arguments(preview_args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(&preview.content[0].as_text().unwrap().text).unwrap();
+    assert_eq!(body, serde_json::json!({"kind": "file", "size_bytes": 6}));
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGUSR1) }, 0);
+    let args = serde_json::json!({"path": tree.path().to_str().unwrap(), "limit": 5});
+    let mut denied = false;
+    for _ in 0..100 {
+        let result = client
+            .call_tool(
+                CallToolRequestParams::new("list")
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        if result.is_error == Some(true) {
+            denied = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(denied, "grant was not revoked");
+    client.cancel().await.unwrap();
+    drop(child);
+    #[cfg(unix)]
+    assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
+}

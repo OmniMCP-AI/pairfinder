@@ -2,6 +2,10 @@
 
 pub mod folder_purpose;
 pub mod free_space;
+#[cfg(feature = "experimental-mcp")]
+pub mod mcp;
+#[cfg(all(unix, feature = "experimental-mcp"))]
+mod mcp_server;
 #[cfg(unix)]
 pub mod recovery;
 
