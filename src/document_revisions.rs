@@ -2,7 +2,7 @@
 
 #[cfg(target_os = "macos")]
 use crate::folder_query::sources::pdf;
-use crate::folder_query::sources::{docx, read_snapshot};
+use crate::folder_query::sources::{docx, odt, read_snapshot};
 use crate::spring_cleaning::{open_local_root, PreviewStamp, RootIdentity};
 use crate::text_diff::{align, check_text_lines, DiffSide, SkippedInput, TextDiff};
 use rustix::fd::OwnedFd;
@@ -224,10 +224,10 @@ struct GroupEvidence {
 }
 
 impl GroupEvidence {
-    fn add(&mut self, format: BodyFormat, evidence: BodyEvidence) {
+    fn add(&mut self, format: RevisionFormat, evidence: BodyEvidence) {
         match format {
-            BodyFormat::Word => self.word_evidence.push(evidence),
-            BodyFormat::Pdf => self.pdf_evidence.push(evidence),
+            RevisionFormat::Word => self.word_evidence.push(evidence),
+            RevisionFormat::Pdf => self.pdf_evidence.push(evidence),
         }
     }
 }
@@ -250,9 +250,14 @@ enum BodyRelationship {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum BodyFormat {
+enum RevisionFormat {
     Word,
     Pdf,
+}
+
+enum BodyFormat {
+    Revision(RevisionFormat),
+    OpenDocument,
 }
 
 fn scan_body_content(
@@ -267,9 +272,9 @@ fn scan_body_content(
         .filter_map(|(stem, version)| {
             let name = Path::new(&version.original.name);
             if is_word(name) {
-                Some((BodyFormat::Word, stem, version))
+                Some((RevisionFormat::Word, stem, version))
             } else if include_pdfs && has_extension(name, "pdf") {
-                Some((BodyFormat::Pdf, stem, version))
+                Some((RevisionFormat::Pdf, stem, version))
             } else {
                 None
             }
@@ -283,8 +288,8 @@ fn scan_body_content(
     let mut documents = Vec::new();
     for (format, stem, version) in candidates {
         let (coverage, limit) = match format {
-            BodyFormat::Word => (&mut scan.word, MAX_WORD_DOCUMENTS),
-            BodyFormat::Pdf => (&mut scan.pdf, MAX_PDF_DOCUMENTS),
+            RevisionFormat::Word => (&mut scan.word, MAX_WORD_DOCUMENTS),
+            RevisionFormat::Pdf => (&mut scan.pdf, MAX_PDF_DOCUMENTS),
         };
         if coverage.analyzed + coverage.unavailable == limit {
             coverage.over_limit += 1;
@@ -297,7 +302,7 @@ fn scan_body_content(
             Path::new(&entry.name),
             entry.size,
             &entry.preview_stamp,
-            format,
+            BodyFormat::Revision(format),
         )
         .ok()
         .filter(|body| !body.body_incomplete)
@@ -313,7 +318,7 @@ fn scan_body_content(
     // DOCX files sort before PDFs, so only consider pairs with DOCX on the left.
     for (index, (_, stem, version, phrases)) in documents
         .iter()
-        .take_while(|(format, ..)| *format == BodyFormat::Word)
+        .take_while(|(format, ..)| *format == RevisionFormat::Word)
         .enumerate()
     {
         for (format, other_stem, other, other_phrases) in &documents[index + 1..] {
@@ -405,12 +410,14 @@ struct ReviewedDocument {
 }
 
 #[derive(Serialize)]
-pub struct WordDiff {
+pub struct DocumentDiff {
     #[serde(flatten)]
     diff: TextDiff,
     left_issue: Option<String>,
     right_issue: Option<String>,
 }
+
+pub type WordDiff = DocumentDiff;
 
 /// Compare the extracted body text of two selected DOCX entries from a local review.
 /// The recorded metadata binds each read to the reviewed revision.
@@ -426,18 +433,30 @@ pub fn compare_word(root: &Path, pair: &WordPair) -> io::Result<WordDiff> {
     if RootIdentity::from_stat(&fs::fstat(open_review_root(root)?)?) != pair.root_identity {
         return Err(root_changed());
     }
-    Ok(compare_word_bodies(left, right))
+    Ok(compare_bodies(left, right))
 }
 
 /// Compare only the two explicitly selected local .docx files, with no folder scan.
 pub fn compare_word_files(left: &Path, right: &Path) -> WordDiff {
-    compare_word_bodies(read_selected_word(left), read_selected_word(right))
+    compare_selected_bodies(left, right, false)
 }
 
-fn compare_word_bodies(
+/// Compare only the two explicitly selected local DOCX or ODT files, with no folder scan.
+pub fn compare_document_files(left: &Path, right: &Path) -> DocumentDiff {
+    compare_selected_bodies(left, right, true)
+}
+
+fn compare_selected_bodies(left: &Path, right: &Path, allow_odt: bool) -> DocumentDiff {
+    compare_bodies(
+        read_selected_document(left, allow_odt),
+        read_selected_document(right, allow_odt),
+    )
+}
+
+fn compare_bodies(
     left: Result<RevisionBody, String>,
     right: Result<RevisionBody, String>,
-) -> WordDiff {
+) -> DocumentDiff {
     let cancel = AtomicBool::new(false);
     let check = |extracted: RevisionBody| {
         check_text_lines(&extracted.text, &cancel)?;
@@ -445,7 +464,7 @@ fn compare_word_bodies(
     };
 
     match (left.and_then(check), right.and_then(check)) {
-        (Ok(left), Ok(right)) => WordDiff {
+        (Ok(left), Ok(right)) => DocumentDiff {
             diff: align(&left.text, &right.text, &cancel),
             left_issue: left.issue,
             right_issue: right.issue,
@@ -455,7 +474,7 @@ fn compare_word_bodies(
                 .into_iter()
                 .filter_map(|(side, reason)| reason.map(|reason| SkippedInput { side, reason }))
                 .collect();
-            WordDiff {
+            DocumentDiff {
                 diff: TextDiff::Skipped { inputs },
                 left_issue: None,
                 right_issue: None,
@@ -477,10 +496,21 @@ fn has_extension(path: &Path, extension: &str) -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case(extension))
 }
 
-fn read_selected_word(path: &Path) -> Result<RevisionBody, String> {
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name().filter(|_| is_word(path)))
-    else {
-        return Err("Select a Word document (.docx).".into());
+fn read_selected_document(path: &Path, allow_odt: bool) -> Result<RevisionBody, String> {
+    let format = if is_word(path) {
+        Some(BodyFormat::Revision(RevisionFormat::Word))
+    } else if allow_odt && has_extension(path, "odt") {
+        Some(BodyFormat::OpenDocument)
+    } else {
+        None
+    };
+    let (Some(parent), Some(name), Some(format)) = (path.parent(), path.file_name(), format) else {
+        let reason = if allow_odt {
+            "Select a Word (.docx) or OpenDocument Text (.odt) document."
+        } else {
+            "Select a Word document (.docx)."
+        };
+        return Err(reason.into());
     };
     let parent = if parent.as_os_str().is_empty() {
         Path::new(".")
@@ -498,7 +528,7 @@ fn read_selected_word(path: &Path) -> Result<RevisionBody, String> {
         name,
         state.st_size as u64,
         &PreviewStamp::from_stat(&state),
-        BodyFormat::Word,
+        format,
     )?;
     let current = open_review_root(parent).and_then(|fd| Ok(fs::fstat(fd)?));
     if !current.is_ok_and(|stat| RootIdentity::from_stat(&stat) == RootIdentity::from_stat(&root)) {
@@ -522,7 +552,7 @@ fn read_word(
         path,
         entry.size,
         &entry.preview_stamp,
-        BodyFormat::Word,
+        BodyFormat::Revision(RevisionFormat::Word),
     )
 }
 
@@ -535,7 +565,7 @@ struct RevisionBody {
 impl BodyFormat {
     fn extract(self, file: &File, stat: &Stat) -> Result<RevisionBody, String> {
         match self {
-            Self::Word => {
+            Self::Revision(RevisionFormat::Word) => {
                 let bytes = read_snapshot(file, stat, docx::MAX_DOCX_BYTES, "Word document")?;
                 let extracted = docx::extract(&bytes)?;
                 Ok(RevisionBody {
@@ -544,7 +574,16 @@ impl BodyFormat {
                     body_incomplete: extracted.body_incomplete,
                 })
             }
-            Self::Pdf => {
+            Self::OpenDocument => {
+                let bytes = read_snapshot(file, stat, odt::MAX_ODT_BYTES, "OpenDocument Text")?;
+                let (text, issue) = odt::extract(&bytes)?;
+                Ok(RevisionBody {
+                    text,
+                    body_incomplete: issue.is_some(),
+                    issue,
+                })
+            }
+            Self::Revision(RevisionFormat::Pdf) => {
                 #[cfg(target_os = "macos")]
                 {
                     let bytes = read_snapshot(file, stat, pdf::MAX_PDF_BYTES, "PDF")?;
@@ -600,11 +639,15 @@ fn read_document_at(
     let file = File::from(fs::openat(folder, path, flags, Mode::empty()).map_err(|_| changed)?);
     check(&fs::fstat(&file).map_err(|_| changed)?)?;
     let (inspect_error, alias_error) = match format {
-        BodyFormat::Word => (
+        BodyFormat::Revision(RevisionFormat::Word) => (
             "Could not inspect the Word document.",
             "Select an original Word document instead of a Finder alias.",
         ),
-        BodyFormat::Pdf => (
+        BodyFormat::OpenDocument => (
+            "Could not inspect the OpenDocument Text document.",
+            "Select an original OpenDocument Text document instead of a Finder alias.",
+        ),
+        BodyFormat::Revision(RevisionFormat::Pdf) => (
             "Could not inspect the PDF.",
             "Select an original PDF instead of a Finder alias.",
         ),

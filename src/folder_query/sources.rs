@@ -17,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 pub(crate) mod docx;
-mod odt;
+pub(crate) mod odt;
 mod package_xml;
 #[cfg(target_os = "macos")]
 pub(crate) mod pdf;

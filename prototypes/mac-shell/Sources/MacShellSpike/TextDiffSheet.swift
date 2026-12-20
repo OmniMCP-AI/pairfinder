@@ -6,8 +6,29 @@ import SwiftUI
 struct TextDiffRequest: Identifiable {
     enum Source {
         case files(left: Data, right: Data)
-        case wordFiles(left: Data, right: Data)
+        case documentFiles(left: Data, right: Data, bodyText: BodyText)
         case wordRevisions(root: Data, selection: Data)
+    }
+
+    enum BodyText {
+        case word
+        case includesOpenDocument
+
+        var title: String {
+            switch self {
+            case .word: return "Word Body Text Diff"
+            case .includesOpenDocument: return "Document Body Text Diff"
+            }
+        }
+
+        var summary: String {
+            switch self {
+            case .word:
+                return "Compares extracted body text, including supported table text. Formatting, tracked-change history, headers, footers, comments and embedded objects are omitted."
+            case .includesOpenDocument:
+                return "Compares extracted body text. OpenDocument extraction includes supported paragraphs, headings and lists, and omits tables. Formatting, tracked-change history, headers, footers, comments and embedded objects are omitted."
+            }
+        }
     }
 
     let id = UUID()
@@ -15,10 +36,11 @@ struct TextDiffRequest: Identifiable {
     let leftName: String
     let rightName: String
 
-    var comparesWordBody: Bool {
+    var bodyText: BodyText? {
         switch source {
-        case .files: return false
-        case .wordFiles, .wordRevisions: return true
+        case .files: return nil
+        case let .documentFiles(_, _, bodyText): return bodyText
+        case .wordRevisions: return .word
         }
     }
 
@@ -101,9 +123,9 @@ struct TextDiffSheet: View {
 
     private var diffContent: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(request.comparesWordBody ? "Word Body Text Diff" : "Text Diff").font(.headline)
-            if request.comparesWordBody {
-                Text("Compares extracted body text, including supported table text. Formatting, tracked-change history, headers, footers, comments and embedded objects are omitted.")
+            Text(request.bodyText?.title ?? "Text Diff").font(.headline)
+            if let bodyText = request.bodyText {
+                Text(bodyText.summary)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -120,7 +142,7 @@ struct TextDiffSheet: View {
             }
             Spacer(minLength: 0)
             HStack {
-                if allowsMerge && !request.comparesWordBody {
+                if allowsMerge && request.bodyText == nil {
                     Button("Choose Base for Three-Way Merge…", action: chooseBase)
                 }
                 Spacer()
@@ -149,16 +171,16 @@ struct TextDiffSheet: View {
 
     @ViewBuilder
     private func reportContent(_ report: TextDiffReport) -> some View {
+        if let issue = report.leftIssue {
+            Text("Left file, \(request.leftName) — \(issue)").foregroundStyle(.secondary)
+        }
+        if let issue = report.rightIssue {
+            Text("Right file, \(request.rightName) — \(issue)").foregroundStyle(.secondary)
+        }
         switch report.status {
         case .compared:
-            if let issue = report.leftIssue {
-                Text("Left file, \(request.leftName) — \(issue)").foregroundStyle(.secondary)
-            }
-            if let issue = report.rightIssue {
-                Text("Right file, \(request.rightName) — \(issue)").foregroundStyle(.secondary)
-            }
             if report.identical == true {
-                Text(request.comparesWordBody ? "The extracted body text matches." : "The files are identical.")
+                Text(request.bodyText == nil ? "The files are identical." : "The extracted body text matches.")
                     .foregroundStyle(.secondary)
             }
             if let rows = report.rows, !rows.isEmpty {
@@ -191,6 +213,10 @@ struct TextDiffSheet: View {
             }
         case .cancelled:
             Text("Comparison cancelled.")
+        }
+        if request.bodyText != nil, report.status == .skipped || report.status == .workLimit {
+            Text("Open the originals in a document editor to inspect their contents.")
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -243,9 +269,9 @@ struct TextDiffSheet: View {
         case let .files(left, right):
             executable = TextDiffRequest.executable
             arguments = [left, right]
-        case let .wordFiles(left, right):
+        case let .documentFiles(left, right, _):
             executable = DocumentRevisionsRequest.executable
-            arguments = [Data("--compare-word-files".utf8), left, right]
+            arguments = [Data("--compare-document-files".utf8), left, right]
         case let .wordRevisions(root, selection):
             executable = DocumentRevisionsRequest.executable
             arguments = [Data("--compare-word".utf8), root, selection]

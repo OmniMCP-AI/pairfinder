@@ -4,7 +4,7 @@ use roxmltree::{Node, NodeType};
 use std::io::Cursor;
 use zip::unstable::read::ZipIterable;
 
-pub(super) const MAX_ODT_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_ODT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
 const FORMAT: &str = "OpenDocument Text";
 const MIMETYPE: &str = "application/vnd.oasis.opendocument.text";
@@ -12,7 +12,7 @@ const OFFICE: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
 const TEXT: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
 const STYLE: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
 
-pub(super) fn extract(bytes: &[u8]) -> Result<(String, Option<String>), String> {
+pub(crate) fn extract(bytes: &[u8]) -> Result<(String, Option<String>), String> {
     let invalid_package = |_| "Could not open OpenDocument Text package.";
     let mut package = ZipIterable::try_new(Cursor::new(bytes), Default::default())
         .map_err(invalid_package)?

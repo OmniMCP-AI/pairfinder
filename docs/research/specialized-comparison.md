@@ -1,7 +1,8 @@
 # Specialized file comparison
 
 Select one local file in each macOS pane and open **Compare**. Image, PDF, JSON,
-CSV and Word comparisons open read-only previews of the selected files.
+CSV, Word and OpenDocument Text comparisons open read-only previews of the
+selected files.
 
 | Format | What Compare can show | What to evaluate next |
 | --- | --- | --- |
@@ -10,6 +11,7 @@ CSV and Word comparisons open read-only previews of the selected files.
 | JSON | **JSON Fields** gives each change a path such as `$["items"][0]` and shows the left and right values. | Evaluate separate comparison rules for YAML and other structured formats. |
 | CSV | **CSV Cells** shows changed values by one-based logical record and column. It handles doubled quotes, quoted commas and multiline cells. | Evaluate matching records by a user-selected key and aligning columns by header. |
 | Word | **Word Body Text Diff** compares the selected DOCX files side by side, including files in different folders. **Document Revisions** also offers this comparison for adjacent candidates. | Evaluate rich comparisons for layout, tables, tracked changes and headers. A rendered preview could reuse the overlay for visual review. |
+| OpenDocument Text | **Document Body Text Diff** compares an ODT with another ODT or a DOCX, including files in different folders. | Evaluate table text and rendered comparisons for layout, drawings and embedded content. |
 | Spreadsheet | The JSON field display offers a pattern for showing two values and their location. | Evaluate sheet and row matching, formulas versus cached values, and cell formatting. The comparison needs a spreadsheet reader and cell-level semantics. |
 
 JSON comparison ignores whitespace outside values and object key order. Arrays
@@ -37,3 +39,12 @@ or limits. It includes supported table text and omits formatting, tracked-change
 history, headers, footers, comments and embedded objects. Select local DOCX
 originals. Download cloud placeholders before comparing and open legacy .doc
 files in Word.
+
+OpenDocument Text comparison extracts supported paragraphs, headings, lists,
+and visible local sections. It omits tables, formatting, tracked changes,
+annotations, headers, footers, links to external sections, and embedded
+objects. If an extraction is partial, the preview reports which file had
+omissions. Select local ODT packages up to 4 MiB, with up to 1 MiB each of
+body and styles XML and up to 512 KiB of extracted text. Open the originals
+in a document editor if PairFinder skips the comparison or you need to
+inspect omitted content.

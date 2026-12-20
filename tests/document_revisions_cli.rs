@@ -455,8 +455,12 @@ fn compares_the_reviewed_word_body_text_without_changing_the_documents() {
 }
 
 fn compare_selected_word_files(left: &Path, right: &Path) -> Value {
+    compare_selected_files("--compare-word-files", left, right)
+}
+
+fn compare_selected_files(mode: &str, left: &Path, right: &Path) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_pairfinder-revisions"))
-        .arg("--compare-word-files")
+        .arg(mode)
         .args([left, right])
         .output()
         .unwrap();
@@ -565,4 +569,94 @@ fn rejects_changed_revisions_links_and_changed_review_folders() {
     fs::remove_file(&root).unwrap();
     fs::create_dir(&root).unwrap();
     assert!(!compare_word(&root, &selection).status.success());
+}
+
+fn odt_body(paragraphs: &str) -> Vec<u8> {
+    let mut package = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    package.start_file("mimetype", options).unwrap();
+    package
+        .write_all(b"application/vnd.oasis.opendocument.text")
+        .unwrap();
+    package.start_file("content.xml", options).unwrap();
+    write!(package, r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"><office:body><office:text>{paragraphs}</office:text></office:body></office:document-content>"#).unwrap();
+    package.finish().unwrap().into_inner()
+}
+
+#[test]
+fn compares_selected_open_document_body_text_without_changing_the_originals() {
+    let fixture = tempfile::tempdir().unwrap();
+    let left = fixture.path().join("Left draft.odt");
+    let right = fixture.path().join("Right draft.ODT");
+    let original = odt_body("<text:h>Client agreement</text:h><text:p>Delivery in June</text:p>");
+    let changed = odt_body(concat!(
+        "<text:h>Client agreement</text:h><text:p>Delivery in July</text:p>",
+        "<table:table><table:table-row><table:table-cell><text:p>Private table</text:p></table:table-cell></table:table-row></table:table>"
+    ));
+    fs::write(&left, &original).unwrap();
+    fs::write(&right, &changed).unwrap();
+
+    let result = compare_selected_files("--compare-document-files", &left, &right);
+    assert_eq!(result["status"], "compared");
+    assert_eq!(result["rows"][0]["kind"], "equal");
+    assert_eq!(result["rows"][1]["left"]["text"], "Delivery in June");
+    assert_eq!(result["rows"][1]["right"]["text"], "Delivery in July");
+    assert!(result["left_issue"].is_null());
+    assert!(result["right_issue"].as_str().unwrap().contains("omitted"));
+    assert!(!result.to_string().contains("Private table"));
+    assert_eq!(fs::read(left).unwrap(), original);
+    assert_eq!(fs::read(right).unwrap(), changed);
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn compares_open_document_and_word_body_text_across_folders() {
+    let fixture = tempfile::tempdir().unwrap();
+    let archive = fixture.path().join("Archive");
+    fs::create_dir(&archive).unwrap();
+    let left = archive.join("Agreement.docx");
+    let right = fixture.path().join("Agreement.odt");
+    fs::write(&left, word_body("Delivery in June")).unwrap();
+    fs::write(
+        &right,
+        odt_body("<text:h>Client agreement</text:h><text:p>Delivery in June</text:p>"),
+    )
+    .unwrap();
+
+    let result = compare_selected_files("--compare-document-files", &left, &right);
+    assert_eq!(result["status"], "compared");
+    assert_eq!(result["identical"], true);
+    assert!(result["left_issue"].as_str().unwrap().contains("omitted"));
+    assert!(result["right_issue"].is_null());
+
+    let word_only = compare_selected_word_files(&left, &right);
+    assert_eq!(word_only["status"], "skipped");
+    assert_eq!(word_only["inputs"][0]["side"], "right");
+}
+
+#[test]
+fn selected_document_diff_reports_links_and_oversized_packages_by_side() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let original = fixture.path().join("Original.odt");
+    let link = fixture.path().join("Link.odt");
+    let oversized = fixture.path().join("Oversized.odt");
+    fs::write(&original, odt_body("<text:p>Original body</text:p>")).unwrap();
+    symlink(&original, &link).unwrap();
+    fs::File::create(&oversized)
+        .unwrap()
+        .set_len(4 * 1024 * 1024 + 1)
+        .unwrap();
+
+    let result = compare_selected_files("--compare-document-files", &link, &oversized);
+    assert_eq!(result["status"], "skipped");
+    assert_eq!(result["inputs"].as_array().unwrap().len(), 2);
+    assert_eq!(result["inputs"][0]["side"], "left");
+    assert_eq!(result["inputs"][1]["side"], "right");
+    assert!(result["inputs"][1]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("4194304-byte limit"));
+    assert!(result.get("rows").is_none());
 }

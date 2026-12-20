@@ -115,8 +115,8 @@ struct ComparisonSheet: View {
     @State private var overlayOpen = false
     @State private var pdfOverlayOpen = false
     @State private var comparedFieldFormat: FieldComparisonSheet.Format?
-    @State private var wordDiff: TextDiffRequest?
-    @State private var wordDiffWorker = ListingWorker()
+    @State private var documentDiff: TextDiffRequest?
+    @State private var documentDiffWorker = ListingWorker()
 
     private var currentLeft: Data { openedPair?.left ?? leftPath }
     private var currentRight: Data { openedPair?.right ?? rightPath }
@@ -148,8 +148,8 @@ struct ComparisonSheet: View {
                 FieldComparisonSheet(format: format, left: left.fileURL, right: right.fileURL)
             }
         }
-        .sheet(item: $wordDiff) { request in
-            TextDiffSheet(request: request, worker: wordDiffWorker, saved: {}, allowsMerge: false)
+        .sheet(item: $documentDiff) { request in
+            TextDiffSheet(request: request, worker: documentDiffWorker, saved: {}, allowsMerge: false)
         }
         .sheet(isPresented: $showHistory) {
             ManualChangeHistorySheet(recoveryRoot: recoveryFolder, onFileChange: refresh)
@@ -297,10 +297,12 @@ struct ComparisonSheet: View {
                         Button("CSV Cells…") { comparedFieldFormat = .csv }.disabled(saving)
                     } else if leftType == "pdf", rightType == "pdf" {
                         Button("PDF Overlay…") { pdfOverlayOpen = true }.disabled(saving)
-                    } else if leftType == "docx", rightType == "docx" {
-                        Button("Word Body Text Diff…") {
-                            wordDiff = TextDiffRequest(
-                                source: .wordFiles(left: left.path, right: right.path),
+                    } else if ["docx", "odt"].contains(leftType), ["docx", "odt"].contains(rightType) {
+                        let bodyText: TextDiffRequest.BodyText = leftType == "odt" || rightType == "odt"
+                            ? .includesOpenDocument : .word
+                        Button("\(bodyText.title)…") {
+                            documentDiff = TextDiffRequest(
+                                source: .documentFiles(left: left.path, right: right.path, bodyText: bodyText),
                                 leftName: left.name, rightName: right.name
                             )
                         }

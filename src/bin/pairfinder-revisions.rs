@@ -1,7 +1,8 @@
 #[cfg(unix)]
 fn main() {
     use pairfinder_core::document_revisions::{
-        compare_word, compare_word_files, review_body_content, review_folder, review_word_content,
+        compare_document_files, compare_word, compare_word_files, review_body_content,
+        review_folder, review_word_content,
     };
     use std::{
         env,
@@ -33,10 +34,16 @@ fn main() {
                     &compare_word_files(Path::new(left), Path::new(right)),
                 )?;
             }
+            [flag, left, right] if flag == "--compare-document-files" => {
+                serde_json::to_writer(
+                    &mut output,
+                    &compare_document_files(Path::new(left), Path::new(right)),
+                )?;
+            }
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "expected: pairfinder-revisions folder, --word-evidence folder scope, --body-evidence folder scope, --compare-word folder selection, or --compare-word-files left right",
+                    "expected: pairfinder-revisions folder, --word-evidence folder scope, --body-evidence folder scope, --compare-word folder selection, --compare-word-files left right, or --compare-document-files left right",
                 ));
             }
         }
