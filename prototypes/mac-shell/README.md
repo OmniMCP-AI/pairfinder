@@ -98,6 +98,8 @@ Choose **Workspaces**, enter a name, and select **Save Current** to keep the
 open tabs, their histories and filename filters, order, groups, pins, active tab
 in each pane, and active pane. After relaunch, select the workspace and choose
 **Open**. Type in **Filter by name** to narrow the current tab's listing.
+Matches update as the listing arrives. Changing the filter or leaving the tab
+cancels the previous search.
 Workspaces saved before pane tabs open as one tab in each pane. Workspaces are
 kept locally under Application Support/PairFinder/Workspaces. If a location is
 unavailable, the shell keeps the original path and reports a listing error in
@@ -400,12 +402,16 @@ Reopen **Teach Interface…** to preview and save a different display name, roll
 the last name edit, disable or re-enable the field, or remove it. These actions
 preserve the browser's existing preferences and access grants.
 
+For another field, try “Show the total size of selected files.” The size readout
+adds the logical sizes of selected regular files. It skips folders and links and
+reports unavailable items. Both readouts can be enabled and managed independently.
+
 Choose **Export Field…** to share a saved status field as a JSON definition with
 its display name. In another PairFinder installation, select sample files and
 choose **Import Field…** in **Teach Interface…**. Review the imported field with
 those samples, then choose **Enable Field** or **Save Edit**. The definition
-contains only the supported field type and its name. Each installation uses its
-own video inspection preferences.
+contains only the supported field type and its name. A video field uses the
+video inspection preferences of the installation where it runs.
 
 Choose **Browse ZIP Contents…** from a ZIP file's row menu to see member
 paths, sizes and modification times. Select a member and choose **Preview Text**
@@ -556,10 +562,11 @@ leave a private `.pairfinder-copy-…` staging folder beside its reviewed destin
 
 Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 
-Right-click a single local UTF-8 `.txt` file and choose **Convert Text to RTF…**.
-Choose an output folder, name and font size, then click **Preview** to review a
-converted RTF sample, the destination and the literal `textutil` arguments for
-the saved copy.
+Right-click a single local UTF-8 `.txt` file up to 2 MiB and choose
+**Convert Text to RTF…** or **Convert Text to HTML…**. Choose an output folder,
+name and font size, then click **Preview** to review the converted sample, the
+destination and the literal `textutil` arguments for the saved copy. The HTML
+preview shows the markup as text.
 
 For a single local file up to 16 MiB, choose **Compress to Gzip…**. Set the
 output folder and `.gz` filename, and choose a compression level from 1 to 9.
@@ -567,7 +574,7 @@ output folder and `.gz` filename, and choose a compression level from 1 to 9.
 the literal `gzip` arguments. PairFinder leaves the source name and timestamp out
 of the Gzip header.
 
-Changes in either sheet require a new preview. Approval runs Apple's
+Changes to the conversion settings require a new preview. Approval runs Apple's
 `/usr/bin/textutil` or `/usr/bin/gzip` on a private staged copy and publishes to
 an unoccupied path. The original stays in place. The utility can read the staged
 input and macOS libraries and fonts, and it writes to PairFinder's inherited
@@ -936,8 +943,15 @@ Pages with different dimensions render on the same canvas at a common scale.
 Adjust the right page's opacity and position to inspect differences in text,
 scans and graphics. The preview uses the PDF bytes read when you opened it.
 Reopen after an external edit. Choose unencrypted PDFs up to 16 MiB and 1,000
-pages each. Word, spreadsheet and structured comparisons still need parsers and
-views for document sections, cell references, and field or value changes.
+pages each.
+
+Select a `.json` file in each pane and choose **Compare → JSON Fields…** to see
+changes by field path. The comparison ignores object key order and compares
+array elements by index. It preserves number spelling and distinguishes missing
+values from `null`. Choose UTF-8 JSON files up to 512 KiB each with unique keys
+within each object. Compare leaves both files intact. See the format limits and
+remaining evaluation for Word and spreadsheets in the
+[specialized comparison guide](../../docs/research/specialized-comparison.md).
 
 Space in a file pane toggles the preview beside the two panes. It follows the
 active pane's selection, shows file size and modification time, and uses the

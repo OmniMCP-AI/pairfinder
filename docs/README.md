@@ -11,6 +11,7 @@ Start with the [v0.2 specification](specs/spec-v0.2-mvp.md) and the
 | [Roadmap](ROADMAP.md) | MVP boundaries, build order, dependencies and future choices |
 | [Skill ecosystems](research/skill-ecosystems.md) | GitHub skills, marketplaces, CLI candidates and reuse considerations |
 | [Ecosystem survey](research/ecosystem-survey.md) | File managers, comparison tools and cross-platform alternatives |
+| [Specialized comparison](research/specialized-comparison.md) | Current image, PDF and JSON comparisons and paths for evaluating other formats |
 | [Naming and brand](research/naming-and-brand.md) | Historical screening notes and logo direction |
 | [Original idea](research/original-idea-notes.md) | Initial product goals and xplorer2 feature study |
 | [Archived v0.1](specs/spec-v0.1-mvp.md) | Original 35 stories and earlier design assumptions |
