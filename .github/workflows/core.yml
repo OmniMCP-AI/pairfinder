@@ -74,6 +74,10 @@ jobs:
             prototypes/mac-shell/Sources/MacShellSpike/OpenWithSheet.swift \
             prototypes/mac-shell/Checks/DesktopFolders/main.swift -o "$check_dir/desktop-folder-check"
           TMPDIR="$check_dir" "$check_dir/desktop-folder-check"
+          swiftc -target "$target" -parse-as-library \
+            prototypes/mac-shell/Sources/MacShellSpike/{ContextualTerminal,DesktopFolderOpen,SendToDestination}.swift \
+            prototypes/mac-shell/Checks/ContextualCommands/main.swift -o "$check_dir/contextual-commands-check"
+          TMPDIR="$check_dir" "$check_dir/contextual-commands-check"
           swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
             -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/SMB/main.swift -o "$check_dir/smb-check"
           TMPDIR="$check_dir" "$check_dir/smb-check"

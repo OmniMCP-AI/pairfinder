@@ -337,6 +337,9 @@ struct SSHBrowserSheet: View {
     @State private var alias = ""
     @State private var pendingDownload: DownloadSelection?
     @State private var nextFile = 0
+    @State private var terminalTarget: ContextualTerminal.Remote?
+    @State private var terminalOpening = false
+    @State private var terminalError: String?
 
     init(localFolder: Data, recoveryFolder: Data?, sendRequest: SSHSendRequest? = nil, onFileChange: @escaping () -> Void) {
         self.localFolder = localFolder
@@ -382,6 +385,9 @@ struct SSHBrowserSheet: View {
             }
             if let notice = browser.notice {
                 Text(notice).foregroundStyle(.secondary)
+            }
+            if let terminalError {
+                Text(terminalError).foregroundStyle(.red).textSelection(.enabled)
             }
             if let selection = pendingDownload {
                 VStack(alignment: .leading, spacing: 8) {
@@ -461,6 +467,10 @@ struct SSHBrowserSheet: View {
             }
             HStack {
                 Spacer()
+                if let host = browser.host, let listing = browser.listing {
+                    Button("Open Remote Terminal…") { reviewTerminal(host: host, directory: listing.path) }
+                        .disabled(terminalOpening || browser.loading || browser.disconnecting)
+                }
                 if browser.host != nil {
                     Button(disconnectTitle) {
                         pendingDownload = nil
@@ -477,11 +487,56 @@ struct SSHBrowserSheet: View {
         .frame(minWidth: 540, minHeight: 400)
         .interactiveDismissDisabled(browser.uploadStage != nil)
         .onAppear { browser.downloaded = onFileChange }
-        .onChange(of: browser.host) { _ in pendingDownload = nil }
+        .onChange(of: browser.host) { _ in
+            pendingDownload = nil
+            terminalTarget = nil
+            terminalError = nil
+        }
         .onChange(of: browser.completedUploads) { _ in
             if sendRequest != nil { nextFile += 1 }
         }
         .onDisappear(perform: browser.disconnect)
+        .alert("Open Remote Terminal?", isPresented: Binding(
+            get: { terminalTarget != nil },
+            set: { if !$0 { terminalTarget = nil } }
+        ), presenting: terminalTarget) { target in
+            Button("Open Terminal") { openTerminal(target) }
+            Button("Cancel", role: .cancel) {}
+        } message: { target in
+            Text("SSH session on \(target.login)\n\(target.directory)")
+        }
+    }
+
+    private func reviewTerminal(host: String, directory: [UInt8]) {
+        terminalOpening = true
+        terminalError = nil
+        Task {
+            defer { terminalOpening = false }
+            do {
+                let account: String
+                if let saved = sendRequest?.destination { account = saved.account }
+                else { account = try await ContextualTerminal.configuredAccount(for: host) }
+                guard browser.host == host, browser.listing?.path == directory,
+                      !browser.loading, !browser.disconnecting else { return }
+                terminalTarget = try ContextualTerminal.Remote(alias: host, account: account, directory: Data(directory))
+            } catch {
+                terminalError = error.localizedDescription
+            }
+        }
+    }
+
+    private func openTerminal(_ target: ContextualTerminal.Remote) {
+        guard browser.host == target.alias, browser.listing?.path == Array(target.directory.utf8),
+              !browser.loading, !browser.disconnecting else {
+            terminalError = "The SSH folder is unavailable. Reconnect and open it again."
+            return
+        }
+        terminalOpening = true
+        Task {
+            defer { terminalOpening = false }
+            do { try await ContextualTerminal.open(remote: target) }
+            catch { terminalError = error.localizedDescription }
+        }
     }
 
     @ViewBuilder

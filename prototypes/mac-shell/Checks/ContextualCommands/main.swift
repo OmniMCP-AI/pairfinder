@@ -30,7 +30,42 @@ struct ContextualCommandsChecks {
         var handedOff: URL?
         try await ContextualTerminal.open(at: localPath) { handedOff = $0 }
         try require(handedOff.map { Data($0.path.utf8) } == localPath)
+
+        let shell = root.appendingPathComponent("interactive-shell")
+        try Data("#!/bin/sh\n[ \"$1\" = -i ] || exit 2\nprintf '%s' \"$PWD\"\n".utf8).write(to: shell)
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
+        let ssh = root.appendingPathComponent("ssh-fixture")
+        try Data("#!/bin/sh\nfor command do :; done\nexec /bin/sh -c \"$command\"\n".utf8).write(to: ssh)
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: ssh.path)
+        let destination = try ContextualTerminal.Remote(alias: "work-server", account: "casey", directory: localPath)
+        try require(destination.login == "casey@work-server")
+        try require(destination.directory == String(decoding: localPath, as: UTF8.self))
+        var terminalCommand: String?
+        try await ContextualTerminal.open(remote: destination) { terminalCommand = $0 }
+        let command = try requireValue(terminalCommand)
+        let prefix = "exec /usr/bin/ssh "
+        try require(command.hasPrefix(prefix))
+        try require(destination.arguments.suffix(3).dropLast() == ["--", "work-server"])
+        try require(destination.arguments.prefix(2) == ["-l", "casey"])
+        try require(destination.arguments.contains("-tt"))
+        try require(destination.arguments.contains("StrictHostKeyChecking=yes"))
+        let fixtureCommand = "exec \"$TEST_SSH\" " + command.dropFirst(prefix.count)
+        let opened = try runTerminalCommand(fixtureCommand, ssh: ssh, shell: shell)
+        try require(opened.status == 0 && opened.output == localPath)
+
         try manager.removeItem(at: folder)
+        let missing = try runTerminalCommand(fixtureCommand, ssh: ssh, shell: shell)
+        try require(missing.status != 0 && missing.output.isEmpty)
+
+        for (host, account, path) in [
+            ("-oProxyCommand", "casey", localPath),
+            ("work-server", "casey@other", localPath),
+            ("work-server", "casey", Data("relative".utf8)),
+            ("work-server", "casey", Data("/line\nbreak".utf8)),
+            ("work-server", "casey", Data([47, 255]))
+        ] {
+            try require((try? ContextualTerminal.Remote(alias: host, account: account, directory: path)) == nil)
+        }
 
         for path in [localPath, Data("/bad\0path".utf8), Data("-relative/path".utf8)] {
             do {
@@ -48,5 +83,24 @@ struct ContextualCommandsChecks {
 
     private static func require(_ condition: @autoclosure () throws -> Bool) throws {
         if try !condition() { throw CocoaError(.validationMissingMandatoryProperty) }
+    }
+
+    private static func requireValue<Value>(_ value: Value?) throws -> Value {
+        guard let value else { throw CocoaError(.validationMissingMandatoryProperty) }
+        return value
+    }
+
+    private static func runTerminalCommand(_ command: String, ssh: URL, shell: URL) throws -> (status: Int32, output: Data) {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", command]
+        process.environment = ["SHELL": shell.path, "TEST_SSH": ssh.path]
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, data)
     }
 }

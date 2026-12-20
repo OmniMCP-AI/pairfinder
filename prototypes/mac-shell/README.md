@@ -572,6 +572,14 @@ use **Up** and **Refresh**. OpenSSH uses the configured account, identity, agent
 and known-hosts files. The host key must already be trusted and authentication
 must work without a prompt.
 
+Choose **Open Remote Terminal…** in the SSH browser or a connected Send To
+SSH folder. Review the OpenSSH account, host alias and current remote folder,
+then choose **Open Terminal**. Allow PairFinder to control Terminal if macOS
+asks. Terminal opens a separate interactive SSH session and shows connection
+errors if the host goes offline or the folder is unavailable. The remote
+folder must have a UTF-8 path without control characters, and the remote
+account must allow a shell session.
+
 Choose **Download…** beside a regular file, pick a local folder and review the
 remote path and local destination before choosing **Download**. The picker starts
 in the active local pane. PairFinder stages the file on the destination volume
