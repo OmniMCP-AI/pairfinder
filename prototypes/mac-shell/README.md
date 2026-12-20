@@ -574,6 +574,12 @@ A smaller distance indicates closer visual features. Inspect differences in
 crop, edits and resolution before choosing which versions to keep. A distance
 does not establish file equality, identify an original, or trigger file changes.
 
+For several variants in one pane, select 2–12 files and choose **Review Photo
+Variants…**. PairFinder ranks available image pairs by Vision distance and
+shows their dimensions and formats. Inspect a pair in the overlay to confirm
+framing and edits before using resolution to choose a version. The review works
+on local files and preserves every input.
+
 PDF comparisons could reuse the overlay and alignment controls after evaluating
 page navigation, rendering limits and scanned pages. Word and spreadsheet files
 need a separate evaluation of local parsers that preserve document sections,
@@ -680,8 +686,25 @@ accessibility. Two folder-open events in an already running app confirmed
 scrolling at 0.945 and 1.168 seconds and delivered the full listing at 2.475
 and 2.790 seconds. A third warm trial confirmed scrolling at 1.294 seconds
 and delivered the full listing at 2.895 seconds while a test listing adapter
-held the other pane's process. This simulates a stalled listing; the real
-disconnected-share check and consistent timings remain open in issue #10.
+held the other pane's process. These trials simulated a stalled listing. A
+disconnected network share still needs a live check.
+
+Three further trials in the development bundle used the left pane's native
+**Up** button to go from a child directory to the 100,000-entry folder. The
+probe started the navigation timer just before pressing **Up** through
+accessibility. It confirmed scrolling by reading a different visible filename
+after moving the native scrollbar. Each run selected one row through
+accessibility. The fixture was cache-warm on the same Mac and APFS volume.
+
+| Trial | Accessible window after launch | First visible row after Up | Scroll confirmed after Up | All 100,000 rows after Up |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1.424 s | 0.065 s | 0.078 s | 1.234 s |
+| 2 | 1.091 s | 0.072 s | 0.086 s | 1.157 s |
+| 3 | 1.204 s | 0.075 s | 0.087 s | 1.585 s |
+
+These in-pane trials met the one-second navigation target. The slower
+cold folder-open trials and live disconnected-share check remain open
+in issue #10.
 
 ## Exact duplicates benchmark
 
