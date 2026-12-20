@@ -36,12 +36,12 @@ created only while preview is open and may perform its own provider work.
 The shell choice remains provisional. Real-device checks are still needed for
 focus, VoiceOver, keyboard navigation, Finder handoffs and a disconnected share,
 as well as the large-directory performance targets in issue #3. Rows arrive in
-filesystem order while listing continues; no sorting is currently offered. A
-loading indicator marks incomplete results, and a failure keeps received rows
-visible with an incomplete-listing error. A metadata failure, including an
-unresolvable symlink target, stops the listing rather than treating the entry as
-a regular file. Each pane has at most one
-listing subprocess. When superseded or the window closes, it receives SIGKILL
+filesystem order while listing continues. A background sort orders the rows by
+filename once the listing finishes. A loading indicator marks incomplete results,
+and a failure keeps received rows visible with an incomplete-listing error. If an
+entry's metadata is unavailable, the listing keeps the entry and reports the
+failure after visiting the directory. Each pane has at most one listing
+subprocess. When superseded or the window closes, it receives SIGKILL
 and the worker waits to reap it. If the operating system cannot terminate a
 process stuck in filesystem I/O, that pane waits for it before starting the most
 recent request; the other pane remains usable. The shell

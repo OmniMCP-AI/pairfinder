@@ -33,6 +33,19 @@ func runChecks() throws {
     while received.isEmpty && Date() < streamDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
     try check(received == Data([102, 105, 114, 115, 116, 0]), "rows were not delivered before the process finished")
     first.cancel()
+    var trailingOutput = Data()
+    var trailingResult: Result<Data, Error>?
+    first.submit(executable: "/bin/echo", path: "trailing", onStart: {
+        // Give the short-lived process time to exit before the worker drains its pipe.
+        Thread.sleep(forTimeInterval: 0.3)
+    }, onData: {
+        trailingOutput.append($0)
+        Thread.sleep(forTimeInterval: 0.3)
+    }) { trailingResult = $0 }
+    let trailingDeadline = Date().addingTimeInterval(5)
+    while trailingResult == nil && Date() < trailingDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    try check(trailingOutput == Data("trailing\n".utf8), "trailing rows were dropped")
+    try check((try? trailingResult?.get()) != nil, "delivery time consumed the post-exit drain allowance")
     let failing = directory.appendingPathComponent("failing")
     try "#!/bin/sh\nprintf 'partial\\0'\necho unavailable >&2\nexit 1\n".write(to: failing, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: failing.path)

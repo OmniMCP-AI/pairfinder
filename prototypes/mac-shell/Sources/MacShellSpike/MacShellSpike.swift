@@ -4,11 +4,12 @@ import PaneNavigation
 import QuickLookUI
 import UniformTypeIdentifiers
 
-private struct Item: Identifiable, Hashable {
+private struct Item: Identifiable, Hashable, Sendable {
     let id: String
     let path: Data
     let directory: Bool
     let name: String
+    let rawName: Data
 }
 
 private final class PaneModel: ObservableObject {
@@ -20,6 +21,7 @@ private final class PaneModel: ObservableObject {
     @Published var waiting = false
     private var generation = 0
     private var partialRecord = Data()
+    private var sorting: Task<Void, Never>?
     private let worker = ListingWorker()
 
     init(path: String) { navigation = PaneNavigation(path: path); reload() }
@@ -45,11 +47,16 @@ private final class PaneModel: ObservableObject {
         }
     }
 
-    func stop() { generation += 1; worker.cancel() }
+    func stop() {
+        generation += 1
+        sorting?.cancel()
+        worker.cancel()
+    }
 
     func reload() {
         generation += 1
         let request = generation
+        sorting?.cancel()
         loading = true
         error = nil
         items = []
@@ -72,20 +79,34 @@ private final class PaneModel: ObservableObject {
                 let component = bytes.split(separator: 47).last.map(Data.init) ?? bytes
                 let name = String(data: component, encoding: .utf8)
                     ?? "[non-UTF-8 name: \(component.map { String(format: "%02x", $0) }.joined())]"
-                return Item(id: id, path: bytes, directory: record.first == 100, name: name)
+                return Item(id: id, path: bytes, directory: record.first == 100, name: name, rawName: component)
             }
             self.partialRecord.removeSubrange(...end)
             self.items.append(contentsOf: added)
         }) { [weak self] result in
             guard let self, self.generation == request else { return }
-            self.loading = false
             self.waiting = false
             switch result {
             case .success:
                 if !self.partialRecord.isEmpty { self.error = "Incomplete listing: invalid output." }
             case .failure(let error): self.error = "Incomplete listing: \(error.localizedDescription)"
             }
+            self.sorting = Task.detached(priority: .userInitiated) { [weak self, items = self.items] in
+                guard let sorted = try? items.sorted(by: { first, second in
+                    try Task.checkCancellation()
+                    return first.rawName.lexicographicallyPrecedes(second.rawName)
+                }) else { return }
+                await self?.finishSorting(sorted, request: request)
+            }
         }
+    }
+
+    @MainActor
+    private func finishSorting(_ sorted: [Item], request: Int) {
+        guard generation == request else { return }
+        items = sorted
+        loading = false
+        sorting = nil
     }
 }
 

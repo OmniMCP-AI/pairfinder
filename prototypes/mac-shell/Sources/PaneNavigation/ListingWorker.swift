@@ -146,7 +146,12 @@ public final class ListingWorker {
                     if count > 0 {
                         let chunk = Data(bytes.prefix(count))
                         if index == 0, let onData = request.4 {
+                            let deliveryStarted = ProcessInfo.processInfo.systemUptime
                             deliver(request.0) { onData(chunk) }
+                            if exited {
+                                // Pause the drain deadline while waiting on the main queue.
+                                postExitDeadline += ProcessInfo.processInfo.systemUptime - deliveryStarted
+                            }
                         } else if index == 0 || buffers[index].count < 65_536 {
                             buffers[index].append(chunk)
                         }
