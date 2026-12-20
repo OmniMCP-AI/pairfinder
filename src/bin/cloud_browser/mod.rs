@@ -21,12 +21,14 @@ use tokio::signal::unix::{signal, Signal, SignalKind};
 use tokio::time::timeout;
 
 const MAX_METADATA: u64 = 2 * 1024 * 1024;
-const MAX_PREVIEW: u64 = 32 * 1024;
+const MAX_PREVIEW_SAMPLE: usize = 32 * 1024;
+const MAX_PREVIEW_FILE: u64 = 8 * 1024 * 1024;
 const MAX_DOWNLOAD: u64 = 512 * 1024 * 1024;
 const MAX_ENTRIES: usize = 5_000;
 const ACCESS: &str =
     "Google Drive is unavailable. Check your connection and this account’s access in rclone.";
 const INVALID_RESPONSE: &str = "rclone returned unreadable Google Drive metadata.";
+const INCOMPLETE_LIST: &str = "Google Drive did not return a complete folder listing. Check this account’s access and try again.";
 const SOURCE_CHANGED: &str =
     "The selected file changed or is unavailable. Refresh the folder and select it again.";
 const DESTINATION: &str = "The selected local folder is unavailable or protected.";
@@ -364,14 +366,8 @@ impl Bridge {
         } else {
             self.rclone_command(args)
         };
-        self.read_command(
-            command,
-            None,
-            MAX_METADATA,
-            &mut bytes,
-            Duration::from_secs(30),
-        )
-        .await?;
+        self.read_drive_check(command, &mut bytes, INCOMPLETE_LIST)
+            .await?;
         let rows: Vec<DriveRow> = serde_json::from_slice(&bytes).map_err(|_| INVALID_RESPONSE)?;
         if rows.len() > MAX_ENTRIES {
             return Err("This folder has too many entries. Choose a smaller folder path.");
@@ -426,25 +422,25 @@ impl Bridge {
             return Err("Preview is available for UTF-8 text files.");
         }
         let size = entry.size.ok_or(SOURCE_CHANGED)?;
-        let length = size.min(MAX_PREVIEW);
-        let mut bytes = Vec::new();
-        if length > 0 {
-            self.contents(selection, length, &mut bytes, Duration::from_secs(30))
-                .await?;
+        if size > MAX_PREVIEW_FILE {
+            return Err(
+                "Preview can verify text files up to 8 MiB. Use Download to open a larger file.",
+            );
         }
-        let truncated = size > length;
-        let preview = match std::str::from_utf8(&bytes) {
-            Ok(text) => text,
-            Err(error) if truncated && error.error_len().is_none() => {
-                std::str::from_utf8(&bytes[..error.valid_up_to()]).map_err(|_| INVALID_RESPONSE)?
-            }
-            Err(_) => return Err("Preview is available for UTF-8 text files."),
-        };
-        if bytes.len() as u64 != length || !truncated && checksum(&bytes) != selection.sha256 {
+        let mut bytes = Vec::new();
+        self.contents(selection, size, &mut bytes, Duration::from_secs(30))
+            .await?;
+        if bytes.len() as u64 != size || checksum(&bytes) != selection.sha256 {
             return Err(SOURCE_CHANGED);
         }
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| "Preview is available for UTF-8 text files.")?;
+        let mut end = text.len().min(MAX_PREVIEW_SAMPLE);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
         self.reviewed_entry(selection).await?;
-        Ok(json!({"preview": preview, "truncated": truncated}))
+        Ok(json!({"preview": &text[..end], "truncated": end < text.len()}))
     }
 
     async fn download(
@@ -515,8 +511,7 @@ impl Bridge {
         duration: Duration,
     ) -> Result<u64, &'static str> {
         let name = format!("{}\n", selection.name);
-        let head = limit.to_string();
-        let mut args = vec![
+        let command = self.rclone_command(&[
             "cat",
             selection.folder,
             "--max-depth",
@@ -527,24 +522,8 @@ impl Bridge {
             "--drive-skip-gdocs",
             "--fast-list=false",
             "--ignore-case=false",
-        ];
-        if limit > 0 {
-            args.extend(["--head", &head]);
-        }
-        self.read(&args, Some(name.as_bytes()), limit, destination, duration)
-            .await
-    }
-
-    async fn read(
-        &mut self,
-        args: &[&str],
-        input: Option<&[u8]>,
-        limit: u64,
-        output: &mut impl Write,
-        duration: Duration,
-    ) -> Result<u64, &'static str> {
-        let command = self.rclone_command(args);
-        self.read_command(command, input, limit, output, duration)
+        ]);
+        self.read_command(command, Some(name.as_bytes()), limit, destination, duration)
             .await
     }
 
@@ -581,6 +560,27 @@ impl Bridge {
     ) -> Result<u64, &'static str> {
         self.read_command_output(command, input, limit, output, duration, None)
             .await
+    }
+
+    async fn read_drive_check(
+        &mut self,
+        mut command: Command,
+        output: &mut Vec<u8>,
+        incomplete: &'static str,
+    ) -> Result<(), &'static str> {
+        // Drive queries can emit valid but incomplete JSON and log an error.
+        // Keep diagnostics private and require a complete listing for review.
+        command.args(["--log-level", "ERROR"]);
+        self.read_command_output(
+            command,
+            None,
+            MAX_METADATA,
+            output,
+            Duration::from_secs(30),
+            Some(incomplete),
+        )
+        .await?;
+        Ok(())
     }
 
     async fn read_command_output(

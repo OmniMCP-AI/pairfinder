@@ -1,6 +1,7 @@
 #![cfg(all(unix, feature = "cloud-browse"))]
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Output, Stdio};
@@ -50,6 +51,13 @@ lsjson:'Team Work:Reports')
     if [ "${MOCK_MODE:-}" = oversized-list ]; then
         exec /usr/bin/head -c 2097153 /dev/zero
     fi
+    if [ "${MOCK_MODE:-}" = partial-list ]; then
+        printf 'ERROR: listing incomplete with private diagnostics\n' >&2
+    fi
+    if [ -n "${MOCK_SIZE:-}" ]; then
+        printf '[{"Name":"Status.txt","ID":"team","IsDir":false,"Size":%s,"MimeType":"text/plain","Hashes":{"sha256":"%s"}}]' "$MOCK_SIZE" "$MOCK_HASH"
+        exit 0
+    fi
     printf '[{"Name":"Status.txt","ID":"team","IsDir":false,"Size":5,"MimeType":"text/plain","Hashes":{"sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}}]'
     ;;
 cat:'Team Work:Reports')
@@ -59,6 +67,14 @@ cat:'Team Work:Reports')
     esac
     IFS= read -r name
     [ "$name" = Status.txt ] || exit 1
+    if [ -n "${MOCK_BODY:-}" ]; then
+        printf '%s' started > "$MOCK_TRANSFER_MARKER"
+        while [ "$#" -gt 0 ]; do
+            if [ "$1" = --head ]; then exec /usr/bin/head -c "$2" "$MOCK_BODY"; fi
+            shift
+        done
+        exec /bin/cat "$MOCK_BODY"
+    fi
     case "${MOCK_MODE:-}" in
     interrupted) printf 'he'; exit 1 ;;
     changed) printf 'wrong' ;;
@@ -134,6 +150,13 @@ fn browses_only_the_selected_drive_and_folder() {
     assert!(output.stderr.is_empty());
     let (_, oversized) = fixture.run(&["list", "Team Work", "Reports"], "oversized-list");
     assert!(oversized["error"].as_str().unwrap().contains("size limit"));
+    let (output, partial) = fixture.run(&["list", "Team Work", "Reports"], "partial-list");
+    assert!(partial["error"]
+        .as_str()
+        .unwrap()
+        .contains("complete folder listing"));
+    assert!(partial.get("entries").is_none());
+    assert!(output.stderr.is_empty());
 }
 
 #[test]
@@ -146,7 +169,13 @@ fn previews_and_verifies_a_reviewed_file_without_overwriting() {
     let (_, preview) = fixture.run(&[&["preview"][..], &args].concat(), "");
     assert_eq!(preview["preview"], "hello");
     let download = [&["download"][..], &args, &[destination.to_str().unwrap()]].concat();
-    for mode in ["interrupted", "changed", "revoked", "oversized-file"] {
+    for mode in [
+        "interrupted",
+        "changed",
+        "revoked",
+        "oversized-file",
+        "partial-list",
+    ] {
         let (_, failed) = fixture.run(&download, mode);
         assert!(failed["error"].is_string(), "{mode}: {failed}");
         assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
@@ -174,6 +203,62 @@ fn previews_and_verifies_a_reviewed_file_without_overwriting() {
     let (_, refused) = fixture.run(&download, "");
     assert!(refused["error"].is_string());
     assert_eq!(fs::read(&target).unwrap(), b"preserve");
+}
+
+#[test]
+fn cloud_preview_returns_only_a_verified_sample_of_the_reviewed_revision() {
+    let fixture = Fixture::new();
+    let source = fixture.0.path().join("source");
+    let transfer_marker = fixture.0.path().join("started");
+    let expected_sample = "a".repeat(32 * 1024 - 1);
+    let original = format!("{expected_sample}é\nReviewed tail\n");
+    let hash = format!("{:x}", Sha256::digest(original.as_bytes()));
+    let preview = |reviewed_size: usize| -> Value {
+        let output = fixture
+            .command(
+                &[
+                    "preview",
+                    "Team Work",
+                    "Reports",
+                    "Status.txt",
+                    "team",
+                    &hash,
+                ],
+                "",
+            )
+            .env("MOCK_SIZE", reviewed_size.to_string())
+            .env("MOCK_HASH", &hash)
+            .env("MOCK_BODY", &source)
+            .env("MOCK_TRANSFER_MARKER", &transfer_marker)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+
+    // A short preview must not succeed when the prefix matches but its reviewed
+    // revision does not. This fixture keeps the listing metadata constant.
+    fs::write(&source, original.replace("Reviewed", "Modified")).unwrap();
+    let changed = preview(original.len());
+    assert!(changed.get("preview").is_none());
+    assert!(changed["error"].as_str().unwrap().contains("changed"));
+
+    fs::write(&source, format!("{original}extra")).unwrap();
+    let grew = preview(original.len());
+    assert!(grew.get("preview").is_none());
+    assert!(grew["error"].as_str().unwrap().contains("size limit"));
+
+    fs::write(&source, &original).unwrap();
+    let reviewed = preview(original.len());
+    assert_eq!(reviewed["preview"], expected_sample);
+    assert_eq!(reviewed["truncated"], true);
+
+    fs::remove_file(&transfer_marker).unwrap();
+    let too_large = preview(8 * 1024 * 1024 + 1);
+    assert!(too_large["error"].as_str().unwrap().contains("8 MiB"));
+    assert!(
+        !transfer_marker.exists(),
+        "an oversized preview started a download"
+    );
 }
 
 #[test]

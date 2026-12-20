@@ -735,14 +735,16 @@ The remote name and path stay visible when that configuration cannot be classifi
 **Up** stops at that path. Switching remotes clears the previous folder and
 preview and cancels its request. Folder listings are limited to 5,000 entries
 and 2 MiB of metadata. Shortcuts, Google Docs exports, ambiguous duplicate
-names, and unsupported path components are omitted.
+names, and unsupported path components are omitted. An incomplete provider
+listing prompts you to check the account and refresh.
 
-**Preview Text** shows up to 32 KiB of a UTF-8 text file. **Download…** lets you
-review the selected file and local destination before copying a single file up
-to 512 MiB. Both require a SHA-256 from Google Drive. The download checks the
-source identity, byte count, and SHA-256, then creates the reviewed destination
-without replacing an existing item. Downloads require a destination filesystem
-that supports hard links. **Cancel Request** discards an unpublished download.
+**Preview Text** shows up to 32 KiB of a UTF-8 text file after reading and verifying
+the selected revision in memory. Preview supports files up to 8 MiB. **Download…**
+lets you review the selected file and local destination before copying a single
+file up to 512 MiB. Both check the source identity, byte count, and SHA-256 from
+Google Drive. The download creates the reviewed destination without replacing an
+existing item and requires a destination filesystem that supports hard links.
+**Cancel Request** discards an unpublished download.
 An abrupt process kill can leave a private `.pairfinder-cloud-*` staging
 directory in the selected download folder.
 

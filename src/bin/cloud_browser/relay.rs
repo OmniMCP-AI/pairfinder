@@ -1,6 +1,4 @@
-use super::{
-    valid_hash, valid_leaf, Bridge, DriveRow, VerifiedWriter, CANCELLED, MAX_ENTRIES, MAX_METADATA,
-};
+use super::{valid_hash, valid_leaf, Bridge, DriveRow, VerifiedWriter, CANCELLED, MAX_ENTRIES};
 use rustix::fs::{open, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -265,7 +263,8 @@ impl Bridge {
             "--drive-shared-with-me=false",
             "--metadata",
         ]);
-        self.read_drive_check(command, &mut bytes).await?;
+        self.read_drive_check(command, &mut bytes, DRIVE_CHECK_FAILED)
+            .await?;
         // rclone serializes an empty Drive query as null.
         let rows = serde_json::from_slice::<Option<Vec<DriveFile>>>(&bytes)
             .map_err(|_| super::INVALID_RESPONSE)?
@@ -311,33 +310,14 @@ impl Bridge {
         }
         let mut bytes = Vec::new();
         let command = self.relay_command(&args);
-        self.read_drive_check(command, &mut bytes).await?;
+        self.read_drive_check(command, &mut bytes, DRIVE_CHECK_FAILED)
+            .await?;
         let rows: Vec<DriveRow> =
             serde_json::from_slice(&bytes).map_err(|_| super::INVALID_RESPONSE)?;
         if rows.len() > MAX_ENTRIES {
             return Err("This folder has too many entries. Choose a smaller folder path.");
         }
         Ok(rows)
-    }
-
-    async fn read_drive_check(
-        &mut self,
-        mut command: Command,
-        output: &mut Vec<u8>,
-    ) -> Result<(), &'static str> {
-        // rclone can log an incomplete Drive search as an error and still emit
-        // a successful JSON response. A partial result cannot authorize a copy.
-        command.args(["--log-level", "ERROR"]);
-        self.read_command_output(
-            command,
-            None,
-            MAX_METADATA,
-            output,
-            Duration::from_secs(30),
-            Some(DRIVE_CHECK_FAILED),
-        )
-        .await?;
-        Ok(())
     }
 
     pub(super) fn relay_command(&self, args: &[&str]) -> Command {
