@@ -147,6 +147,7 @@ private struct ShellView: View {
     @State private var compareOpen = false
     @State private var textDiffRequest: TextDiffRequest?
     @State private var textDiffWorker = ListingWorker()
+    @StateObject private var imageOverlay = ImageOverlayModel()
     @State private var openWithItem: Item?
     @State private var recoveryRequest: RecoveryRequest?
     @State private var fileAction: FileAction?
@@ -203,7 +204,12 @@ private struct ShellView: View {
             TextDiffSheet(request: request, worker: textDiffWorker)
         }
         .sheet(isPresented: $compareOpen) {
-            ComparisonSheet(leftPath: left.navigation.rawPath, rightPath: right.navigation.rawPath)
+            ComparisonSheet(
+                leftPath: left.navigation.rawPath,
+                rightPath: right.navigation.rawPath,
+                imagePair: selectedFiles.map { ($0.left.fileURL, $0.right.fileURL) },
+                imageOverlay: imageOverlay
+            )
         }
         .sheet(item: $openWithItem) { item in
             OpenWithSheet(file: item.fileURL, name: item.name)

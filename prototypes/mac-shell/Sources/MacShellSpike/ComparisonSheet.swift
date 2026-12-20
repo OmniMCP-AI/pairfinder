@@ -22,6 +22,8 @@ private struct ComparisonReport: Decodable {
 struct ComparisonSheet: View {
     let leftPath: Data
     let rightPath: Data
+    let imagePair: (URL, URL)?
+    @ObservedObject var imageOverlay: ImageOverlayModel
     @Environment(\.dismiss) private var dismiss
     @State private var recursive = false
     @State private var verifyContents = false
@@ -32,6 +34,7 @@ struct ComparisonSheet: View {
     @State private var report: ComparisonReport?
     @State private var error: String?
     @State private var worker = ListingWorker()
+    @State private var overlayOpen = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -88,12 +91,20 @@ struct ComparisonSheet: View {
             }
             HStack {
                 Spacer()
+                if let (left, right) = imagePair {
+                    Button("Image Overlay…") {
+                        imageOverlay.load(left: left, right: right)
+                        overlayOpen = true
+                    }
+                    .disabled(imageOverlay.loading)
+                }
                 Button(loading ? "Cancel" : "Close") { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
         }
         .padding(16)
         .frame(minWidth: 540, minHeight: 380)
+        .sheet(isPresented: $overlayOpen) { ImageOverlaySheet(model: imageOverlay) }
         .onChange(of: recursive) { _ in report = nil }
         .onChange(of: tolerance) { _ in report = nil }
         .onChange(of: verifyContents) { _ in report = nil }

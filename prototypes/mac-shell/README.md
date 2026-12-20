@@ -69,6 +69,19 @@ be read as text. It skips the whole diff in those cases or when alignment
 exceeds 250 ms. Closing the sheet cancels the diff worker. The CLI takes two paths
 and returns JSON. Set `PAIRFINDER_DIFF` to use a custom adapter path.
 
+To compare images, select one file in each pane, open **Compare**, and choose
+**Image Overlay…**. The viewer centers the images, reports their original pixel
+dimensions, and lets you adjust the right image's opacity and position. It reads
+the first frame of supported images up to 32 MiB and 80 megapixels and renders
+downsampled previews. Compare trusted files. An unreadable or unsupported input
+shows guidance without changing the source.
+
+PDF comparisons could reuse the overlay and alignment controls after evaluating
+page navigation, rendering limits and scanned pages. Word and spreadsheet files
+need a separate evaluation of local parsers that preserve document sections,
+cell references and revisions. Structured data needs a parser and a tree view
+for field and value changes. The current overlay compares raster previews.
+
 Space in a file pane toggles the preview beside the two panes. It follows the
 active pane's selection, shows file size and modification time, and uses the
 macOS Quick Look view for text, images, PDFs and audiovisual files. Other types
