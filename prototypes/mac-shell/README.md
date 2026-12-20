@@ -781,8 +781,10 @@ configured folder in a Shared Drive. PairFinder reads the location from the
 selected remote's [redacted rclone configuration](https://rclone.org/commands/rclone_config_redacted/).
 The remote name and path stay visible when that configuration cannot be classified.
 **Up** stops at that path. Switching remotes clears the previous folder and
-preview and cancels its request. Folder listings are limited to 5,000 entries
-and 2 MiB of metadata. Shortcuts, Google Docs exports, ambiguous duplicate
+preview and cancels its request. Preview and download approvals belong to the
+listing in which the file was selected. Select it again after switching folders
+or accounts, even if both accounts list the same Drive file. Folder listings are
+limited to 5,000 entries and 2 MiB of metadata. Shortcuts, Google Docs exports, ambiguous duplicate
 names, and unsupported path components are omitted. An incomplete provider
 listing prompts you to check the account and refresh.
 
@@ -792,6 +794,7 @@ lets you review the selected file and local destination before copying a single
 file up to 512 MiB. Both check the source identity, byte count, and SHA-256 from
 Google Drive. The download creates the reviewed destination without replacing an
 existing item and requires a destination filesystem that supports hard links.
+A transfer that reports a provider error produces no preview or published file.
 **Cancel Request** discards an unpublished download.
 An abrupt process kill can leave a private `.pairfinder-cloud-*` staging
 directory in the selected download folder.
