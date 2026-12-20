@@ -247,13 +247,15 @@ Expand a group to see the suggested order and which filename markers contributed
 Similar names can belong to unrelated documents. If a signed copy is authoritative,
 keep it alongside the editable source.
 
-Choose **Compare Word Body Text** to check up to 48 accessible DOCX files in
-that folder. PairFinder uses shared phrases to suggest likely pairs with
-different filenames and flag weak matches among similarly named files. The
-results include overlap and coverage. Version order and signed-copy status
-remain inferred.
+Choose **Compare Word and PDF Text** to check up to 48 accessible DOCX files
+and embedded text from up to 24 PDFs in that folder. PairFinder uses shared
+phrases to suggest likely DOCX-to-DOCX and DOCX-to-PDF pairs with different
+filenames and flag weak matches among similarly named files. The report shows
+overlap and coverage. PDF text extraction requires accessible embedded text
+throughout the document. Version order and signed-copy status remain inferred.
 
 Choose **Preview with Previous…** to see two originals side by side in Quick Look.
+Choose **Preview These Files…** to see the originals from a specific Word and PDF pair.
 **Text Diff with Previous…** shows line changes for supported text files.
 When both adjacent candidates are DOCX, **Word Body Text Diff with Previous…**
 compares lines extracted from their main document bodies, including table

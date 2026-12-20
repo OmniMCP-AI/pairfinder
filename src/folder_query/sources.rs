@@ -18,7 +18,7 @@ use std::sync::atomic::AtomicBool;
 
 pub(crate) mod docx;
 #[cfg(target_os = "macos")]
-mod pdf;
+pub(crate) mod pdf;
 
 pub const MAX_QUESTION_BYTES: usize = 512;
 
