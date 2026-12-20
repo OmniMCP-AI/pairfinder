@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 #[tokio::test]
 async fn cancellation_reaches_an_in_flight_reader() {
-    use pairfinder_core::mcp::{ListResult, ReadAccess, SearchResult};
+    use pairfinder_core::mcp::{ListResult, PreviewMetadata, ReadAccess, SearchResult};
     use rmcp::{model::CallToolRequest, service::PeerRequestOptions};
     use std::{
         io,
@@ -56,7 +56,7 @@ async fn cancellation_reaches_an_in_flight_reader() {
         ) -> io::Result<SearchResult> {
             Err(io::ErrorKind::Unsupported.into())
         }
-        fn preview(&self, _: &Path, _: usize, _: &dyn Fn() -> bool) -> io::Result<Vec<u8>> {
+        fn preview_metadata(&self, _: &Path, _: &dyn Fn() -> bool) -> io::Result<PreviewMetadata> {
             Err(io::ErrorKind::Unsupported.into())
         }
     }
@@ -113,11 +113,7 @@ async fn client_sees_only_read_only_tools() {
     let running = server.await.unwrap();
     let tools = client.list_all_tools().await.unwrap();
     let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
-    assert_eq!(names, ["list", "search"]);
-    let preview = client
-        .call_tool(CallToolRequestParams::new("preview"))
-        .await;
-    assert!(preview.is_err() || preview.unwrap().is_error == Some(true));
+    assert_eq!(names, ["list", "preview", "search"]);
     client.cancel().await.unwrap();
     running.cancel().await.unwrap();
 }
@@ -155,9 +151,17 @@ async fn client_can_read_granted_metadata_and_revocation_takes_effect() {
         .unwrap()
         .text
         .contains("note.txt"));
+    let preview_args = serde_json::json!({"path": tree.path().join("note.txt")});
+    let preview = client
+        .call_tool(call("preview", preview_args.clone()))
+        .await
+        .unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(&preview.content[0].as_text().unwrap().text).unwrap();
+    assert_eq!(body, serde_json::json!({"kind": "file", "size_bytes": 11}));
     access.revoke(tree.path()).unwrap();
     let denied = client
-        .call_tool(call("list", serde_json::json!({"path":root,"limit":5})))
+        .call_tool(call("preview", preview_args))
         .await
         .unwrap();
     assert_eq!(denied.is_error, Some(true));

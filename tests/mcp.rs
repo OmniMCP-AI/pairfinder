@@ -187,6 +187,10 @@ fn preview_is_unavailable_for_a_fifo() -> std::io::Result<()> {
         access.preview(&fifo, 10).unwrap_err().kind(),
         std::io::ErrorKind::Unsupported
     );
+    assert_eq!(
+        access.preview_metadata(&fifo, || false).unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
     Ok(())
 }
 
@@ -241,6 +245,33 @@ fn search_rejects_a_directory_replaced_by_a_symlink() -> std::io::Result<()> {
 
 #[cfg(unix)]
 #[test]
+fn search_discards_results_from_a_directory_moved_during_the_request() -> std::io::Result<()> {
+    use std::cell::Cell;
+    let parent = tempfile::tempdir()?;
+    let root = parent.path().join("root");
+    let notes = root.join("notes");
+    fs::create_dir_all(&notes)?;
+    fs::write(notes.join("note.txt"), "hello")?;
+    let access = Access::default();
+    access.grant(&root, false)?;
+    let checks = Cell::new(0);
+    let result = access.search_with(&notes, "note", 10, || {
+        checks.set(checks.get() + 1);
+        if checks.get() == 2 {
+            fs::rename(&notes, parent.path().join("moved-notes")).unwrap();
+            fs::create_dir(&notes).unwrap();
+        }
+        false
+    });
+    assert_eq!(
+        result.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn outside_paths_and_symlink_escapes_are_denied() -> std::io::Result<()> {
     use std::os::unix::fs::symlink;
     let root = tempfile::tempdir()?;
@@ -268,5 +299,33 @@ fn outside_paths_and_symlink_escapes_are_denied() -> std::io::Result<()> {
         &std::sync::atomic::AtomicBool::new(false),
     )?;
     assert!(search.entries.is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn metadata_requests_do_not_follow_links_inside_a_grant() -> std::io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir()?;
+    let notes = root.path().join("notes");
+    fs::create_dir(&notes)?;
+    fs::write(notes.join("file"), "hello")?;
+    symlink("notes", root.path().join("shortcut"))?;
+    symlink("notes/file", root.path().join("shortcut-file"))?;
+    let access = Access::default();
+    access.grant(root.path(), false)?;
+    assert!(access.list(root.path().join("shortcut"), 10).is_err());
+    assert!(access
+        .preview_metadata(root.path().join("shortcut/file"), || false)
+        .is_err());
+    assert!(access
+        .preview_metadata(root.path().join("shortcut-file"), || false)
+        .is_err());
+    assert_eq!(
+        access
+            .preview_metadata(notes.join("file"), || false)?
+            .size_bytes,
+        5
+    );
     Ok(())
 }

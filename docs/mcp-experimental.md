@@ -1,41 +1,38 @@
 # Experimental MCP host
 
-This work is incomplete and must not be treated as a security boundary or released.
-Run the host explicitly with `pairfinder-mcp --root PATH` to grant metadata access
-to one local root over standard input and output. Nothing starts the host automatically. Stopping the
-process revokes its grant; on Unix, sending it `SIGUSR1` also revokes the grant
-while keeping the connection open. An embedding application can call `Access::revoke`.
-Overlapping roots are rejected.
+This prototype remains under development and is unsuitable as a security boundary.
+Run `pairfinder-mcp --root PATH` to explicitly grant metadata access to one local
+root over standard input and output. Stopping the process revokes its grant.
+On Unix, `SIGUSR1` revokes it while keeping the connection open. An embedding
+application can call `Access::revoke`. Overlapping roots are rejected.
 
-The server advertises list and filename search on Unix. It does not offer preview,
-writes, disk usage, or duplicate detection. Listings and searches report
-whether they were truncated; list and result counts are capped at 1,000, search
-visits at most 10,000 entries and 64 directory levels. Search does not descend into
-symlinks. A cancelled request is checked between directory entries, but cannot interrupt a filesystem
-operation already blocked in the kernel. Revocation invalidates an in-flight grant;
-workers check it between operations, but cannot interrupt a blocked system call.
-At most four blocking operations are admitted per server; further calls receive a
-busy error. The permit stays held until the worker exits, even after cancellation.
+The Unix host advertises list, filename search, and preview. Preview reports the
+type and byte size of one regular file using a metadata lookup. Listings and
+searches report truncation. Both return up to 1,000 results. Search visits up to
+10,000 entries and 64 directory levels. The host rejects `--allow-content` and
+does not open files for content reads. Write, disk usage and duplicate detection
+tools remain unavailable.
 
-Content preview is disabled because a device substituted before an ordinary readable
-open could invoke its driver before the opened descriptor can be checked. The host
-rejects `--allow-content`; `Access::preview` returns an unsupported error even if
-the legacy content flag passed to `Access::grant` is true. A future implementation
-needs a platform-supported way to open only a regular file without this race.
+Each request is anchored to the configured root path or its canonical path at
+grant time. Child directories are opened relative to pinned parent descriptors
+with no-follow and directory-only flags. A preview inspects its target without
+following links. Lists and searches can report symlink names as directory entries.
+Directories and preview targets on a different device are rejected.
 
-The client tests exercise protocol calls and grant revocation. A controlled reader
-test also verifies that an in-flight MCP cancellation reaches the reader; the core
-tests separately exercise cancellation while searching. This does not verify interruption
-of a blocked filesystem call. Embedders using `Server::with_reader` must supply a
-trusted implementation that enforces its own authorization, bounds and cancellation;
-the server does not impose the `Access` grant policy on custom readers. On Unix, workers compare
-the granted directory descriptor with the requested root's device and inode and
-invalidate the grant if a replacement is observed. Directory traversal opens each
-component relative to the pinned parent with no-follow and directory flags, checks
-the opened descriptor, and rejects directories on a different device. This does not
-make root identity checks atomic with subsequent filesystem operations, detect a swap
-that is restored between checks, detect same-device bind mounts, or stop an already
-opened descendant from being moved outside the root during a request. Concurrent
-replacement, moves and mount changes therefore remain unresolved before this
-implementation can be trusted. Different-device mount rejection has not been tested
-with an actual mount in these fixtures.
+Workers check cancellation and revocation between entries and discard a response
+if a directory used in it has observably moved or changed identity. An observed
+change to the granted root invalidates that grant. The server checks cancellation
+and revocation again after the worker serializes a response. At most four blocking
+operations run concurrently, with each slot held until its worker exits. A
+filesystem operation already blocked in the kernel can delay a worker's exit.
+
+The filesystem checks observe a live tree. Changes between observations, transient
+moves restored before validation, and same-device mounts can evade these checks.
+The final check in the server handler does not cover the transport's subsequent
+delivery of the response. Different-device mount rejection still lacks coverage
+using an actual mount.
+
+The SDK tests exercise a subprocess over stdio for list, search, metadata preview,
+and revocation. They exercise cancellation using a controlled reader. Embedders
+using `Server::with_reader` must supply a trusted reader that enforces its own
+authorization and limits.

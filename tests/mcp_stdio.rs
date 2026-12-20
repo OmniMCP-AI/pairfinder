@@ -59,6 +59,30 @@ async fn explicit_root_enables_a_stdio_client() {
         .await
         .unwrap();
     assert!(list.content[0].as_text().unwrap().text.contains("note.txt"));
+    let search_args = serde_json::json!({"path": tree.path(), "query": "note", "limit": 1});
+    let search = client
+        .call_tool(
+            CallToolRequestParams::new("search")
+                .with_arguments(search_args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    assert!(search.content[0]
+        .as_text()
+        .unwrap()
+        .text
+        .contains("note.txt"));
+    let preview_args = serde_json::json!({"path": tree.path().join("note.txt")});
+    let preview = client
+        .call_tool(
+            CallToolRequestParams::new("preview")
+                .with_arguments(preview_args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(&preview.content[0].as_text().unwrap().text).unwrap();
+    assert_eq!(body, serde_json::json!({"kind": "file", "size_bytes": 6}));
     assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGUSR1) }, 0);
     let args = serde_json::json!({"path": tree.path().to_str().unwrap(), "limit": 5});
     let mut denied = false;
