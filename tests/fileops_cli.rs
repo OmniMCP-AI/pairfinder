@@ -71,6 +71,59 @@ fn undo_uses_a_completed_keep_both_move_after_restart() -> io::Result<()> {
 }
 
 #[test]
+fn manual_batch_steps_survive_separate_commands_alongside_older_records() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    fs::write(root.join("draft"), b"draft")?;
+    let run = |args: &[&str]| -> io::Result<serde_json::Value> {
+        let output = journal_command(root, args)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let before = run(&["create", "--skip", "unrelated"])?;
+    let batch = "cb8f996e-49f2-454e-b678-3a40e826979c";
+    let moved = run(&["--batch", batch, "0", "rename", "--skip", "draft", "report"])?;
+    let skipped = run(&["--batch", batch, "1", "create", "--skip", "unrelated"])?;
+    assert_eq!(skipped["status"], "skipped");
+    let created = run(&[
+        "--batch",
+        batch,
+        "2",
+        "create-folder",
+        "--skip",
+        "new-folder",
+    ])?;
+
+    let history = run(&["history"])?;
+    let history = history.as_array().unwrap();
+    assert_eq!(history.len(), 3);
+    let item = |outcome: &serde_json::Value| {
+        history
+            .iter()
+            .find(|entry| entry["destination"] == outcome["path"])
+            .unwrap()
+    };
+    assert!(item(&before)["batch"].is_null());
+    assert_eq!(
+        item(&moved)["batch"],
+        serde_json::json!({"id": batch, "step": 0})
+    );
+    assert_eq!(
+        item(&created)["batch"],
+        serde_json::json!({"id": batch, "step": 2})
+    );
+    run(&["undo", item(&moved)["id"].as_str().unwrap()])?;
+    assert_eq!(fs::read(root.join("draft"))?, b"draft");
+    assert!(root.join("new-folder").is_dir());
+    assert!(root.join("unrelated").is_file());
+    Ok(())
+}
+
+#[test]
 fn folder_rename_records_undo_without_overwriting_a_new_original_path() -> io::Result<()> {
     let tree = tempfile::tempdir()?;
     let root = tree.path();

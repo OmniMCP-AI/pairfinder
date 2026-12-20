@@ -134,6 +134,7 @@ impl OperationJournal {
         check_source()?;
         let id = operation_id()?;
         let mut record = Record {
+            batch: None,
             creation: None,
             copy: true,
             copy_tree: None,

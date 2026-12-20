@@ -18,6 +18,7 @@ const USAGE: &str = "pairfinder-fileops create|create-folder --skip|--keep-both 
 pairfinder-fileops copy|move|rename --skip|--keep-both SOURCE DESTINATION
 pairfinder-fileops --journal DIR create|create-folder --skip|--keep-both DESTINATION
 pairfinder-fileops --journal DIR copy|move|rename --skip|--keep-both SOURCE DESTINATION
+pairfinder-fileops --journal DIR --batch ID STEP create|create-folder|copy|move|rename ...
 pairfinder-fileops --journal DIR review-replace RECOVERY SOURCE DESTINATION
 pairfinder-fileops --journal DIR replace-copy RECOVERY SOURCE DESTINATION REVIEW
 pairfinder-fileops --journal DIR history
@@ -55,6 +56,18 @@ fn run() -> io::Result<()> {
         if flag == "--journal" {
             let path = mutable_path(Path::new(path))?;
             let journal = OperationJournal::open(&path)?;
+            if let [batch, id, step, command @ ..] = command {
+                if batch == "--batch" {
+                    let invalid = || io::Error::other("invalid manual batch ID or step");
+                    let id = id.to_str().ok_or_else(invalid)?;
+                    let step = step
+                        .to_str()
+                        .and_then(|step| step.parse().ok())
+                        .ok_or_else(invalid)?;
+                    let journal = journal.with_batch_step(id, step)?;
+                    return operation(command, Some(JournalMode::Record(&journal)));
+                }
+            }
             return journal_operation(command, &journal);
         }
         if flag == "--protect-journal" {
@@ -114,6 +127,7 @@ fn journal_operation(args: &[std::ffi::OsString], journal: &OperationJournal) ->
                 .map(|item| {
                     json!({
                         "id": item.id,
+                        "batch": item.batch,
                         "source": item.source.as_deref().map(Path::to_string_lossy),
                         "destination": item.destination.as_deref().map(Path::to_string_lossy),
                         "recovery_root": item.recovery_root.as_deref().map(Path::to_string_lossy),

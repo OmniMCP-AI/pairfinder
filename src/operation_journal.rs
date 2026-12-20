@@ -44,9 +44,16 @@ pub enum OperationStatus {
     Damaged,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchStep {
+    pub id: String,
+    pub step: u64,
+}
+
 #[derive(Debug)]
 pub struct HistoryItem {
     pub id: String,
+    pub batch: Option<BatchStep>,
     pub source: Option<PathBuf>,
     pub destination: Option<PathBuf>,
     pub recovery_root: Option<PathBuf>,
@@ -147,6 +154,8 @@ impl CreationKind {
 #[derive(Serialize, Deserialize)]
 struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    batch: Option<BatchStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     creation: Option<CreationKind>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     copy: bool,
@@ -185,6 +194,7 @@ impl Record {
 pub struct OperationJournal {
     root: PathBuf,
     pub(crate) dir: File,
+    batch: Option<BatchStep>,
     #[cfg(test)]
     interrupt_after_change: bool,
     #[cfg(test)]
@@ -220,6 +230,7 @@ impl OperationJournal {
         let journal = Self {
             root,
             dir,
+            batch: None,
             #[cfg(test)]
             interrupt_after_change: false,
             #[cfg(test)]
@@ -227,6 +238,23 @@ impl OperationJournal {
         };
         journal.check_root()?;
         Ok(journal)
+    }
+
+    /// Associate records created by this command with a confirmed manual batch.
+    pub fn with_batch_step(mut self, id: &str, step: u64) -> io::Result<Self> {
+        if id.is_empty()
+            || id.len() > 64
+            || !id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return Err(io::Error::other("invalid manual batch ID"));
+        }
+        self.batch = Some(BatchStep {
+            id: id.to_owned(),
+            step,
+        });
+        Ok(self)
     }
 
     fn check_root(&self) -> io::Result<()> {
@@ -332,6 +360,7 @@ impl OperationJournal {
                         source,
                         destination: Some(destination),
                         requires_recovery: record.requires_recovery(),
+                        batch: record.batch,
                         replacement: record.replacement.is_some(),
                         original_recovery_id: record.replacement.map(|item| item.id),
                         replacement_recovery_id: record.replacement_recovery_id,
@@ -344,6 +373,7 @@ impl OperationJournal {
                 }
                 Err(error) => HistoryItem {
                     id: id.to_owned(),
+                    batch: None,
                     source: None,
                     destination: None,
                     recovery_root: None,
@@ -422,6 +452,7 @@ impl OperationJournal {
             }
             let id = operation_id()?;
             let record = Record {
+                batch: self.batch.clone(),
                 creation: None,
                 copy: false,
                 copy_tree: None,
@@ -529,6 +560,7 @@ impl OperationJournal {
             }
             let id = operation_id()?;
             let mut record = Record {
+                batch: self.batch.clone(),
                 creation: Some(kind),
                 copy: false,
                 copy_tree: None,
@@ -866,6 +898,7 @@ fn publish_copy(
         let pending = if let Some(journal) = journal {
             let id = operation_id()?;
             let record = Record {
+                batch: journal.batch.clone(),
                 creation: None,
                 copy: true,
                 copy_tree: state.tree,

@@ -195,24 +195,21 @@ struct FinderChecks {
         var folders = FileNameBatch(kind: .createFolder, destination: path(folder))
         folders.rows[0].editedName = "empty"
         folders.rows[1].editedName = "unprocessed"
-        let stopped = FileActionBatch()
+        let journal = root.appendingPathComponent("Stopped Batch Journal", isDirectory: true)
+        let stopped = FileActionBatch(journal: journal)
         await withCheckedContinuation { continuation in
-            stopped.start(folders.actions, keepBoth: true, recordUndo: false) { continuation.resume() }
+            stopped.start(folders.actions, keepBoth: true, recordUndo: true) { continuation.resume() }
             stopped.stopAfterCurrent()
         }
         precondition(stopped.phase == .finished && stopped.messages.count == 1)
         let contents = try manager.contentsOfDirectory(atPath: folder.appendingPathComponent("empty").path)
         precondition(contents.isEmpty && !manager.fileExists(atPath: folder.appendingPathComponent("unprocessed").path))
+        let history = try JSONDecoder().decode([ManualChange].self, from: await operation(["history"], journal: journal))
+        precondition(history.count == 1 && history.first?.batch?.step == 0 && history.first?.status == "ready")
     }
 
     @MainActor
     private static func checkRenameBatch(in root: URL) async throws {
-        struct HistoryEntry: Decodable {
-            let id: String
-            let status: String
-            let source: String
-        }
-
         let manager = FileManager.default
         let folder = root.appendingPathComponent("Batch Rename", isDirectory: true)
         try manager.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -274,11 +271,18 @@ struct FinderChecks {
         precondition(existingContents == Data("existing contents".utf8) && untouchedContents == Data("untouched contents".utf8))
 
         let historyData = try await operation(["history"], journal: journal)
-        let history = try JSONDecoder().decode([HistoryEntry].self, from: historyData)
-        precondition(history.count == 2 && history.allSatisfy { $0.status == "ready" })
-        let fileChange = history.first { URL(fileURLWithPath: $0.source).lastPathComponent == source.lastPathComponent }!
-        let folderChange = history.first { URL(fileURLWithPath: $0.source).lastPathComponent == originalFolder.lastPathComponent }!
-        let undo = ["undo", fileChange.id]
+        let history = try JSONDecoder().decode([ManualChange].self, from: historyData)
+        let groups = ManualChangeGroup.group(Array(history.reversed()))
+        precondition(groups.count == 1)
+        let completed = groups[0].undoable
+        precondition(completed.compactMap { $0.batch?.step } == [3, 2])
+        precondition(completed[0].source?.hasSuffix(originalFolder.lastPathComponent) == true)
+        precondition(completed[1].source?.hasSuffix(source.lastPathComponent) == true)
+        _ = try await operation(["undo", completed[0].id], journal: journal)
+        let restoredFolder = try Data(contentsOf: originalFolder.appendingPathComponent("inside.txt"))
+        precondition(restoredFolder == renamedFolderContents && !manager.fileExists(atPath: renamedFolder.path))
+
+        let undo = ["undo", completed[1].id]
         try Data("new original".utf8).write(to: source)
         let blockedUndo = try? await operation(undo, journal: journal)
         let blockedSource = try Data(contentsOf: source)
@@ -289,9 +293,11 @@ struct FinderChecks {
         let undone = try JSONDecoder().decode(FileActionResult.self, from: undoneData)
         let restored = try Data(contentsOf: source)
         precondition(undone.status == "undone" && restored == renamedContents && !manager.fileExists(atPath: renamed.path))
-        _ = try await operation(["undo", folderChange.id], journal: journal)
-        let restoredFolder = try Data(contentsOf: originalFolder.appendingPathComponent("inside.txt"))
-        precondition(restoredFolder == renamedFolderContents && !manager.fileExists(atPath: renamedFolder.path))
+        let updatedHistory = try await operation(["history"], journal: journal)
+        let updated = try JSONDecoder().decode([ManualChange].self, from: updatedHistory)
+        let updatedGroup = ManualChangeGroup.group(updated)
+        precondition(updatedGroup.count == 1 && updatedGroup[0].undoable.isEmpty)
+        precondition(updatedGroup[0].items.allSatisfy { $0.status == "undone" })
 
         let rawName = Data([0x66, 0xff])
         let rawPath = path(folder) + Data([47]) + rawName

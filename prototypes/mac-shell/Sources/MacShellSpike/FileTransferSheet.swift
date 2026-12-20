@@ -33,6 +33,7 @@ final class FileActionBatch: ObservableObject {
     @Published private(set) var messages: [String] = []
     private let worker = ListingWorker()
     private let journal: URL?
+    private let id = UUID()
 
     init(journal: URL? = nil) {
         self.journal = journal
@@ -57,7 +58,8 @@ final class FileActionBatch: ObservableObject {
             return
         }
         let action = actions[messages.count]
-        action.submit(name: action.initialName, keepBoth: keepBoth, recordUndo: recordUndo, journal: journal, on: worker) { result in
+        action.submit(name: action.initialName, keepBoth: keepBoth, recordUndo: recordUndo, journal: journal,
+                      batch: (id, messages.count), on: worker) { result in
             let requested = FileAction.display(action.initialName)
             let name = action.source.map { FileAction.display($0) } ?? requested
             switch result {

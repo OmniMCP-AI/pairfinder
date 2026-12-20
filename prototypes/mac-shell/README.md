@@ -269,10 +269,11 @@ copy or move them to the other pane. Choose **Skip** or **Keep Both** for collis
 Use separate operations when a rename needs the original name of another item
 in the batch.
 The app runs the batch in order and lists each result, including failures.
-**Stop After Current** lets the active operation finish. Use
-**Recovery → Manual Change History** to undo each completed change, including
-recorded creations, file and folder copies, or same-volume file and folder moves and
-renames after restart. To undo a creation or copy, first choose a private
+**Stop After Current** lets the active operation finish. Recorded batches stay
+grouped after restart in **Recovery → Manual Change History**. Review the listed
+changes and use **Undo** on an item or **Undo Batch…** to undo completed changes
+in reverse order. You can stop batch undo after the current change and inspect
+each result there. To undo a creation or copy, first choose a private
 Recovery folder on the same volume as the item to undo. Undo moves the unchanged
 item into Recovery, where it can be restored. Undoing a copy leaves its source
 in place. Undoing a move or rename requires the original name to be free.

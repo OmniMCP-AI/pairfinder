@@ -41,7 +41,8 @@ struct FileAction: Identifiable {
     }
 
     func submit(
-        name: Data, keepBoth: Bool, recordUndo: Bool = false, journal: URL? = nil, on worker: ListingWorker,
+        name: Data, keepBoth: Bool, recordUndo: Bool = false, journal: URL? = nil,
+        batch: (id: UUID, step: Int)? = nil, on worker: ListingWorker,
         completion: @escaping (Result<FileActionResult, Error>) -> Void
     ) {
         var arguments = [Data(kind.rawValue.utf8), Data((keepBoth ? "--keep-both" : "--skip").utf8)]
@@ -55,7 +56,8 @@ struct FileAction: Identifiable {
                         NSLocalizedDescriptionKey: "The source is missing or was replaced since this batch opened."
                     ])
                 }
-                try FileOperations.submit(worker: worker, arguments: arguments, withHistory: recordUndo, journal: journal) { result in
+                try FileOperations.submit(worker: worker, arguments: arguments, withHistory: recordUndo,
+                                          journal: journal, batch: batch) { result in
                     completion(Result { try JSONDecoder().decode(FileActionResult.self, from: result.get()) })
                 }
             } catch {
@@ -77,7 +79,7 @@ struct FileAction: Identifiable {
 enum FileOperations {
     static func submit(
         worker: ListingWorker, arguments: [Data], withHistory: Bool = true, journal: URL? = nil,
-        completion: @escaping (Result<Data, Error>) -> Void
+        batch: (id: UUID, step: Int)? = nil, completion: @escaping (Result<Data, Error>) -> Void
     ) throws {
         let manager = FileManager.default
         let executable = AdapterLocator.executable("pairfinder-fileops", override: "PAIRFINDER_FILEOPS")
@@ -86,9 +88,12 @@ enum FileOperations {
             try manager.createDirectory(at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
         }
         let journalFlag = withHistory ? "--journal" : "--protect-journal"
-        var arguments = arguments
-        arguments.insert(contentsOf: [Data(journalFlag.utf8), Data(journal.path.utf8)], at: 0)
-        worker.submit(executable: executable, arguments: arguments, completion: completion)
+        var prefix = [journalFlag, journal.path]
+        if withHistory, let batch {
+            prefix += ["--batch", batch.id.uuidString, String(batch.step)]
+        }
+        worker.submit(executable: executable, arguments: prefix.map { Data($0.utf8) } + arguments,
+                      completion: completion)
     }
 
     static func journalURL() throws -> URL {
