@@ -199,16 +199,20 @@ private final class PaneModel: ObservableObject {
 }
 
 @main
+@MainActor
 struct MacShellSpike: App {
     @NSApplicationDelegateAdaptor(DesktopFolderOpen.self) private var desktop
     @StateObject private var space = SpaceModel()
+    @StateObject private var scheduledReviews = ScheduledReviewsModel()
 
     var body: some Scene {
+        let schedule = scheduledReviews
         WindowGroup("PairFinder", id: "browser", for: DesktopFolderRequest.self) { $request in
             BrowserScene(desktop: desktop, request: request)
                 .environmentObject(space)
                 .frame(minWidth: 700, minHeight: 400)
         }
+        .commands { ScheduledReviewCommands(model: schedule) }
         WindowGroup("Compare Folders", id: "desktop-comparison", for: DesktopFolderRequest.self) { $request in
             if let request, let right = request.right {
                 DesktopComparisonScene(left: request.left, right: right).environmentObject(space)
@@ -217,6 +221,7 @@ struct MacShellSpike: App {
         .commandsRemoved()
         Window("Free Space", id: "free-space") { FreeSpaceView(model: space) }
         Window("Tag Collections", id: "tag-collections") { TagCollectionsView() }
+        Window("Scheduled Reviews", id: "scheduled-reviews") { ScheduledReviewsWindow(model: schedule) }
         WindowGroup("Disk Usage", for: DiskUsageRequest.self) { $request in
             if let request { DiskUsageWindow(request: request) }
         }

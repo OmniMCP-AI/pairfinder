@@ -71,7 +71,7 @@ private struct DirectoryIdentity: Codable, Equatable, Sendable {
 }
 
 /// Reopens an approved absolute path one component at a time, refusing replaced symlinks in ancestors.
-private func openDirectory(at path: String) -> Int32 {
+func openDirectory(at path: String) -> Int32 {
     guard path.hasPrefix("/"), !path.utf8.contains(0) else { return -1 }
     let components = path.split(separator: "/")
     let flags = O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
@@ -84,7 +84,9 @@ private func openDirectory(at path: String) -> Int32 {
         }
         let mode = index == components.count - 1 ? O_RDONLY : O_EVTONLY
         let next = openat(fd, String(component), flags | mode)
+        let failure = errno
         close(fd)
+        if next < 0 { errno = failure }
         fd = next
     }
     return fd

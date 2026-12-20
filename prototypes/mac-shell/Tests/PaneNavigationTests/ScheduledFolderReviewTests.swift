@@ -1,0 +1,151 @@
+import Foundation
+import XCTest
+import PaneNavigation
+
+final class ScheduledFolderReviewTests: XCTestCase {
+    func testAuthorizedFolderRunsOnTheClockAndCoalescesNewFileEvents() throws {
+        let root = try fixture()
+        let folder = try makeFolder("Selected", in: root)
+        let file = folder.appendingPathComponent("original.txt")
+        let original = Data("original contents".utf8)
+        try original.write(to: file)
+        let outside = try makeFolder("Outside", in: root)
+        try Data("private".utf8).write(to: outside.appendingPathComponent("private.txt"))
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("Link"), withDestinationURL: outside)
+        var review = ScheduledFolderReview()
+        let start = Date(timeIntervalSince1970: 1000)
+
+        try review.authorize(folder, at: start)
+        try review.inspect(at: start)
+        XCTAssertEqual(review.history.first?.outcome, .reviewed(files: 1, folders: 0, added: nil, partial: false))
+        XCTAssertEqual(review.nextRun, start.addingTimeInterval(3600))
+
+        let arrival = start.addingTimeInterval(10)
+        try Data().write(to: folder.appendingPathComponent("new.txt"))
+        try Data().write(to: folder.appendingPathComponent("also-new.txt"))
+        try review.inspect(at: arrival)
+        try review.inspect(at: arrival.addingTimeInterval(1))
+        XCTAssertEqual(review.history.count, 2)
+        XCTAssertEqual(review.history.first?.trigger, .newFiles)
+        XCTAssertEqual(review.history.first?.timestamp, arrival)
+        XCTAssertEqual(review.history.first?.outcome, .reviewed(files: 3, folders: 0, added: 2, partial: false))
+        XCTAssertEqual(try Data(contentsOf: file), original)
+
+        let due = try XCTUnwrap(review.nextRun)
+        try review.inspect(at: due)
+        XCTAssertEqual(review.history.count, 3)
+        XCTAssertEqual(review.history.first?.trigger, .scheduled)
+    }
+
+    func testReturningFolderResumesAndAReplacementExpiresTheGrant() throws {
+        let root = try fixture()
+        let folder = try makeFolder("Selected", in: root)
+        let away = root.appendingPathComponent("Away")
+        var review = ScheduledFolderReview()
+        let start = Date(timeIntervalSince1970: 1000)
+        try review.authorize(folder, at: start)
+        try review.inspect(at: start)
+
+        try FileManager.default.moveItem(at: folder, to: away)
+        try review.inspect(at: start.addingTimeInterval(10))
+        try review.inspect(at: start.addingTimeInterval(20))
+        XCTAssertEqual(review.history.map(\.outcome).filter { $0 == .offline }.count, 1)
+
+        try Data("arrived".utf8).write(to: away.appendingPathComponent("New while away.txt"))
+        try FileManager.default.moveItem(at: away, to: folder)
+        let returned = start.addingTimeInterval(30)
+        try review.inspect(at: returned)
+        try review.inspect(at: returned)
+        let entry = try XCTUnwrap(review.history.first)
+        XCTAssertEqual(entry.trigger, .volumeArrival)
+        XCTAssertEqual(entry.timestamp, returned)
+        XCTAssertEqual(entry.outcome, .reviewed(files: 1, folders: 0, added: 1, partial: false))
+        XCTAssertEqual(review.history.filter { $0.trigger == .volumeArrival }.count, 1)
+
+        try FileManager.default.moveItem(at: folder, to: away)
+        let replacement = try makeFolder("Selected", in: root)
+        try Data("unapproved".utf8).write(to: replacement.appendingPathComponent("Private.txt"))
+        try review.inspect(at: returned.addingTimeInterval(10))
+        XCTAssertEqual(review.history.first?.outcome, .expired)
+        XCTAssertNil(review.folder)
+        XCTAssertNil(review.nextRun)
+
+        try FileManager.default.removeItem(at: replacement)
+        try FileManager.default.moveItem(at: away, to: folder)
+        try review.inspect(at: returned.addingTimeInterval(30))
+        XCTAssertEqual(review.history.first?.outcome, .expired)
+    }
+
+    func testPauseGlobalStopAndRevocationHoldAcrossRelaunch() throws {
+        let root = try fixture()
+        let folder = try makeFolder("Selected", in: root)
+        var review = ScheduledFolderReview()
+        let start = Date(timeIntervalSince1970: 1000)
+        try review.authorize(folder, at: start)
+        try review.inspect(at: start)
+        review.pause()
+        let future = start.addingTimeInterval(7200)
+        try review.inspect(at: future)
+        XCTAssertEqual(review.history.count, 1)
+        XCTAssertNil(review.nextRun)
+
+        review.stop()
+        review = try reloaded(review)
+        review.resume(at: future)
+        XCTAssertTrue(review.isStopped)
+        try review.inspect(at: future)
+        XCTAssertEqual(review.history.count, 1)
+
+        review.enable(at: future)
+        try review.inspect(at: future)
+        XCTAssertEqual(review.history.count, 2)
+        review.revoke(at: future)
+        review = try reloaded(review)
+        try Data().write(to: folder.appendingPathComponent("After revocation.txt"))
+        try review.inspect(at: future.addingTimeInterval(3600))
+        XCTAssertEqual(review.history.first?.outcome, .revoked)
+        XCTAssertEqual(review.history.count, 3)
+        XCTAssertNil(review.nextRun)
+    }
+
+    func testPermissionDenialRequiresExplicitReauthorization() throws {
+        guard getuid() != 0 else { throw XCTSkip("The root user bypasses file permissions") }
+        let root = try fixture()
+        let folder = try makeFolder("Selected", in: root)
+        var review = ScheduledFolderReview()
+        let start = Date(timeIntervalSince1970: 1000)
+        try review.authorize(folder, at: start)
+        try review.inspect(at: start)
+
+        let manager = FileManager.default
+        try manager.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.path)
+        defer { try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        try review.inspect(at: start.addingTimeInterval(10))
+        XCTAssertEqual(review.history.first?.outcome, .expired)
+        XCTAssertNil(review.folder)
+
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        try review.inspect(at: start.addingTimeInterval(20))
+        XCTAssertEqual(review.history.first?.outcome, .expired)
+        try review.authorize(folder, at: start.addingTimeInterval(30))
+        try review.inspect(at: start.addingTimeInterval(30))
+        XCTAssertEqual(review.history.first?.outcome, .reviewed(files: 0, folders: 0, added: nil, partial: false))
+    }
+
+    private func reloaded(_ review: ScheduledFolderReview) throws -> ScheduledFolderReview {
+        try JSONDecoder().decode(ScheduledFolderReview.self, from: JSONEncoder().encode(review))
+    }
+
+    private func fixture() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pairfinder-scheduled-review-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        addTeardownBlock { try FileManager.default.removeItem(at: root) }
+        return root
+    }
+
+    private func makeFolder(_ name: String, in root: URL) throws -> URL {
+        let folder = root.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        return folder
+    }
+}

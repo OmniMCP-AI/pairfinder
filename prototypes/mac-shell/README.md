@@ -549,6 +549,25 @@ output without waiting for descendants to close inherited pipes. It stops after
 past either limit. Descendants are not terminated by the worker; the bundled
 listing adapter does not create them.
 
+## Scheduled folder review
+
+Open **Scheduled Reviews → Manage Schedule…**, choose a local folder, then select
+**Authorize Review** in the folder picker. PairFinder reviews one folder each hour
+while the app is open. New top-level files and the return of the approved folder
+can trigger earlier reviews. The app checks for changes every ten seconds and
+responds to macOS mount and wake notifications.
+
+The review reports counts and timestamps in **Review History**. It checks up to
+10,000 direct entries on the approved volume and marks incomplete results.
+It skips links and nested contents. An offline folder is retried at the approved
+location. A replaced folder or a permission denial expires its grant. File
+changes still require a separate manual action or the native approval flow.
+
+**Pause** and **Resume** control the schedule. **Stop All Scheduled Reviews**
+overrides the schedule until re-enabled. **Revoke Access** clears the grant and
+keeps the history. The grant, pause and stop state, and last 100 outcomes stay
+on this Mac across relaunches.
+
 ## Listing benchmark
 
 Build the optimized adapter and run `python3 tests/benchmark_listing.py
