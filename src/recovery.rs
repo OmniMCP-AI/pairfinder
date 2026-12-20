@@ -7,6 +7,7 @@
 //! moved entry is retained in recovery for manual inspection. No operation
 //! removes an item from recovery except an explicitly requested restore.
 
+use rustix::fs::{unlinkat, AtFlags};
 use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{File, Metadata};
@@ -543,7 +544,25 @@ impl Recovery {
         }
         let physical = self.checked_location(parent_path, &parent_meta, name)?;
         kind.check_mounts(&physical)?;
-        check(&parent, &current)?;
+        if let Err(error) = check(&parent, &current) {
+            if error
+                .get_ref()
+                .is_some_and(|cause| cause.is::<crate::CopyCancelled>())
+            {
+                // The exclusive rename has not run. Discard only the receipt.
+                let discard = || -> io::Result<()> {
+                    unlinkat(&entry, "record.json", AtFlags::empty())?;
+                    unlinkat(&self.dir, id.as_str(), AtFlags::REMOVEDIR)?;
+                    self.dir.sync_all()
+                };
+                discard().map_err(|cleanup| {
+                    io::Error::other(format!(
+                        "Cancelled, but could not confirm removal of Recovery receipt {id}: {cleanup}"
+                    ))
+                })?;
+            }
+            return Err(error);
+        }
         rename_exclusive(&parent, name, &entry, OsStr::new("item"))?;
         #[cfg(test)]
         if let Some(after_rename) = &self.after_rename {

@@ -321,9 +321,10 @@ fn verify_file(
     expected: FileStamp,
     contents: &Contents,
     message: &str,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> io::Result<()> {
     check_stamp(file, expected, message)?;
-    let (size, sha256) = hash(&mut file.try_clone()?, None)?;
+    let (size, sha256) = hash(&mut file.try_clone()?, cancelled)?;
     if contents != &(Contents::File { size, sha256 }) {
         return Err(io::Error::other(message));
     }
@@ -880,10 +881,20 @@ impl Retirement {
 
     /// Reverify the exact archived copy and the original before a same-volume Recovery move.
     pub fn retire(&self, recovery: &Recovery) -> io::Result<String> {
+        self.retire_with_cancellation(recovery, None)
+    }
+
+    /// Allow cancellation during verification and up until the same-volume move.
+    pub fn retire_with_cancellation(
+        &self,
+        recovery: &Recovery,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> io::Result<String> {
         const ORIGINAL_CHANGED: &str = "The original changed since the archive was verified.";
         const ARCHIVE_CHANGED: &str =
             "Archive content or verification data changed since creation.";
 
+        check_copy_cancelled(cancelled)?;
         let original = self.original()?;
         let id = self
             .package
@@ -934,6 +945,7 @@ impl Retirement {
         let parent_path = self.entry.path.parent().unwrap();
         let record_name = format!("{id}.json");
         recovery.move_file_checked(&original, |parent, file| {
+            check_copy_cancelled(cancelled)?;
             let package_handle = package()?;
             let manifest = open_relative(&package_handle, Path::new(MANIFEST))?;
             check_stamp(&manifest, self.manifest_stamp, ARCHIVE_CHANGED)?;
@@ -959,12 +971,14 @@ impl Retirement {
                 self.archived_stamp,
                 &self.entry.contents,
                 ARCHIVE_CHANGED,
+                cancelled,
             )?;
             verify_file(
                 file,
                 self.original_stamp,
                 &self.entry.contents,
                 ORIGINAL_CHANGED,
+                cancelled,
             )?;
 
             // Check the live names again after reading the two files. Recovery
@@ -1000,7 +1014,8 @@ impl Retirement {
                 &open_relative(&source.handle, &self.entry.path)?,
                 self.original_stamp,
                 ORIGINAL_CHANGED,
-            )
+            )?;
+            check_copy_cancelled(cancelled)
         })
     }
 }

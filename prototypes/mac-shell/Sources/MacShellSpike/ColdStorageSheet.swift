@@ -328,6 +328,7 @@ struct ColdStorageSheet: View {
 
     private func submit<T: Decodable>(_ arguments: [Data], progress label: String, writing: Bool = false,
                                       cancellable: Bool = false,
+                                      cancellationNotice: String = "Transfer cancelled before publication.",
                                       completion: @escaping (T) -> Void) {
         progress = label
         error = nil
@@ -348,7 +349,7 @@ struct ColdStorageSheet: View {
                 let data = try result.get()
                 let decoder = JSONDecoder()
                 if cancellable, try decoder.decode(ArchiveOperationStatus.self, from: data).status == "cancelled" {
-                    notice = "Transfer cancelled before publication."
+                    notice = cancellationNotice
                 } else {
                     completion(try decoder.decode(T.self, from: data))
                 }
@@ -402,7 +403,8 @@ struct ColdStorageSheet: View {
             let storage = journal.deletingLastPathComponent().appendingPathComponent("PairFinder", isDirectory: true)
             submit([Data("retire".utf8), recovery, Data(approval.utf8),
                     Data(journal.path.utf8), Data(storage.path.utf8)],
-                   progress: "Rechecking the archive and original…", writing: true) { (result: ArchiveRetirement) in
+                   progress: "Rechecking the archive and original…", writing: true, cancellable: true,
+                   cancellationNotice: "Retirement cancelled. The original is still in place.") { (result: ArchiveRetirement) in
                 retiredID = result.id
                 reviewingRetirement = false
                 didWrite()

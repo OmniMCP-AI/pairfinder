@@ -314,6 +314,17 @@ fn an_independent_archive_can_be_retired_to_recovery_and_restored() {
     let receipt = fixture.archive_one();
     assert_eq!(fs::read(&original).unwrap(), b"draft\n");
     let package = Path::new(receipt["package"].as_str().unwrap());
+    let cancelled = cli("--cancel-stdin")
+        .arg("retire")
+        .arg(recovery.path())
+        .arg(receipt["retirement"].as_str().unwrap())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(json(cancelled)["status"], "cancelled");
+    assert_eq!(fs::read(&original).unwrap(), b"draft\n");
+    assert_eq!(fs::read_dir(recovery.path()).unwrap().count(), 0);
+
     let retired = json(retire(recovery.path(), &receipt).output().unwrap());
     assert!(!original.exists());
     assert_eq!(
@@ -342,6 +353,47 @@ fn an_independent_archive_can_be_retired_to_recovery_and_restored() {
     fs::remove_file(&original).unwrap();
     json(restore_original());
     assert_eq!(fs::read(&original).unwrap(), b"draft\n");
+}
+
+#[test]
+#[ignore = "requires PAIRFINDER_ARCHIVE_TEST_VOLUME on a separate writable volume"]
+fn cancellation_during_retirement_reverification_leaves_recovery_empty() {
+    use pairfinder_core::{archive::Retirement, recovery::Recovery, CopyCancelled};
+    use std::cell::Cell;
+
+    let mut fixture = Fixture::new();
+    let external = external_archive_mount();
+    fixture.archive = external.path().canonicalize().unwrap();
+    let recovery = recovery_root(&fixture);
+    let store = Recovery::open(recovery.path()).unwrap();
+    let original = fixture.source.join("draft.txt");
+    let content = vec![b'x'; 512 * 1024];
+    fs::write(&original, &content).unwrap();
+    let receipt = fixture.archive_one();
+    let archived = Path::new(receipt["package"].as_str().unwrap()).join("files/draft.txt");
+    let approval: Retirement =
+        serde_json::from_str(receipt["retirement"].as_str().unwrap()).unwrap();
+
+    let checks_after_receipt = Cell::new(0);
+    let error = approval
+        .retire_with_cancellation(
+            &store,
+            Some(&|| {
+                if fs::read_dir(recovery.path()).unwrap().next().is_none() {
+                    return false;
+                }
+                // Let reverification begin after Recovery writes its receipt.
+                checks_after_receipt.set(checks_after_receipt.get() + 1);
+                checks_after_receipt.get() >= 3
+            }),
+        )
+        .unwrap_err();
+    assert!(error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<CopyCancelled>()));
+    assert_eq!(fs::read(&original).unwrap(), content);
+    assert_eq!(fs::read(&archived).unwrap(), content);
+    assert_eq!(fs::read_dir(recovery.path()).unwrap().count(), 0);
 }
 
 #[test]
