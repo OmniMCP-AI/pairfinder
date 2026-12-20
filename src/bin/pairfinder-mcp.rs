@@ -88,20 +88,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut revoke_signal = signal(SignalKind::user_defined1())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let revoke_skill = skill_grant.clone();
+    let grants = ConnectionGrants {
+        metadata: access,
+        skill: skill_grant,
+    };
+    let signal_grants = grants.clone();
     let signal_task = tokio::spawn(async move {
         if revoke_signal.recv().await.is_some() {
-            if let Some(grant) = revoke_skill {
-                grant.revoke();
-            }
-            let _ = access.revoke(root);
+            signal_grants.revoke();
         }
     });
     let serve = async {
         let (input, output) = rmcp::transport::stdio();
         let input = RevokeOnInputEnd {
             input,
-            grant: skill_grant.clone(),
+            grants: Some(grants.clone()),
         };
         let service = server.serve((input, output)).await?;
         service.waiting().await?;
@@ -112,18 +113,33 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         _ = terminate.recv() => Ok(()),
         _ = interrupt.recv() => Ok(()),
     };
-    if let Some(grant) = skill_grant {
-        grant.revoke();
-    }
+    grants.revoke();
     signal_task.abort();
     result?;
     Ok(())
 }
 
 #[cfg(unix)]
+#[derive(Clone)]
+struct ConnectionGrants {
+    metadata: Arc<Access>,
+    skill: Option<SpringCleaningV1Grant>,
+}
+
+#[cfg(unix)]
+impl ConnectionGrants {
+    fn revoke(&self) {
+        if let Some(grant) = &self.skill {
+            grant.revoke();
+        }
+        self.metadata.revoke_all();
+    }
+}
+
+#[cfg(unix)]
 struct RevokeOnInputEnd<R> {
     input: R,
-    grant: Option<SpringCleaningV1Grant>,
+    grants: Option<ConnectionGrants>,
 }
 
 #[cfg(unix)]
@@ -141,8 +157,8 @@ impl<R: AsyncRead + Unpin> AsyncRead for RevokeOnInputEnd<R> {
             && remaining == buffer.remaining();
         // RMCP drains responses before cancelling in-flight requests on EOF.
         if eof || matches!(result, Poll::Ready(Err(_))) {
-            if let Some(grant) = reader.grant.take() {
-                grant.revoke();
+            if let Some(grants) = reader.grants.take() {
+                grants.revoke();
             }
         }
         result
@@ -155,11 +171,13 @@ mod tests {
     use tokio::io::AsyncReadExt;
 
     #[tokio::test]
-    async fn stdin_eof_revokes_the_skill_before_the_host_finishes() {
+    async fn stdin_eof_revokes_connection_grants_before_the_host_finishes() {
         let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("fixture.txt"), "fixture").unwrap();
+        let access = Arc::new(Access::default());
+        access.grant(root.path(), false).unwrap();
         let grant = SpringCleaningV1Grant::approve(root.path()).unwrap();
-        let server =
-            Server::new(Arc::new(Access::default())).with_spring_cleaning_v1(grant.clone());
+        let server = Server::new(access.clone()).with_spring_cleaning_v1(grant.clone());
         let (server_io, client_io) = tokio::io::duplex(8192);
         let serve = tokio::spawn(async move { server.serve(server_io).await.unwrap() });
         let client = ().serve(client_io).await.unwrap();
@@ -172,15 +190,31 @@ mod tests {
                 .iter()
                 .any(|tool| tool.name == "spring_cleaning_review_v1")
         };
+        let list = || async {
+            use rmcp::model::CallToolRequestParams;
+            let args = serde_json::json!({"path": root.path(), "limit": 1});
+            client
+                .call_tool(
+                    CallToolRequestParams::new("list")
+                        .with_arguments(args.as_object().unwrap().clone()),
+                )
+                .await
+                .unwrap()
+        };
         let mut input = RevokeOnInputEnd {
             input: &b"x"[..],
-            grant: Some(grant),
+            grants: Some(ConnectionGrants {
+                metadata: access,
+                skill: Some(grant),
+            }),
         };
         let mut byte = [0u8];
         assert_eq!(input.read(&mut byte).await.unwrap(), 1);
         assert!(tool_available().await);
+        assert_ne!(list().await.is_error, Some(true));
         assert_eq!(input.read(&mut byte).await.unwrap(), 0);
         assert!(!tool_available().await);
+        assert_eq!(list().await.is_error, Some(true));
         client.cancel().await.unwrap();
         running.cancel().await.unwrap();
     }

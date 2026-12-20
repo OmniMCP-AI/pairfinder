@@ -25,7 +25,7 @@ struct DesktopFolderRequest: Codable, Hashable, Sendable {
         return path
     }
 
-    private enum Rejected: LocalizedError {
+    fileprivate enum Rejected: LocalizedError {
         case selection, folder
 
         var errorDescription: String? {
@@ -46,9 +46,26 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         launchFinished = true
+        NSApp.servicesProvider = self
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
+        open(urls) { application.presentError($0) }
+    }
+
+    @objc(openFolders:userData:error:)
+    func openFolders(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>?) {
+        guard let items = pasteboard.pasteboardItems, (1...2).contains(items.count),
+              items.allSatisfy({ $0.types.contains(.fileURL) }),
+              let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              urls.count == items.count else {
+            error?.pointee = DesktopFolderRequest.Rejected.selection.localizedDescription as NSString
+            return
+        }
+        open(urls) { NSApp.presentError($0) }
+    }
+
+    private func open(_ urls: [URL], presentError: @escaping (Error) -> Void) {
         let opensInInitialBrowser = urls.count == 1 && !launchFolderReserved && (!launchFinished || show == nil)
         if opensInInitialBrowser { launchFolderReserved = true }
         Task {
@@ -60,7 +77,7 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
                 if let show { show(request, opensInInitialBrowser) }
                 else { pending.append((request, opensInInitialBrowser)) }
             case .failure(let error):
-                application.presentError(error)
+                presentError(error)
             }
         }
     }

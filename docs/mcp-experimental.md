@@ -5,11 +5,13 @@ The host is disabled in default builds. For developer evaluation with a disposab
 fixture, run
 `cargo run --features experimental-mcp --bin pairfinder-mcp -- --root PATH`
 to grant metadata access to one local root over standard input and output.
-Stopping the process revokes its grant.
-On Unix, `SIGUSR1` revokes it while keeping the connection open. An embedding
+Stopping the process or closing its input revokes the connection's metadata
+and approved workflow grants before the transport finishes shutting down.
+On Unix, `SIGUSR1` revokes these grants while keeping the connection open. An embedding
 application can call `Access::revoke` with the registered path or the canonical
 path at grant time. Revocation uses that registration even if a link later
-points somewhere else. Overlapping grants are rejected.
+points somewhere else. Use `Access::revoke_all` to revoke all grants in a
+registry dedicated to an ending connection. Overlapping grants are rejected.
 
 The Unix host offers list, filename search, metadata preview, disk usage, and
 exact duplicate detection over read-only tools. Preview reports the type and
@@ -102,8 +104,8 @@ Workers check cancellation and revocation between entries and discard a response
 if a directory used in it has observably moved or changed identity. An observed
 change to the granted root invalidates that grant. The server rechecks cancellation
 and the original grant after serializing the response. At most four blocking
-operations run concurrently. The request handler stops waiting when cancellation
-arrives, while the worker holds its slot until it exits. A filesystem operation
+operations run concurrently. Cancellation or dropping the request handler
+signals its worker, which holds its slot until it exits. A filesystem operation
 already blocked in the kernel can delay that exit.
 
 The filesystem checks observe a live tree. Changes between observations, transient

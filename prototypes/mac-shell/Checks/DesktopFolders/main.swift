@@ -1,8 +1,9 @@
-import Foundation
+import AppKit
 
 @main
 struct DesktopFolderChecks {
-    static func main() throws {
+    @MainActor
+    static func main() async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent("desktop-folders-\(UUID())", isDirectory: true)
         try manager.createDirectory(at: root, withIntermediateDirectories: false)
@@ -39,6 +40,7 @@ struct DesktopFolderChecks {
         for link in commandLinks {
             try require((try? DesktopFolderRequest(urls: [link])) == nil)
         }
+        try await checkFolderService(left: left, right: right)
         try require(manager.contentsOfDirectory(atPath: left.path).isEmpty)
         try require(manager.contentsOfDirectory(atPath: right.path).isEmpty)
         try require(Data(contentsOf: regular) == Data("unchanged".utf8))
@@ -49,7 +51,45 @@ struct DesktopFolderChecks {
         try require(Data(contentsOf: renamed) == Data("unchanged".utf8))
         try manager.createDirectory(at: regular, withIntermediateDirectories: false)
         try require((try? DesktopFileOpen.check(regular)) == nil)
-        print("Desktop folder, comparison, and stale file checks passed")
+        print("Desktop folder, comparison, Finder Service, and stale file checks passed")
+    }
+
+    @MainActor
+    private static func checkFolderService(left: URL, right: URL) async throws {
+        let provider = DesktopFolderOpen()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        var opened: [DesktopFolderRequest] = []
+        provider.connect { request, _ in opened.append(request) }
+        var error: NSString?
+
+        for urls in [[left], [right, left]] {
+            pasteboard.clearContents()
+            try require(pasteboard.writeObjects(urls.map { $0 as NSURL }))
+            provider.openFolders(pasteboard, userData: nil, error: &error)
+            try require(error == nil)
+
+            let deadline = ContinuousClock.now + .seconds(2)
+            while opened.isEmpty, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try require(opened.count == 1)
+            let request = opened.removeFirst()
+            try require(request.left == Data(urls[0].path.utf8))
+            try require(request.right == urls.dropFirst().first.map { Data($0.path.utf8) })
+        }
+
+        let invalidSelections: [[NSPasteboardWriting]] = [
+            [], [left as NSURL, right as NSURL, left as NSURL], [left as NSURL, "text" as NSString]
+        ]
+        for items in invalidSelections {
+            pasteboard.clearContents()
+            if !items.isEmpty { try require(pasteboard.writeObjects(items)) }
+            error = nil
+            provider.openFolders(pasteboard, userData: nil, error: &error)
+            try require(error != nil)
+        }
     }
 
     private static func require(_ condition: @autoclosure () throws -> Bool) throws {

@@ -9,6 +9,11 @@ internal static class Program
     {
         if (args is ["--smoke", var listingProgram])
             return SmokeCheck.Run(new DesktopActions(Path.GetFullPath(listingProgram)));
+        if (args is ["--window-smoke", var worker, var fixture, var stage] && stage is "exercise" or "restore")
+        {
+            ApplicationConfiguration.Initialize();
+            return WindowSmokeCheck.Run(new DesktopActions(Path.GetFullPath(worker)), Path.GetFullPath(fixture), stage);
+        }
         if (args.Length != 1 || !File.Exists(args[0]))
         {
             Console.Error.WriteLine("Pass the path to pairfinder-list.exe as the only argument.");
@@ -16,14 +21,14 @@ internal static class Program
         }
         ApplicationConfiguration.Initialize();
         var desktop = new DesktopActions(Path.GetFullPath(args[0]));
-        Application.Run(new BrowserWindow(desktop));
+        Application.Run(new BrowserWindow(desktop, RecoveryStore.ForCurrentUser()));
         return 0;
     }
 }
 
 internal sealed class BrowserWindow : Form
 {
-    public BrowserWindow(DesktopActions desktop)
+    public BrowserWindow(DesktopActions desktop, RecoveryStore recovery)
     {
         Text = "PairFinder";
         ClientSize = new Size(960, 540);
@@ -33,7 +38,6 @@ internal sealed class BrowserWindow : Form
         var statusBar = new StatusStrip();
         statusBar.Items.Add(status);
 
-        var recovery = RecoveryStore.ForCurrentUser();
         var left = new FolderPane("Left pane", desktop, recovery, message => status.Text = message);
         var right = new FolderPane("Right pane", desktop, recovery, message => status.Text = message);
         left.OtherPane = right;

@@ -300,6 +300,13 @@ impl Access {
         Ok(())
     }
 
+    /// Revoke all grants in this registry, including grants held by active requests.
+    pub fn revoke_all(&self) {
+        for (_, grant) in self.roots.lock().unwrap().drain() {
+            grant.active.store(false, Ordering::Release);
+        }
+    }
+
     pub(crate) fn authorize(&self, path: &Path) -> io::Result<AuthorizedRead> {
         let path = absolute(path)?;
         let roots = self.roots.lock().unwrap();
