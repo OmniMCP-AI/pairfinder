@@ -15,13 +15,26 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
-      - name: Check Windows shell listing, copies, and Recovery
+      - name: Build the Windows shell fixture
+        id: windows-shell
         timeout-minutes: 5
         run: |
           cargo build --no-default-features --bin pairfinder-list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet run --project prototypes/windows-shell -- --smoke target/debug/pairfinder-list.exe
+          dotnet build prototypes/windows-shell
+      - name: Check Windows shell listing, copies, and Recovery
+        timeout-minutes: 2
+        run: dotnet run --no-build --project prototypes/windows-shell -- --smoke target/debug/pairfinder-list.exe
+      - name: Check the Windows default Open handoff
+        if: ${{ !cancelled() && steps.windows-shell.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List
+          ./prototypes/windows-shell/CheckDefaultOpen.ps1 `
+            -App prototypes/windows-shell/bin/Debug/net8.0-windows/PairFinder.Windows.exe `
+            -Worker target/debug/pairfinder-list.exe
       - name: Check WinForms navigation, transfers, and recovery after relaunch
+        if: ${{ !cancelled() && steps.windows-shell.outcome == 'success' }}
         timeout-minutes: 2
         run: |
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List

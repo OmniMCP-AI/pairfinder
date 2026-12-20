@@ -9,7 +9,7 @@ internal static class Program
     {
         if (args is ["--smoke", var listingProgram])
             return SmokeCheck.Run(new DesktopActions(Path.GetFullPath(listingProgram)));
-        if (args is ["--window-smoke", var worker, var fixture, var stage] && stage is "exercise" or "restore")
+        if (args is ["--window-smoke", var worker, var fixture, var stage] && stage is "exercise" or "restore" or "open")
         {
             ApplicationConfiguration.Initialize();
             return WindowSmokeCheck.Run(new DesktopActions(Path.GetFullPath(worker)), Path.GetFullPath(fixture), stage);

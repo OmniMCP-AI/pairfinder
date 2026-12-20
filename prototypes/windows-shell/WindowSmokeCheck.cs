@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -20,10 +21,18 @@ internal static class WindowSmokeCheck
         {
             try
             {
-                if (stage == "exercise")
-                    Exercise(window, fixture);
-                else
-                    Restore(window, Path.Combine(fixture, "left", "samples", Notes));
+                switch (stage)
+                {
+                    case "open":
+                        Open(window, fixture);
+                        break;
+                    case "exercise":
+                        Exercise(window, fixture);
+                        break;
+                    case "restore":
+                        Restore(window, Path.Combine(fixture, "left", "samples", Notes));
+                        break;
+                }
             }
             catch (Exception error)
             {
@@ -39,6 +48,35 @@ internal static class WindowSmokeCheck
             return 0;
         Console.Error.WriteLine(failure);
         return 1;
+    }
+
+    private static void Open(BrowserWindow window, string fixture)
+    {
+        string folder = Path.Combine(fixture, "open files");
+        string source = Directory.EnumerateFiles(folder).Single();
+        string receipt = Path.Combine(fixture, "received.txt");
+        var leftPane = Find<GroupBox>(window, pane => pane.Text == "Left pane");
+        var address = Find<TextBox>(leftPane, box => box.AccessibleName == "Folder path");
+        var entries = Find<ListBox>(leftPane, box => box.AccessibleName == "Left pane entries");
+        address.Text = folder;
+        Key(address, Keys.Enter);
+        Expect(entries.Items.Count == 1 && entries.Items[0].ToString() == Path.GetFileName(source),
+            "The pane should display the associated file.");
+
+        string[] verbs = new ProcessStartInfo(source).Verbs;
+        Expect(verbs.Contains("open", StringComparer.OrdinalIgnoreCase),
+            "Windows should list an Open verb for the fixture file.");
+        Console.WriteLine($"Registered Windows shell verbs for {Path.GetExtension(source)}: {string.Join(", ", verbs)}");
+        Expect(!File.Exists(receipt), "The receiver must not run before Open.");
+        entries.SelectedIndex = 0;
+        Key(entries, Keys.Enter);
+        var status = Find<StatusStrip>(window, _ => true);
+        Expect(SpinWait.SpinUntil(() => File.Exists(receipt), TimeSpan.FromSeconds(10)),
+            $"The Windows default handler did not acknowledge Open. PairFinder status: {status.Items[0].Text}");
+        var arguments = File.ReadAllLines(receipt);
+        Expect(arguments is [var pid, var openedPath] && int.TryParse(pid, out _) && openedPath == source,
+            "The default handler should receive the full selected path, including Unicode and spaces.");
+        Console.WriteLine($"Windows launched the default Open handler, process {arguments[0]}, for {arguments[1]}.");
     }
 
     private static void Exercise(BrowserWindow window, string fixture)
