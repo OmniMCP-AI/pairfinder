@@ -33,6 +33,10 @@ creating storage; the prototype does not yet offer another storage location.
 When the current path is not UTF-8, the path field displays its bytes in
 hexadecimal; type a normal path there to navigate to another location.
 
+Right-click a row to open it, choose a compatible macOS application for a file,
+reveal the item in Finder, or open the system share menu. The app chooser
+queries Launch Services and leaves the system default unchanged.
+
 Choose **Compare** in the window toolbar to compare the two open folders. The
 sheet shows metadata differences and any unavailable paths. Enable **Include
 subfolders** to recurse, and enter a timestamp tolerance in seconds if needed.
