@@ -10,6 +10,7 @@ Recovery, disk usage and duplicate scans, SSH browsing and transfers, and native
 The local **Spring Cleaning** preview can propose a client handoff layout from folder purpose,
 filenames, and metadata. Model-backed planning remains on the roadmap.
 Build the shell from the [macOS prototype guide](prototypes/mac-shell/README.md).
+The [Windows prototype guide](prototypes/windows-shell/README.md) covers the early local browser and Explorer handoff.
 The [experimental MCP guide](docs/mcp-experimental.md) covers the opt-in developer host.
 
 ## First release goals

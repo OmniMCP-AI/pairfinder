@@ -1,13 +1,21 @@
-#[cfg(unix)]
+use std::ffi::OsStr;
 use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
-#[cfg(unix)]
+use std::path::Path;
 use std::process::ExitCode;
 
-#[cfg(unix)]
 fn main() -> ExitCode {
-    match list() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let result = match args.as_slice() {
+        [flag, path] if flag == "--json" => list_json(Path::new(path)),
+        [path, ..] => list_native(path),
+        [] => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "directory path required",
+        )),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
@@ -16,11 +24,31 @@ fn main() -> ExitCode {
     }
 }
 
+fn list_json(path: &Path) -> io::Result<()> {
+    use pairfinder_core::EntryKind;
+    use serde_json::json;
+
+    let entries = pairfinder_core::list_directory(path)?
+        .into_iter()
+        .filter_map(|entry| {
+            let name = entry.path.file_name()?.to_str()?;
+            let kind = match entry.metadata.map(|metadata| metadata.kind) {
+                Ok(EntryKind::Directory) => "directory",
+                Ok(EntryKind::File) => "file",
+                Ok(EntryKind::Symlink) => "symlink",
+                Ok(EntryKind::Other) => "other",
+                Err(_) => "unavailable",
+            };
+            Some(json!({ "name": name, "kind": kind }))
+        })
+        .collect::<Vec<_>>();
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(&mut output, &entries)?;
+    writeln!(output)
+}
+
 #[cfg(unix)]
-fn list() -> io::Result<()> {
-    let path = std::env::args_os()
-        .nth(1)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "directory path required"))?;
+fn list_native(path: &OsStr) -> io::Result<()> {
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
     let mut count = 0usize;
@@ -62,7 +90,9 @@ fn list() -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn main() {
-    eprintln!("The macOS listing adapter requires Unix paths.");
-    std::process::exit(1);
+fn list_native(_: &OsStr) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Use --json to list directories on this platform.",
+    ))
 }

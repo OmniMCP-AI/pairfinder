@@ -11,7 +11,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Check portable operations on Windows
-        run: cargo test --no-default-features --lib --test listing --test create --test zip_cli --test free_space --test space_cli --test compare_unsupported
+        run: cargo test --no-default-features --lib --test listing --test listing_cli --test create --test zip_cli --test free_space --test space_cli --test compare_unsupported
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Check Windows shell listing and copies
+        timeout-minutes: 5
+        run: |
+          cargo build --no-default-features --bin pairfinder-list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project prototypes/windows-shell -- --smoke target/debug/pairfinder-list.exe
   test:
     strategy:
       matrix:
