@@ -452,7 +452,8 @@ subprocess. When superseded or the window closes, it receives SIGKILL
 and the worker waits to reap it. If the operating system cannot terminate a
 process stuck in filesystem I/O, that pane waits for it before starting the most
 recent request; the other pane remains usable.
-The shell still needs broader undo coverage, Finder Services, folder copies and incoming drag moves.
+The shell still needs broader undo coverage, live Finder Services acceptance, folder
+copies and incoming drag moves.
 
 After the direct listing process exits, the worker drains currently available
 output without waiting for descendants to close inherited pipes. It stops after
@@ -474,6 +475,13 @@ The fixture had just been created; caches were warm and were not cleared. These
 measurements exclude the UI and do not establish cold launch, scrollability,
 keyboard responsiveness, or disconnected-share behavior. The release build
 succeeded with a toolchain warning that debug-info stripping failed.
+
+On 2026-12-20, the same Mac streamed all 100,000 records through the optimized
+Swift listing worker. The first complete record reached the main queue at
+0.272, 0.006 and 0.004 seconds. Full handoff took 0.924, 0.530 and 0.389 seconds.
+A main-queue timer scheduled every 16 ms had longest gaps of 23, 24 and 23 ms.
+The warm-cache fixture timed record delivery. Native window rendering, scrolling
+and real stalled-share measurements remain release acceptance work.
 
 ## Exact duplicates benchmark
 
