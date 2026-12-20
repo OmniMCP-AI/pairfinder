@@ -31,7 +31,7 @@ fn answers_with_an_exact_passage_from_the_authorized_folder() {
     fs::create_dir(root.path().join("planning")).unwrap();
     fs::write(
         root.path().join("planning/schedule.md"),
-        "# Launch schedule\nLaunch date: 12 June\nConfirm with the release team.\n",
+        "# Launch schedule\nLaunch date: 12 June\nConfirm with the release team.\n\n# Retention policy\n",
     )
     .unwrap();
     let scope = json(query("scope", root.path(), &[]));
@@ -57,6 +57,13 @@ fn answers_with_an_exact_passage_from_the_authorized_folder() {
     assert_eq!(passage["line"], 2);
     assert_eq!(passage["lines"][1], cite["text"]);
     assert_eq!(passage["lines"][2], "Confirm with the release team.");
+    let topic_only = json(query(
+        "answer",
+        root.path(),
+        &[scope, "What is the retention policy?"],
+    ));
+    assert_eq!(topic_only["sufficient"], false);
+    assert_eq!(topic_only["citations"][0]["text"], "# Retention policy");
 }
 
 #[test]

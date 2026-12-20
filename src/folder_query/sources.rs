@@ -82,10 +82,9 @@ pub fn answer(root: &Path, scope: &str, question: &str) -> io::Result<Answer> {
     };
     scanner.visit(directory, Path::new(""), 0);
     check_scope(root, scope)?;
-    scanner.answer.sufficient = scanner
-        .candidates
-        .first()
-        .is_some_and(|best| best.relevance.matched == scanner.terms.len());
+    scanner.answer.sufficient = scanner.candidates.first().is_some_and(|best| {
+        best.relevance.matched == scanner.terms.len() && best.relevance.adds_information
+    });
     scanner.answer.citations = scanner
         .candidates
         .into_iter()
@@ -175,7 +174,7 @@ fn check_scope(root: &Path, scope: &str) -> io::Result<(Dir, u64)> {
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Relevance {
     matched: usize,
-    is_body: bool,
+    adds_information: bool,
     has_field: bool,
 }
 
@@ -290,7 +289,9 @@ impl Scanner<'_> {
             self.answer.matching_lines += 1;
             let relevance = Relevance {
                 matched: matched.len(),
-                is_body: !text.trim_start().starts_with('#'),
+                adds_information: !text.trim_start().starts_with('#')
+                    && words(&lower)
+                        .any(|word| !self.terms.contains(word) && !is_question_word(word)),
                 has_field: split_field(&lower).is_some(),
             };
             if best
