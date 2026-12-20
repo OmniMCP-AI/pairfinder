@@ -1,7 +1,5 @@
 @preconcurrency import AVFoundation
-import Darwin
 import Foundation
-import UniformTypeIdentifiers
 import Vision
 
 /// Read-only review of short frame samples from explicitly selected local videos.
@@ -116,12 +114,14 @@ public enum VideoVariantReview {
     }
 
     private static func inspect(_ file: URL) async throws -> InspectedVideo {
-        let input = try OpenVideo(file)
-        let asset = AVURLAsset(url: input.url, options: [
-            AVURLAssetReferenceRestrictionsKey: NSNumber(value: AVAssetReferenceRestrictions.forbidAll.rawValue),
-            AVURLAssetPreferPreciseDurationAndTimingKey: true,
-        ])
-        asset.resourceLoader.setDelegate(input, queue: DispatchQueue(label: "PairFinder.VideoVariantInput"))
+        guard LocalVideoInspector.supports(filename: file.lastPathComponent) else { throw Failure.invalidFile }
+        let input: LocalMediaInput
+        do {
+            input = try LocalMediaInput(file)
+        } catch LocalMediaInput.Failure.invalidFile {
+            throw Failure.invalidFile
+        }
+        let asset = input.makeAsset(preciseTiming: true)
         defer { withExtendedLifetime(input) {} }
 
         return try await withTaskCancellationHandler {
@@ -169,7 +169,7 @@ public enum VideoVariantReview {
                     samples.append(nil)
                 }
             }
-            try input.verifyUnchanged()
+            guard input.isUnchanged else { throw Failure.changedFile }
             return InspectedVideo(metadata: video, samples: samples)
         } onCancel: {
             asset.cancelLoading()
@@ -209,7 +209,7 @@ public enum VideoVariantReview {
         }
     }
 
-    fileprivate enum Failure: LocalizedError {
+    private enum Failure: LocalizedError {
         case selection
         case invalidFile
         case unsupportedTracks
@@ -224,104 +224,6 @@ public enum VideoVariantReview {
             case .unreadable: return "The video could not be read within the review limits."
             case .changedFile: return "The video changed during review. Select it again when it is ready."
             }
-        }
-    }
-}
-
-/// Supplies AVFoundation with only the validated open file, independent of subsequent path changes.
-private final class OpenVideo: NSObject, AVAssetResourceLoaderDelegate {
-    let url: URL
-    private let file: FileHandle
-    private let size: Int64
-    private let modified: timespec
-    private let type: UTType
-    // The delegate uses a serial queue. Bound cumulative reads, including repeated seeks.
-    private var remainingBytes = 64 * 1024 * 1024
-
-    init(_ selected: URL) throws {
-        guard selected.isFileURL, LocalVideoInspector.supports(filename: selected.lastPathComponent) else {
-            throw VideoVariantReview.Failure.invalidFile
-        }
-        var entry = stat()
-        let descriptor = selected.withUnsafeFileSystemRepresentation { path -> Int32 in
-            guard let path, lstat(path, &entry) == 0, entry.st_mode & S_IFMT == S_IFREG,
-                  entry.st_flags & UInt32(SF_DATALESS) == 0 else { return -1 }
-            return open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        }
-        guard descriptor >= 0 else { throw VideoVariantReview.Failure.invalidFile }
-        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        var info = stat()
-        var volume = statfs()
-        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0,
-              info.st_dev == entry.st_dev, info.st_ino == entry.st_ino,
-              info.st_flags & UInt32(SF_DATALESS) == 0,
-              fstatfs(descriptor, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0 else {
-            throw VideoVariantReview.Failure.invalidFile
-        }
-
-        // Restrict the input to QuickTime/ISO media boxes before invoking AVFoundation.
-        guard let header = try handle.read(upToCount: 8), header.count == 8,
-              ["ftyp", "moov", "wide", "mdat", "free", "skip", "uuid", "pnot"]
-                  .contains(String(decoding: header.suffix(4), as: UTF8.self)) else {
-            throw VideoVariantReview.Failure.unreadable
-        }
-
-        let ext = selected.pathExtension.lowercased()
-        url = URL(string: "pairfinder-video://\(UUID().uuidString)/input.\(ext)")!
-        file = handle
-        size = info.st_size
-        modified = info.st_mtimespec
-        type = ext == "mov" ? .quickTimeMovie : .mpeg4Movie
-    }
-
-    func verifyUnchanged() throws {
-        var current = stat()
-        guard fstat(file.fileDescriptor, &current) == 0, current.st_size == size,
-              current.st_mtimespec.tv_sec == modified.tv_sec,
-              current.st_mtimespec.tv_nsec == modified.tv_nsec else { throw VideoVariantReview.Failure.changedFile }
-    }
-
-    func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
-                        shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
-        guard request.request.url == url else { return false }
-        if let information = request.contentInformationRequest {
-            if let allowed = information.allowedContentTypes, !allowed.isEmpty, !allowed.contains(type.identifier) {
-                request.finishLoading(with: VideoVariantReview.Failure.unreadable)
-                return true
-            }
-            information.contentType = type.identifier
-            information.contentLength = size
-            information.isByteRangeAccessSupported = true
-            information.isEntireLengthAvailableOnDemand = true
-        }
-        do {
-            if let data = request.dataRequest { try respond(to: data) }
-            request.finishLoading()
-        } catch {
-            request.finishLoading(with: error)
-        }
-        return true
-    }
-
-    private func respond(to request: AVAssetResourceLoadingDataRequest) throws {
-        let offset = request.currentOffset
-        guard request.requestedOffset >= 0, offset >= request.requestedOffset, offset <= size,
-              request.requestedLength >= 0 else { throw VideoVariantReview.Failure.unreadable }
-        let remaining = Int(size - offset)
-        let consumed = Int(offset - request.requestedOffset)
-        var count = remaining
-        if !request.requestsAllDataToEndOfResource {
-            count = min(remaining, max(0, request.requestedLength - consumed))
-        }
-        guard count <= remainingBytes else { throw VideoVariantReview.Failure.unreadable }
-        try file.seek(toOffset: UInt64(offset))
-        while count > 0 {
-            guard let bytes = try file.read(upToCount: min(count, 256 * 1024)), !bytes.isEmpty else {
-                throw VideoVariantReview.Failure.unreadable
-            }
-            remainingBytes -= bytes.count
-            count -= bytes.count
-            request.respond(with: bytes)
         }
     }
 }
