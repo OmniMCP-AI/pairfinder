@@ -74,6 +74,16 @@ pub enum ScanStatus {
 pub struct Summary {
     pub status: ScanStatus,
     pub totals: Totals,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_root: Option<LocalRoot>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct LocalRoot {
+    device: u64,
+    inode: u64,
+    birth_seconds: i64,
+    birth_nanoseconds: i64,
 }
 
 /// Entries are the immediate children of the scan location. A later entry
@@ -116,8 +126,10 @@ pub fn scan(
     cancel: &AtomicBool,
     emit: impl FnMut(Event<'_>) -> io::Result<()>,
 ) -> io::Result<Summary> {
+    let root = root.as_ref();
     scan_with_directory(
-        || scoped_directory(root.as_ref(), drill),
+        || scoped_directory(root, drill),
+        drill.is_empty().then_some(root),
         ScanScope {
             cancelled: &|| cancel.load(Ordering::Relaxed),
             directory_check: None,
@@ -136,6 +148,7 @@ pub(crate) fn scan_pinned(
 ) -> io::Result<Summary> {
     scan_with_directory(
         || Ok((Dir::read_from(&root)?, fs::fstat(&root)?)),
+        None,
         scope,
         emit,
     )
@@ -143,6 +156,7 @@ pub(crate) fn scan_pinned(
 
 fn scan_with_directory(
     open: impl FnOnce() -> io::Result<(Dir, fs::Stat)>,
+    comparison_path: Option<&Path>,
     scope: ScanScope<'_>,
     emit: impl FnMut(Event<'_>) -> io::Result<()>,
 ) -> io::Result<Summary> {
@@ -156,11 +170,15 @@ fn scan_with_directory(
         device: 0,
         next_update: Instant::now(),
     };
+    let mut local_root = None;
     (scanner.emit)(Event::Progress(scanner.totals))?;
     if !scanner.cancelled() {
         match open() {
             Ok((mut directory, stat)) => {
                 scanner.scope.check_directory(Path::new(""), &stat)?;
+                if comparison_path.is_some() {
+                    local_root = local_identity(&directory, &stat);
+                }
                 let root_id = identity(&stat);
                 scanner.device = root_id.0;
                 scanner.seen_dirs.insert(root_id);
@@ -179,9 +197,39 @@ fn scan_with_directory(
     let summary = Summary {
         status,
         totals: scanner.totals,
+        // A completed scan may have read the old directory through its open fd
+        // after the selected path was removed, renamed or mounted over.
+        local_root: local_root.filter(|expected| {
+            status == ScanStatus::Complete
+                && comparison_path
+                    .and_then(|path| scoped_directory(path, &[]).ok())
+                    .and_then(|(directory, stat)| local_identity(&directory, &stat))
+                    .as_ref()
+                    == Some(expected)
+        }),
     };
     (scanner.emit)(Event::Finished(&summary))?;
     Ok(summary)
+}
+
+#[cfg(target_os = "macos")]
+fn local_identity(directory: &Dir, stat: &fs::Stat) -> Option<LocalRoot> {
+    let volume = directory.statfs().ok()?;
+    if volume.f_flags & (libc::MNT_LOCAL as u32) == 0 || stat.st_birthtime <= 0 {
+        return None;
+    }
+    let (device, inode) = identity(stat);
+    Some(LocalRoot {
+        device,
+        inode,
+        birth_seconds: stat.st_birthtime,
+        birth_nanoseconds: stat.st_birthtime_nsec,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn local_identity(_: &Dir, _: &fs::Stat) -> Option<LocalRoot> {
+    None
 }
 
 fn scoped_directory(root: &Path, drill: &[OsString]) -> io::Result<(Dir, fs::Stat)> {

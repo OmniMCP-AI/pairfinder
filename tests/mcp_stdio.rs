@@ -110,6 +110,7 @@ async fn explicit_root_enables_a_stdio_client() {
             .unwrap();
             assert_eq!(body["totals"], serde_json::to_value(local.totals).unwrap());
             assert_eq!(body["status"], "complete");
+            assert!(body.get("local_root").is_none());
         } else {
             let local = pairfinder_core::exact_duplicates::find_exact_duplicates(
                 tree.path().canonicalize().unwrap(),

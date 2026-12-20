@@ -145,3 +145,63 @@ fn adapter_streams_subtotals_and_rescans_a_selected_child() {
     let child = collect(&[nested]);
     assert_eq!(child.last().unwrap()["data"]["totals"]["logical_bytes"], 13);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn adapter_identifies_only_complete_local_root_scans_for_comparison() {
+    use serde_json::Value;
+    use std::process::Command;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("chosen");
+    fs::create_dir(&root).unwrap();
+    let collect = |drill: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_pairfinder-disk-usage"))
+            .arg(&root)
+            .args(drill)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let last: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+        last["data"].clone()
+    };
+
+    let first = collect(&[]);
+    assert_eq!(first["status"], "complete");
+    assert!(first["local_root"].is_object());
+    fs::create_dir(root.join("child")).unwrap();
+    assert_eq!(collect(&[])["local_root"], first["local_root"]);
+    assert!(collect(&["child"])["local_root"].is_null());
+
+    fs::rename(&root, fixture.path().join("original")).unwrap();
+    assert_eq!(collect(&[])["status"], "partial");
+    assert!(collect(&[])["local_root"].is_null());
+    fs::create_dir(&root).unwrap();
+    let replacement = collect(&[]);
+    assert!(replacement["local_root"].is_object());
+    assert_ne!(replacement["local_root"], first["local_root"]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_directory_replaced_during_a_scan_has_no_comparison_identity() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("chosen");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("file"), [0; 13]).unwrap();
+    let mut replaced = false;
+    let summary = scan(&root, &[], &AtomicBool::new(false), |event| {
+        if !replaced && matches!(event, Event::Entry { .. }) {
+            fs::rename(&root, fixture.path().join("original"))?;
+            fs::create_dir(&root)?;
+            replaced = true;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(replaced);
+    assert_eq!(summary.status, ScanStatus::Complete);
+    assert_eq!(summary.totals.logical_bytes, 13);
+    assert!(serde_json::to_value(summary).unwrap()["local_root"].is_null());
+}
