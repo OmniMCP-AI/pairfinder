@@ -40,9 +40,41 @@ creating storage; the prototype does not yet offer another storage location.
 When the current path is not UTF-8, the path field displays its bytes in
 hexadecimal; type a normal path there to navigate to another location.
 
+Choose **Spring Cleaning…** to open a read-only review of the active folder.
+It checks filenames and metadata for up to 1,000 entries and six levels on the
+selected local volume. Set exclusions as relative paths, one per line, then
+choose **Review Folder**. Links, other volumes, excluded and unreadable entries,
+and scan limits remain visible in the review. Choose **Preview** or press Space
+from the review lists for the selected entry's metadata and explanation.
+
+The preview uses a saved or inherited purpose when available. Filenames for
+signed records and editable files can suggest a client-handoff purpose.
+**Review and Remember…** opens the purpose editor for explicit approval.
+Browse the original and proposed trees independently. The review keeps signed
+and editable versions, marks draft archive candidates and leaves ambiguous
+files in place. It supports “Keep drafts under each customer” and “Group drafts
+together” as offline refinements. The proposed tree is a simulation. The review
+has no apply action and content Quick Look remains available in the file panes.
+Set `PAIRFINDER_CLEANING` to use a custom review adapter path.
+
 Right-click a row to open it, choose a compatible macOS application for a file,
 reveal the item in Finder, or open the system share menu. The app chooser
 queries Launch Services and leaves the system default unchanged.
+
+Choose **Browse ZIP Contents…** from a ZIP file's row menu to see member
+paths, sizes and modification times. Select a member and choose **Preview Text**
+to read an unencrypted UTF-8 text file up to 128 KiB using stored or Deflate
+compression. PairFinder reads the archive in place and leaves its contents
+untouched. Reopen the browser if the archive changes. Set `PAIRFINDER_ZIP`
+to use a custom adapter path.
+
+Choose **Finder Tags…** from a row's menu to see tag names and colors on that
+item or the selected files and folders. Enter a tag name, choose **Add**,
+**Remove**, or **Change Color**, then choose **Apply**. **Reveal in Finder**
+opens the selection there, and **Refresh** rereads tags after a Finder edit.
+**Undo Last Tag Edit** reverses the latest tag edit from this window during the
+current session. It preserves later changes to other tags and reports conflicts
+if the edited tag or item changed. The editor supports modern Finder tags.
 
 Use **New File** in the toolbar. From a row, choose **Rename**, **Copy to Other
 Pane**, or **Move to Other Pane**. The sheet shows the destination and allows

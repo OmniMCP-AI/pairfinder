@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-func preparePurposeStorage(folder: URL, storage: URL) throws -> URL {
+func preparePurposeStorage(folder: URL, storage: URL, create: Bool = true) throws -> URL {
     let manager = FileManager.default
     var isDirectory: ObjCBool = false
     guard manager.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else {
@@ -27,6 +27,8 @@ func preparePurposeStorage(folder: URL, storage: URL) throws -> URL {
     guard !destination.starts(with: root) else {
         throw NSError(domain: "Purpose", code: 3, userInfo: [NSLocalizedDescriptionKey: "Purpose storage must be outside the selected folder."])
     }
-    try manager.createDirectory(at: resolved, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    if create {
+        try manager.createDirectory(at: resolved, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    }
     return resolved
 }

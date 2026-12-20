@@ -11,6 +11,10 @@ private struct Item: Identifiable, Hashable, Sendable {
     let name: String
     let rawName: Data
 
+    var isZIP: Bool {
+        !directory && String(decoding: rawName.suffix(4), as: UTF8.self).lowercased() == ".zip"
+    }
+
     var fileURL: URL {
         let bytes = path.map { CChar(bitPattern: $0) } + [0]
         return bytes.withUnsafeBufferPointer { buffer in
@@ -157,12 +161,17 @@ private struct ShellView: View {
     @State private var lastActive = PreviewPaneFocus()
     @State private var previewWorker = PreviewWorker()
     @State private var purposeFolder: String?
+    @State private var cleaningRequest: SpringCleaningRequest?
+    @State private var cleaningWorker = ListingWorker()
     @State private var compareOpen = false
     @State private var sshBrowserOpen = false
     @State private var textDiffRequest: TextDiffRequest?
     @State private var textDiffWorker = ListingWorker()
     @StateObject private var imageOverlay = ImageOverlayModel()
     @State private var openWithItem: Item?
+    @State private var zipItem: Item?
+    @State private var finderTagSelection: FinderTagSelection?
+    @State private var finderTagUndo: FinderTagUndo?
     @State private var recoveryRequest: RecoveryRequest?
     @State private var fileAction: FileAction?
     @State private var fileTransfer: FileTransfer?
@@ -201,6 +210,10 @@ private struct ShellView: View {
             }
             .help(space.message)
             Button("Workspaces") { workspacesOpen = true }
+            Button("Spring Cleaning…") {
+                cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath)
+            }
+            .help("Review the active folder using local filenames and metadata")
             Button("Compare") { compareOpen = true }
             Button("SSH…") { sshBrowserOpen = true }
             Button("Recovery") {
@@ -223,6 +236,9 @@ private struct ShellView: View {
             .disabled(selectedFiles == nil)
             .help("Select a file in each pane to compare their text")
         }
+        .sheet(item: $cleaningRequest) { request in
+            SpringCleaningSheet(request: request, worker: cleaningWorker)
+        }
         .sheet(item: $textDiffRequest) { request in
             TextDiffSheet(request: request, worker: textDiffWorker)
         }
@@ -242,8 +258,14 @@ private struct ShellView: View {
                 workspaceToOpen = $0
             }
         }
+        .sheet(item: $finderTagSelection) { selection in
+            FinderTagSheet(selection: selection, undo: $finderTagUndo)
+        }
         .sheet(item: $openWithItem) { item in
             OpenWithSheet(file: item.fileURL, name: item.name)
+        }
+        .sheet(item: $zipItem) { item in
+            ZIPBrowserSheet(path: item.path, name: item.name)
         }
         .sheet(item: $recoveryRequest) { request in
             RecoverySheet(selectedFile: request.selectedFile) {
@@ -311,6 +333,7 @@ private struct ShellView: View {
             right.stop()
             previewWorker.cancel()
             textDiffWorker.cancel()
+            cleaningWorker.cancel()
         }
     }
 
@@ -409,8 +432,16 @@ private struct ShellView: View {
                     let selected = model.selection.contains(item.id) ? model.selectedItems : [item]
                     let destination = (pane == .left ? right : left).navigation.rawPath
                     Button("Open") { model.activate(item) }
+                    if item.isZIP {
+                        Button("Browse ZIP Contents…") { zipItem = item }
+                    }
                     if !item.directory {
                         Button("Open With…") { openWithItem = item }
+                    }
+                    Button("Finder Tags…") {
+                        finderTagSelection = FinderTagSelection(targets: selected.map {
+                            .init(id: $0.id, name: $0.name, file: $0.fileURL)
+                        })
                     }
                     Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.fileURL]) }
                     ShareLink(item: item.fileURL)

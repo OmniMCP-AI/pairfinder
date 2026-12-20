@@ -1,5 +1,24 @@
 import AppKit
+import PaneNavigation
 import SwiftUI
+import UniformTypeIdentifiers
+
+struct FreeSpaceReading {
+    let volume: String
+    let capacity: UInt64
+    let free: UInt64
+
+    func change(from earlier: Self) -> String {
+        guard volume == earlier.volume, capacity == earlier.capacity else {
+            return "The startup volume or its capacity changed. Take a new baseline."
+        }
+        guard free != earlier.free else { return "No measured change in startup volume free space." }
+        let bytes = free > earlier.free ? free - earlier.free : earlier.free - free
+        let formatted = ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+        let direction = free > earlier.free ? "more" : "less"
+        return "Startup volume has \(formatted) \(direction) free since the baseline. This includes all volume activity."
+    }
+}
 
 final class SpaceModel: ObservableObject {
     @Published var message = "Checking startup volume…"
@@ -7,6 +26,7 @@ final class SpaceModel: ObservableObject {
     @Published var reserveGB = ""
     @Published private(set) var warning = false
     @Published private(set) var busy = false
+    @Published private(set) var reading: FreeSpaceReading?
     private let queue = DispatchQueue(label: "pairfinder.space")
     private var timer: Timer?
     private var wake: NSObjectProtocol?
@@ -79,6 +99,7 @@ final class SpaceModel: ObservableObject {
                 let result = try JSONDecoder().decode(Response.self, from: data)
                 DispatchQueue.main.async {
                     self.capacity = String(format: "Startup volume: %.1f GB free of %.1f GB", free.doubleValue / 1e9, total.doubleValue / 1e9)
+                    self.reading = FreeSpaceReading(volume: id, capacity: total.uint64Value, free: free.uint64Value)
                     self.message = result.message
                     self.warning = result.warning
                     self.finish()
@@ -87,6 +108,7 @@ final class SpaceModel: ObservableObject {
                 DispatchQueue.main.async {
                     self.message = "Monitor unavailable: \(error.localizedDescription)"
                     self.warning = false
+                    self.reading = nil
                     self.finish()
                 }
             }
@@ -104,6 +126,13 @@ final class SpaceModel: ObservableObject {
 
 struct FreeSpaceView: View {
     @ObservedObject var model: SpaceModel
+    @State private var baseline: FreeSpaceReading?
+    @State private var savingBaseline = false
+    @State private var selectingFolder = false
+    @State private var reviewFolder: SpringCleaningRequest?
+    @State private var reviewError: String?
+    @State private var cleaningWorker = ListingWorker()
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(model.capacity).font(.headline)
@@ -118,8 +147,46 @@ struct FreeSpaceView: View {
                 Button("Snooze 1 day") { model.action("snooze", value: UInt64(Date().timeIntervalSince1970) + 86400) }
                 Button("Disable") { model.action("disable") }
                 Button("Enable") { model.action("enable") }
-                Button("Clear history") { model.action("clear") }
+                Button("Clear history") {
+                    baseline = nil
+                    model.action("clear")
+                }
             }.disabled(model.busy)
+            if let baseline, let reading = model.reading, !model.busy {
+                Text(reading.change(from: baseline)).textSelection(.enabled)
+                Text("Moving files into Recovery on the same volume keeps them on that volume.")
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("Review a Folder…") {
+                    reviewError = nil
+                    selectingFolder = true
+                }
+                Button(baseline == nil ? "Measure Free Space Baseline" : "Reset Free Space Baseline") {
+                    savingBaseline = true
+                    model.sample()
+                }.disabled(model.busy)
+            }
+            if let reviewError { Text(reviewError).foregroundStyle(.secondary).textSelection(.enabled) }
         }.padding().frame(minWidth: 520, minHeight: 160)
+        .onChange(of: model.busy) { busy in
+            guard !busy, savingBaseline else { return }
+            baseline = model.reading
+            savingBaseline = false
+        }
+        .fileImporter(isPresented: $selectingFolder, allowedContentTypes: [.folder]) { result in
+            do {
+                let folder = try result.get()
+                guard let path = folder.withUnsafeFileSystemRepresentation({ $0.map { Data(bytes: $0, count: strlen($0)) } }) else {
+                    throw CocoaError(.fileReadInvalidFileName)
+                }
+                reviewFolder = SpringCleaningRequest(root: path)
+            } catch {
+                reviewError = error.localizedDescription
+            }
+        }
+        .sheet(item: $reviewFolder) { request in
+            SpringCleaningSheet(request: request, worker: cleaningWorker)
+        }
     }
 }

@@ -113,6 +113,68 @@ fn copies_a_file_without_changing_the_source() -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn copy_keeps_native_extended_attributes() -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let tree = tempfile::tempdir()?;
+    let source = tree.path().join("source.txt");
+    let destination = tree.path().join("copy.txt");
+    fs::write(&source, b"contents")?;
+    let attributes = [
+        (
+            c"com.apple.quarantine",
+            b"0001;00000000;PairFinderTest;".as_slice(),
+        ),
+        (c"org.pairfinder.test.note", b"retained".as_slice()),
+    ];
+    let original = fs::File::open(&source)?;
+    for (name, value) in attributes {
+        let result = unsafe {
+            libc::fsetxattr(
+                original.as_raw_fd(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+                0,
+            )
+        };
+        if result < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+
+    copy_file(&source, &destination, CollisionPolicy::Skip)?;
+    let copied = fs::File::open(destination)?;
+    for (name, expected) in attributes {
+        let mut bytes = [0; 256];
+        let size = unsafe {
+            libc::fgetxattr(
+                copied.as_raw_fd(),
+                name.as_ptr(),
+                bytes.as_mut_ptr().cast(),
+                bytes.len(),
+                0,
+                0,
+            )
+        };
+        if size < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let value = &bytes[..size as usize];
+        if name == c"com.apple.quarantine" {
+            let flags = value.split(|&byte| byte == b';').next().unwrap();
+            let flags = u16::from_str_radix(std::str::from_utf8(flags).unwrap(), 16).unwrap();
+            assert_ne!(flags & 1, 0);
+        } else {
+            assert_eq!(value, expected);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn collisions_skip_or_keep_both_without_changing_existing_files() -> std::io::Result<()> {
     let tree = tempfile::tempdir()?;
