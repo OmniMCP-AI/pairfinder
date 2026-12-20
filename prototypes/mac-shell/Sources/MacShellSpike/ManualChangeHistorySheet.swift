@@ -6,12 +6,13 @@ private struct ManualChange: Decodable, Identifiable {
     let id: String
     let source: String?
     let destination: String?
+    let recoveryRoot: String?
     let status: String
     let error: String?
 
     var detail: String? {
         switch status {
-        case "creating", "moving", "undoing": "Interrupted. Check the listed paths and Recovery before making another change."
+        case "creating", "moving", "undoing": "Interrupted. Check the listed paths before making another change."
         case "undone": "Undone"
         case "damaged": error ?? "Damaged record"
         default: nil
@@ -40,6 +41,9 @@ struct ManualChangeHistorySheet: View {
                             Text(item.destination ?? item.id)
                             if let source = item.source {
                                 Text("From \(source)").foregroundStyle(.secondary)
+                            }
+                            if let recoveryRoot = item.recoveryRoot {
+                                Text("Recovery folder \(recoveryRoot)").foregroundStyle(.secondary)
                             }
                             if let detail = item.detail {
                                 Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -72,7 +76,9 @@ struct ManualChangeHistorySheet: View {
     private func load() {
         submit([Data("history".utf8)]) { result in
             do {
-                items = try JSONDecoder().decode([ManualChange].self, from: result.get())
+                let decoder = JSONDecoder()
+                decoder.keyDecodingStrategy = .convertFromSnakeCase
+                items = try decoder.decode([ManualChange].self, from: result.get())
             } catch {
                 items = nil
                 message = error.localizedDescription

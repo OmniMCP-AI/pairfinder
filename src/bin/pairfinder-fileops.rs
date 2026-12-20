@@ -79,6 +79,7 @@ fn journal_operation(args: &[std::ffi::OsString], journal: &OperationJournal) ->
                         "id": item.id,
                         "source": item.source.as_deref().map(Path::to_string_lossy),
                         "destination": item.destination.as_deref().map(Path::to_string_lossy),
+                        "recovery_root": item.recovery_root.as_deref().map(Path::to_string_lossy),
                         "status": item.status,
                         "error": item.error,
                     })

@@ -38,6 +38,7 @@ pub struct HistoryItem {
     pub id: String,
     pub source: Option<PathBuf>,
     pub destination: Option<PathBuf>,
+    pub recovery_root: Option<PathBuf>,
     pub status: OperationStatus,
     pub error: Option<String>,
 }
@@ -137,6 +138,8 @@ struct Record {
     source_directory: Option<Identity>,
     destination_directory: Identity,
     file: Option<FileState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery_root: Option<Vec<u8>>,
     status: OperationStatus,
 }
 
@@ -292,6 +295,9 @@ impl OperationJournal {
                         id: id.to_owned(),
                         source,
                         destination: Some(destination),
+                        recovery_root: record
+                            .recovery_root
+                            .map(|root| std::ffi::OsString::from_vec(root).into()),
                         status: record.status,
                         error: None,
                     }
@@ -300,6 +306,7 @@ impl OperationJournal {
                     id: id.to_owned(),
                     source: None,
                     destination: None,
+                    recovery_root: None,
                     status: OperationStatus::Damaged,
                     error: Some(error.to_string()),
                 },
@@ -350,6 +357,7 @@ impl OperationJournal {
                 source_directory: Some(Identity::of(&fstat(&source_dir)?)),
                 destination_directory: Identity::of(&fstat(&destination_dir)?),
                 file: Some(before),
+                recovery_root: None,
                 status: OperationStatus::Moving,
             };
             self.save(&id, &record, false)?;
@@ -411,6 +419,7 @@ impl OperationJournal {
                 source_directory: None,
                 destination_directory: parent_identity.clone(),
                 file: None,
+                recovery_root: None,
                 status: OperationStatus::Creating,
             };
             self.save(&id, &record, false)?;
@@ -545,6 +554,7 @@ impl OperationJournal {
         kind: CreationKind,
         recovery: &Recovery,
     ) -> io::Result<PathBuf> {
+        self.protect(recovery.root())?;
         let (parent, name) = split_open(&destination)?;
         let expected = record
             .file
@@ -555,6 +565,7 @@ impl OperationJournal {
             return Err(io::Error::other("created item changed since the operation"));
         }
         record.status = OperationStatus::Undoing;
+        record.recovery_root = Some(recovery.root().as_os_str().as_bytes().to_vec());
         self.save(id, &record, true)?;
         match recovery.move_item_checked(&destination, |parent, item| {
             require_directory_identity(parent, &record.destination_directory)?;
@@ -564,7 +575,17 @@ impl OperationJournal {
             }
             kind.check_empty(item, &state)
         }) {
-            Ok(_) => record.status = OperationStatus::Undone,
+            Ok(_) => {
+                #[cfg(test)]
+                if self.interrupt_after_change {
+                    return Err(creation_uncertain(
+                        id,
+                        &destination,
+                        io::Error::other("simulated interruption after moving to Recovery"),
+                    ));
+                }
+                record.status = OperationStatus::Undone;
+            }
             Err(error)
                 if error
                     .get_ref()
@@ -574,6 +595,7 @@ impl OperationJournal {
             }
             Err(error) => {
                 record.status = OperationStatus::Ready;
+                record.recovery_root = None;
                 self.save(id, &record, true)?;
                 return Err(error);
             }
@@ -735,6 +757,7 @@ fn require_directory_identity(dir: &File, expected: &Identity) -> io::Result<()>
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::unix::fs::DirBuilderExt;
 
     #[test]
     fn creation_interrupted_before_completion_requires_inspection_after_reopen() -> io::Result<()> {
@@ -757,6 +780,42 @@ mod tests {
         assert_eq!(items[0].destination.as_ref(), Some(&destination));
         assert!(reopened.undo(&items[0].id, |_| Ok(())).is_err());
         assert_eq!(fs::read(&destination)?, b"");
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_creation_undo_remembers_recovery_after_reopen() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().canonicalize()?;
+        let journal_path = root.join("history");
+        let destination = root.join("notes");
+        let recovery_path = root.join("recovery");
+        fs::DirBuilder::new().mode(0o700).create(&recovery_path)?;
+        let recovery = Recovery::open(&recovery_path)?;
+        let mut journal = OperationJournal::open(&journal_path)?;
+        journal.create_empty_file(&destination, CollisionPolicy::Skip)?;
+        let id = journal.items()?.remove(0).id;
+        journal.interrupt_after_change = true;
+        assert!(journal
+            .undo_with_recovery(&id, &recovery, |_| Ok(()))
+            .is_err());
+        drop(journal);
+        drop(recovery);
+
+        let reopened = OperationJournal::open(&journal_path)?;
+        let record = reopened.items()?.remove(0);
+        assert_eq!(record.status, OperationStatus::Undoing);
+        assert_eq!(record.destination.as_ref(), Some(&destination));
+        assert_eq!(record.recovery_root.as_ref(), Some(&recovery_path));
+        let recovery = Recovery::open(record.recovery_root.unwrap())?;
+        assert!(reopened
+            .undo_with_recovery(&id, &recovery, |_| Ok(()))
+            .is_err());
+        let items = recovery.items()?;
+        assert_eq!(items.len(), 1);
+        assert!(!destination.exists());
+        recovery.restore(&items[0].id, &destination)?;
+        assert_eq!(fs::read(destination)?, b"");
         Ok(())
     }
 

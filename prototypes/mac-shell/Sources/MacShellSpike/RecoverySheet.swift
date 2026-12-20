@@ -164,7 +164,7 @@ struct RecoverySheet: View {
         .sheet(isPresented: $historyOpen, onDismiss: {
             if root != nil { load() }
         }) {
-            ManualChangeHistorySheet(recoveryRoot: root, onFileChange: onFileChange)
+            ManualChangeHistorySheet(recoveryRoot: records == nil ? nil : root, onFileChange: onFileChange)
         }
         .onAppear {
             visible = true

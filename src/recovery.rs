@@ -311,6 +311,10 @@ fn reject_extended_acl(dir: &File) -> io::Result<()> {
 }
 
 impl Recovery {
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     fn check_root(&self) -> io::Result<()> {
         let current = open_dir(&self.root).and_then(|dir| dir.metadata());
         let pinned = private_directory_metadata(&self.dir)?;
