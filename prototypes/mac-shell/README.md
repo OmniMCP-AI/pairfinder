@@ -143,13 +143,14 @@ sparse file using both its logical size and its allocated bytes.
 
 For questions about file contents, switch to **Folder Text**, select **Allow
 Folder**, and ask a specific question such as “When is the launch?” PairFinder
-indexes UTF-8 Markdown, plain text, embedded PDF text, Word (.docx) body text,
-and CSV rows in the displayed folder and its subfolders.
+indexes UTF-8 Markdown, plain text, embedded PDF text, Word (.docx) and
+OpenDocument Text (.odt) body text, and CSV rows in the displayed folder and its
+subfolders.
 It reuses unchanged text in memory and checks current access and file changes
 on each question. Answers quote matching lines. Click a citation to reopen its
 surrounding lines. A PDF citation includes the page and the line within its
-extracted text. A Word citation gives the line in the extracted body text. If
-the source changed, ask again for a current citation. The
+extracted text. Word and OpenDocument citations give the line in the extracted
+body text. If the source changed, ask again for a current citation. The
 answer shows possible conflicting values for the same field, unreadable items,
 and incomplete coverage. Searches skip hidden entries, links and other volumes,
 and cap the files, bytes and depth inspected.
@@ -167,6 +168,11 @@ in tables. PairFinder reads the package locally and reports unsupported or
 omitted content, such as headers, footnotes, comments, and embedded objects.
 It reads up to 4 MiB per package, 1 MiB of body XML, and retains up to 512 KiB
 of extracted text. Word line numbers refer to that extracted text.
+
+OpenDocument questions use body paragraphs, headings, lists, and visible local
+sections. PairFinder reports omissions such as tables, headers, footers, and
+linked sections. It reads up to 4 MiB per package and 1 MiB each of body and
+styles XML. It retains up to 512 KiB of extracted text.
 
 CSV questions use the first nonempty comma-delimited record as column headings.
 Citations identify the row and its physical line range, including records that
