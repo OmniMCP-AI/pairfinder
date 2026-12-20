@@ -109,6 +109,163 @@ fn publication_creates_a_new_page_and_protects_handwritten_edits_on_retries() {
 }
 
 #[test]
+fn refresh_previews_changed_and_removed_sources_without_writing() {
+    let fixture = tempfile::tempdir().unwrap();
+    let field_notes = fixture.path().join("Field notes.md");
+    let timeline = fixture.path().join("Timeline.md");
+    let vault = fixture.path().join("Vault");
+    let note = vault.join("Migration.md");
+    fs::create_dir(&vault).unwrap();
+    fs::write(&field_notes, "# Field notes\nThe pilot starts in April.\n").unwrap();
+    fs::write(&timeline, "# Rollout timeline\n").unwrap();
+    markdown(
+        Command::new(CLI)
+            .arg("publish")
+            .arg(&vault)
+            .args(["Migration.md", "Migration"])
+            .args([&field_notes, &timeline])
+            .output()
+            .unwrap(),
+    );
+    let original = fs::read(&note).unwrap();
+    fs::write(&field_notes, "# Field notes\nThe pilot starts in May.\n").unwrap();
+
+    let preview = markdown(
+        Command::new(CLI)
+            .arg("refresh")
+            .arg(&vault)
+            .args(["Migration.md", "Migration"])
+            .arg(&field_notes)
+            .output()
+            .unwrap(),
+    );
+    assert!(preview.contains("Changed:") && preview.contains("Field notes.md"));
+    assert!(preview.contains("Removed:") && preview.contains("Timeline.md"));
+    assert!(preview.contains("-> The pilot starts in April"));
+    assert!(preview.contains("+> The pilot starts in May"));
+    assert_eq!(fs::read(&note).unwrap(), original);
+    assert_eq!(fs::read_dir(&vault).unwrap().count(), 1);
+}
+
+#[test]
+fn refresh_saves_two_separate_revisions_with_handwritten_material() {
+    let fixture = tempfile::tempdir().unwrap();
+    let vault = fixture.path().join("Vault");
+    fs::create_dir(&vault).unwrap();
+    let source = fixture.path().join("Plan.md");
+    let removed = fixture.path().join("Old checklist.md");
+    fs::write(&source, "# April pilot\n").unwrap();
+    fs::write(&removed, "# Older checklist\n").unwrap();
+    markdown(
+        Command::new(CLI)
+            .arg("publish")
+            .arg(&vault)
+            .args(["Migration.md", "Migration"])
+            .args([&source, &removed])
+            .output()
+            .unwrap(),
+    );
+    let original = vault.join("Migration.md");
+    let published = fs::read_to_string(&original).unwrap();
+    let preface = "---\ntags: [field-work]\n---\n\n";
+    let handwritten = "\n## Handwritten\n\nAsk the field team first.\n";
+    let edited = format!("{preface}{published}{handwritten}");
+    fs::write(&original, &edited).unwrap();
+    fs::remove_file(&removed).unwrap();
+
+    for (prior, next, month) in [
+        ("Migration.md", "May.md", "May"),
+        ("May.md", "June.md", "June"),
+    ] {
+        let revision = format!("# {month} pilot\n");
+        fs::write(&source, &revision).unwrap();
+        let prior_note = fs::read(vault.join(prior)).unwrap();
+        let save = || {
+            Command::new(CLI)
+                .arg("refresh")
+                .arg(&vault)
+                .args([prior, "--save-as", next, "Migration"])
+                .args([&source, &removed])
+                .output()
+                .unwrap()
+        };
+        let report = markdown(save());
+        assert!(report.contains("Created"));
+        if month == "May" {
+            assert!(report.contains("Unavailable:") && report.contains("Old checklist.md"));
+        }
+        let new_note = fs::read_to_string(vault.join(next)).unwrap();
+        assert!(new_note.starts_with(preface));
+        assert!(new_note.ends_with(handwritten));
+        assert!(new_note.contains(&format!("{month} pilot")));
+        assert!(new_note.contains("Old checklist"));
+        assert!(!new_note.contains("Older checklist"));
+        assert_eq!(fs::read(vault.join(prior)).unwrap(), prior_note);
+        assert_eq!(fs::read_to_string(&source).unwrap(), revision);
+
+        let retry = save();
+        assert!(!retry.status.success());
+        assert!(String::from_utf8_lossy(&retry.stderr).contains("already exists"));
+        assert_eq!(fs::read_to_string(vault.join(next)).unwrap(), new_note);
+    }
+    assert_eq!(fs::read_to_string(&original).unwrap(), edited);
+    assert_eq!(fs::read_dir(&vault).unwrap().count(), 3);
+}
+
+#[test]
+fn refresh_surfaces_generated_section_edits_for_review_on_each_attempt() {
+    let fixture = tempfile::tempdir().unwrap();
+    let vault = fixture.path().join("Vault");
+    fs::create_dir(&vault).unwrap();
+    let note = vault.join("Migration.md");
+    let source = fixture.path().join("Field notes.md");
+    fs::write(&source, "# Field notes\nThe pilot starts in April.\n").unwrap();
+    markdown(
+        Command::new(CLI)
+            .arg("publish")
+            .arg(&vault)
+            .args(["Migration.md", "Migration"])
+            .arg(&source)
+            .output()
+            .unwrap(),
+    );
+    let edited = fs::read_to_string(&note).unwrap().replace(
+        "The pilot starts in April",
+        "Ask the field team before setting a date",
+    );
+    fs::write(&note, &edited).unwrap();
+
+    for month in ["May", "June"] {
+        fs::write(
+            &source,
+            format!("# Field notes\nThe pilot starts in {month}.\n"),
+        )
+        .unwrap();
+        let refresh = |options: &[&str]| {
+            Command::new(CLI)
+                .arg("refresh")
+                .arg(&vault)
+                .arg("Migration.md")
+                .args(options)
+                .arg("Migration")
+                .arg(&source)
+                .output()
+                .unwrap()
+        };
+        let report = markdown(refresh(&[]));
+        assert!(report.contains("Conflict:") && report.contains("handwritten edits"));
+        assert!(report.contains("-> Ask the field team before setting a date"));
+        assert!(report.contains(&format!("+> The pilot starts in {month}")));
+
+        let save = refresh(&["--save-as", "Proposed.md"]);
+        assert!(!save.status.success());
+        assert!(String::from_utf8_lossy(&save.stderr).contains("review the conflict"));
+        assert_eq!(fs::read_to_string(&note).unwrap(), edited);
+        assert_eq!(fs::read_dir(&vault).unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn refuses_to_publish_over_links_or_outside_the_vault() {
     use std::os::unix::fs::symlink;
 

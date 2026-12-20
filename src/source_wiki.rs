@@ -1,16 +1,30 @@
 //! Build a topic from caller-selected local Markdown files.
 
-use std::collections::BTreeSet;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs;
-use std::io::{self, Write as _};
-use std::os::unix::fs::MetadataExt;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read as _, Write as _};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 const MAX_SOURCES: usize = 32;
 const MAX_HEADINGS: usize = 8;
 const MAX_EXCERPT_CHARS: usize = 240;
+const MAX_NOTE_BYTES: usize = 2 * 1024 * 1024;
+const GENERATED_START: &str = "<!-- pairfinder-wiki:v1";
+const GENERATED_END: &str = "<!-- /pairfinder-wiki -->";
+
+type SourceVersions = BTreeMap<String, Option<String>>;
+
+#[derive(Serialize, Deserialize)]
+struct Baseline {
+    generated_digest: String,
+    sources: SourceVersions,
+}
 
 /// Render source evidence from a bounded set of explicit paths. Callers must
 /// authorize the source paths and keep their ancestors under trusted control.
@@ -21,14 +35,74 @@ pub fn preview(topic: &str, sources: &[PathBuf]) -> io::Result<String> {
 /// Publish one new root-level note in a caller-authorized, trusted vault.
 /// The caller must protect the vault and its ancestors from untrusted changes.
 pub fn publish(topic: &str, sources: &[PathBuf], destination: &Path) -> io::Result<()> {
-    if destination
-        .extension()
-        .and_then(|extension| extension.to_str())
-        != Some("md")
-    {
-        return Err(invalid("Choose a new .md note in the vault."));
+    let (vault, identity) = vault_for(destination)?;
+    require_new_note(destination)?;
+    let page = render(topic, sources, Some((vault, identity)))?;
+    write_new_note(page, destination, vault, identity, "", "\n")
+}
+
+/// Compare an existing topic against an explicitly selected set of sources.
+/// An optional revision is created in the same vault and carries over edits
+/// outside the generated section. A conflict leaves both paths untouched.
+/// Paths must be caller-authorized and their ancestors under trusted control.
+pub fn refresh(
+    topic: &str,
+    sources: &[PathBuf],
+    note: &Path,
+    revision: Option<&Path>,
+) -> io::Result<String> {
+    let (vault, identity) = vault_for(note)?;
+    if let Some(revision) = revision {
+        if vault_for(revision)? != (vault, identity) {
+            return Err(invalid("Choose a revision filename in the same vault."));
+        }
+        require_new_note(revision)?;
     }
-    let vault = destination
+    let previous = read_note(note)?;
+    let page = render(topic, sources, Some((vault, identity)))?;
+    let mut report = String::new();
+    let Some(existing) = read_baseline(&previous) else {
+        if revision.is_some() {
+            return Err(invalid("This note has no usable PairFinder refresh baseline. Run refresh without --save-as to review the differences."));
+        }
+        report.push_str("This note has no usable PairFinder refresh baseline. Review the differences and merge by hand.\n");
+        append_comparison(&mut report, &previous, &page.markdown);
+        return Ok(report);
+    };
+    append_source_changes(&mut report, &existing.baseline.sources, &page.sources);
+    let current = existing.generated.replace("\r\n", "\n");
+    let conflict = digest(&current) != existing.baseline.generated_digest;
+    if conflict {
+        report.push_str("\nConflict: The generated section has handwritten edits. Review the diff before merging by hand.\n");
+    }
+    append_comparison(&mut report, &current, &page.markdown);
+    if let Some(revision) = revision {
+        if conflict {
+            return Err(invalid("The generated section has handwritten edits. Run refresh without --save-as to review the conflict."));
+        }
+        if read_note(note)? != previous {
+            return Err(io::Error::other(
+                "The original note changed during refresh. Review it again.",
+            ));
+        }
+        write_new_note(
+            page,
+            revision,
+            vault,
+            identity,
+            existing.before,
+            existing.after,
+        )?;
+        writeln!(report, "\nCreated {}", revision.display()).unwrap();
+    }
+    Ok(report)
+}
+
+fn vault_for(note: &Path) -> io::Result<(&Path, (u64, u64))> {
+    if note.extension().and_then(|extension| extension.to_str()) != Some("md") {
+        return Err(invalid("Choose a .md note in the vault."));
+    }
+    let vault = note
         .parent()
         .filter(|path| path.is_absolute())
         .ok_or_else(|| invalid("Choose an existing vault folder."))?;
@@ -36,30 +110,56 @@ pub fn publish(topic: &str, sources: &[PathBuf], destination: &Path) -> io::Resu
     if !original.is_dir() || vault.canonicalize()? != vault {
         return Err(invalid("Choose a resolved vault folder."));
     }
-    let conflict = || {
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!(
-                "{} already exists. Preview the updated topic, then choose a new filename or merge the changes by hand.",
-                destination.display()
-            ),
-        )
-    };
-    match fs::symlink_metadata(destination) {
-        Ok(_) => return Err(conflict()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
+    Ok((vault, (original.dev(), original.ino())))
+}
 
-    let vault_identity = (original.dev(), original.ino());
-    let page = render(topic, sources, Some((vault, vault_identity)))?;
+fn publication_conflict(destination: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!(
+            "{} already exists. Run refresh to review the topic, then choose a new filename or merge the changes by hand.",
+            destination.display()
+        ),
+    )
+}
+
+fn require_new_note(destination: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(destination) {
+        Ok(_) => Err(publication_conflict(destination)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn write_new_note(
+    page: TopicPage,
+    destination: &Path,
+    vault: &Path,
+    vault_identity: (u64, u64),
+    before: &str,
+    after: &str,
+) -> io::Result<()> {
     if !page.has_evidence {
         return Err(invalid(
             "The selected sources yielded no evidence. Run preview to see the evidence gaps.",
         ));
     }
+    let baseline = Baseline {
+        generated_digest: digest(&page.markdown),
+        sources: page.sources,
+    };
+    let metadata = serde_json::to_string(&baseline)?
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e");
+    let note = format!(
+        "{before}{GENERATED_START}\n{metadata}\n-->\n\n{}\n{GENERATED_END}{after}",
+        page.markdown
+    );
+    if note.len() > MAX_NOTE_BYTES {
+        return Err(invalid("A published note cannot exceed 2 MiB."));
+    }
     let mut staged = tempfile::NamedTempFile::new_in(vault)?;
-    staged.write_all(page.markdown.as_bytes())?;
+    staged.write_all(note.as_bytes())?;
     staged.as_file().sync_all()?;
     let current = fs::symlink_metadata(vault)?;
     if vault_identity != (current.dev(), current.ino()) {
@@ -69,7 +169,7 @@ pub fn publish(topic: &str, sources: &[PathBuf], destination: &Path) -> io::Resu
     }
     staged.persist_noclobber(destination).map_err(|error| {
         if error.error.kind() == io::ErrorKind::AlreadyExists {
-            conflict()
+            publication_conflict(destination)
         } else {
             error.error
         }
@@ -77,9 +177,108 @@ pub fn publish(topic: &str, sources: &[PathBuf], destination: &Path) -> io::Resu
     Ok(())
 }
 
+fn read_note(path: &Path) -> io::Result<String> {
+    let expected = fs::symlink_metadata(path)?;
+    if !expected.is_file() {
+        return Err(invalid("Refresh requires a regular Markdown note."));
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let opened = file.metadata()?;
+    if (expected.dev(), expected.ino()) != (opened.dev(), opened.ino()) {
+        return Err(io::Error::other(
+            "The original note changed before reading.",
+        ));
+    }
+    let mut note = String::new();
+    file.take(MAX_NOTE_BYTES as u64 + 1)
+        .read_to_string(&mut note)?;
+    if note.len() > MAX_NOTE_BYTES {
+        return Err(invalid("Refresh supports notes up to 2 MiB."));
+    }
+    Ok(note)
+}
+
+struct PublishedNote<'a> {
+    baseline: Baseline,
+    generated: &'a str,
+    before: &'a str,
+    after: &'a str,
+}
+
+fn read_baseline(note: &str) -> Option<PublishedNote<'_>> {
+    let (before, payload) = note.split_once(GENERATED_START)?;
+    let (metadata, content) = payload.split_once("-->")?;
+    let (body, after) = content.split_once(GENERATED_END)?;
+    let body = body
+        .strip_prefix("\n\n")
+        .or_else(|| body.strip_prefix("\r\n\r\n"))?;
+    let body = body
+        .strip_suffix("\r\n")
+        .or_else(|| body.strip_suffix('\n'))?;
+    Some(PublishedNote {
+        baseline: serde_json::from_str(metadata).ok()?,
+        generated: body,
+        before,
+        after,
+    })
+}
+
+fn digest(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+fn append_source_changes(report: &mut String, previous: &SourceVersions, current: &SourceVersions) {
+    report.push_str("Source changes\n");
+    let paths: BTreeSet<_> = previous.keys().chain(current.keys()).collect();
+    for path in paths {
+        let status = match (previous.get(path), current.get(path)) {
+            (None, Some(_)) => "Added",
+            (Some(_), None) => "Removed",
+            (Some(Some(_)), Some(None)) => "Unavailable",
+            (Some(None), Some(Some(_))) => "Available",
+            (Some(before), Some(after)) if before != after => "Changed",
+            _ => continue,
+        };
+        writeln!(report, "- {status}: {}", path.escape_debug()).unwrap();
+    }
+    if previous == current {
+        report.push_str("No selected source changes.\n");
+    }
+}
+
+fn append_comparison(report: &mut String, previous: &str, current: &str) {
+    if previous == current {
+        report.push_str("\nNo changes in generated evidence.\n");
+        return;
+    }
+    let deadline = Instant::now() + Duration::from_millis(crate::text_diff::ALIGNMENT_MILLISECONDS);
+    let diff = similar::TextDiff::configure()
+        .deadline(deadline)
+        .diff_lines(previous, current);
+    if Instant::now() >= deadline {
+        report.push_str(
+            "\nThe comparison exceeded its time limit. Run preview to see the revised evidence.\n",
+        );
+        return;
+    }
+    let diff = diff
+        .unified_diff()
+        .header("current evidence", "revised evidence")
+        .to_string();
+    report.push('\n');
+    report.extend(
+        diff.chars()
+            .filter(|character| !character.is_control() || matches!(character, '\n' | '\t')),
+    );
+}
+
 struct TopicPage {
     markdown: String,
     has_evidence: bool,
+    sources: SourceVersions,
 }
 
 fn render(
@@ -114,6 +313,7 @@ fn render(
     );
     let mut gaps = String::new();
     let mut has_evidence = false;
+    let mut versions = SourceVersions::new();
     for source in sources {
         // Resolving symlinks can preserve alternate path spellings on macOS.
         if vault.is_some_and(|(vault, identity)| {
@@ -143,6 +343,7 @@ fn render(
         };
         match result {
             Ok(text) => {
+                versions.insert(path.to_owned(), Some(digest(&text)));
                 let name = plain(
                     source
                         .file_name()
@@ -152,7 +353,10 @@ fn render(
                 let label = format!("[{name}]({})", file_uri(path));
                 has_evidence |= append_evidence(&mut markdown, &mut gaps, &label, &text);
             }
-            Err(error) => writeln!(gaps, "- {} — {}", plain(path), plain(&error)).unwrap(),
+            Err(error) => {
+                versions.insert(path.to_owned(), None);
+                writeln!(gaps, "- {} — {}", plain(path), plain(&error)).unwrap();
+            }
         }
     }
     markdown.push_str("\n## Inferred relationships\n\nNo relationships were evaluated.\n");
@@ -163,6 +367,7 @@ fn render(
     Ok(TopicPage {
         markdown,
         has_evidence,
+        sources: versions,
     })
 }
 

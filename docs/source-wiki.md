@@ -22,9 +22,35 @@ hash-prefixed headings and one sample line per source. It marks uncovered materi
 skipped sources under **Evidence gaps**. Publication requires at least one usable heading
 or excerpt and reads the current source contents.
 
-After a source changes, preview the topic again. Publishing to the same filename reports
-a conflict, including after handwritten edits. Publish the updated topic to a new note for
-comparison, or merge the changes into the old note by hand.
+## Refresh a published topic
+
+Pass the published note and the files you want to use for the next revision. The
+refresh prints which sources changed, which fell out of the selection, and which
+became unavailable. It also shows a diff of the generated Markdown.
+
+```sh
+target/debug/pairfinder-wiki refresh "./Research vault" "Pilot migration.md" \
+  "Pilot migration" "notes/Field notes.md" "notes/Timeline.md"
+```
+
+To save a revision, add `--save-as` with a new filename. Use that file as the
+starting note for the next refresh.
+
+```sh
+target/debug/pairfinder-wiki refresh "./Research vault" "Pilot migration.md" \
+  --save-as "Pilot migration revised.md" \
+  "Pilot migration" "notes/Field notes.md" "notes/Timeline.md"
+```
+
+Write personal notes after the `<!-- /pairfinder-wiki -->` comment or put
+frontmatter before the `<!-- pairfinder-wiki:v1` comment in the Markdown source.
+The revision carries both areas over as written. It leaves the original page and
+sources intact. Edits inside the generated section are flagged in the preview and
+require a manual merge. Saving also requires at least one source with usable evidence.
+
+For pages published before revision tracking was available, refresh shows a diff
+for manual review. To start tracking from those pages, publish a new note and
+copy over the handwritten material.
 
 ## Graphify evaluation
 
@@ -38,7 +64,6 @@ The photo-editing notes formed their own connected component.
 [Graphify 0.8.14 documentation](https://pypi.org/project/graphifyy/0.8.14/)
 
 In two direct exporter refreshes with updated inputs, the exporter replaced the
-handwritten additions in a generated note. PairFinder's create-only workflow
-keeps the existing note and lets users preview revised evidence or publish a
-separate version. Direct Graphify integration and automated conflict comparison
-remain open in [issue #33](https://github.com/OmniMCP-AI/pairfinder/issues/33).
+handwritten additions in a generated note. PairFinder previews conflicts and
+saves revisions to a new filename. The published topic uses evidence from the
+selected files. Direct Graphify integration remains a separate step.
