@@ -61,6 +61,7 @@ public enum ExternalHarness {
             guard !used, !revoked else { throw Failure.revoked }
             used = true
             guard ExecutableIdentity(executable) == identity else { throw Failure.invalidExecutable }
+            try Task.checkCancellation()
             let task = Task { [executable, payload, selection] in
                 let reply = try await ExternalHarness.execute(executable, payload: Data(payload.utf8))
                 return try ExternalHarness.proposal(from: reply, selection: selection)
