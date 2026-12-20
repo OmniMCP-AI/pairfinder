@@ -7,6 +7,13 @@ func check(_ condition: @autoclosure () -> Bool, _ message: String) throws {
 }
 
 func runChecks() throws {
+    let nonUTF8 = Data([47, 116, 109, 112, 47, 255])
+    var navigation = PaneNavigation(path: "/tmp")
+    navigation.open(rawPath: nonUTF8)
+    navigation.back()
+    try check(navigation.path == "/tmp", "back did not restore the previous path")
+    navigation.forward()
+    try check(navigation.rawPath == nonUTF8, "history lost non-UTF-8 path bytes")
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pairfinder-worker-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -17,6 +24,13 @@ func runChecks() throws {
     let first = ListingWorker()
     let second = ListingWorker()
     defer { first.cancel(); second.cancel() }
+    var rawArgumentPassed = false
+    first.submit(executable: "/bin/echo", rawPath: nonUTF8) { result in
+        if case .success(let data) = result { rawArgumentPassed = data == nonUTF8 + Data([10]) }
+    }
+    let rawDeadline = Date().addingTimeInterval(5)
+    while !rawArgumentPassed && Date() < rawDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    try check(rawArgumentPassed, "listing process did not receive raw path bytes")
     var obsolete = false
     var independent = false
     var replacement = false
