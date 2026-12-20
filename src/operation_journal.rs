@@ -24,7 +24,7 @@ use crate::{
     MoveOutcome,
 };
 use rustix::fs::{
-    flock, fstat, fsync, lstat, mkdirat, openat, renameat, renameat_with, stat, statat, unlinkat,
+    flock, fstat, fsync, lstat, mkdirat, openat, renameat, renameat_with, statat, unlinkat,
     AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, Stat,
 };
 use rustix::io::Errno;
@@ -90,19 +90,23 @@ struct CopyIdentity {
     entry: Identity,
     #[cfg(target_os = "macos")]
     birth_time: (i64, i64),
+    #[cfg(target_os = "macos")]
+    volume: Option<[u32; 4]>,
 }
 
 impl CopyIdentity {
-    fn of(stat: &Stat) -> Self {
+    fn of(_file: &File, stat: &Stat) -> Self {
         Self {
             entry: Identity::of(stat),
             #[cfg(target_os = "macos")]
             birth_time: (stat.st_birthtime, stat.st_birthtime_nsec),
+            #[cfg(target_os = "macos")]
+            volume: crate::local_volume::uuid(_file).ok(),
         }
     }
 
-    fn check(&self, stat: &Stat, kind: FileType, item: &str) -> io::Result<()> {
-        if FileType::from_raw_mode(stat.st_mode) != kind || Self::of(stat) != *self {
+    fn check(&self, file: &File, stat: &Stat, kind: FileType, item: &str) -> io::Result<()> {
+        if FileType::from_raw_mode(stat.st_mode) != kind || Self::of(file, stat) != *self {
             return Err(io::Error::other(format!(
                 "The {item} was replaced since the copy review opened. Open a new review."
             )));
@@ -121,18 +125,12 @@ pub struct ManualCopyReview {
 
 impl ManualCopyReview {
     pub fn capture(source: &Path, destination_folder: &Path) -> io::Result<Self> {
-        let source = lstat(source)?;
-        let destination_folder = stat(destination_folder)?;
-        if FileType::from_raw_mode(source.st_mode) != FileType::RegularFile
-            || FileType::from_raw_mode(destination_folder.st_mode) != FileType::Directory
-        {
-            return Err(io::Error::other(
-                "Copy requires an accessible regular file and destination folder.",
-            ));
-        }
+        let (input, source) = open_review_copy_input(source)?;
+        let directory = open_dir(&destination_folder.canonicalize()?)?;
+        let destination_folder = fstat(&directory)?;
         Ok(Self {
-            source: CopyIdentity::of(&source),
-            destination_folder: CopyIdentity::of(&destination_folder),
+            source: CopyIdentity::of(&input, &source),
+            destination_folder: CopyIdentity::of(&directory, &destination_folder),
         })
     }
 
@@ -155,6 +153,23 @@ impl ManualCopyReview {
             Some(self),
         )
     }
+}
+
+fn open_review_copy_input(source: &Path) -> io::Result<(File, Stat)> {
+    let expected = lstat(source)?;
+    if FileType::from_raw_mode(expected.st_mode) != FileType::RegularFile {
+        return Err(io::Error::other("Choose an accessible regular file."));
+    }
+    let input = open_copy_input(source)?;
+    let opened = fstat(&input)?;
+    if FileType::from_raw_mode(opened.st_mode) != FileType::RegularFile
+        || Identity::of(&opened) != Identity::of(&expected)
+    {
+        return Err(io::Error::other(
+            "The source file changed. Open a new copy review.",
+        ));
+    }
+    Ok((input, opened))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1019,8 +1034,9 @@ fn copy_regular_file(
     if let Some(review) = review {
         review
             .source
-            .check(&input_stat, FileType::RegularFile, "source file")?;
+            .check(&input, &input_stat, FileType::RegularFile, "source file")?;
         review.destination_folder.check(
+            &parent,
             &fstat(&parent)?,
             FileType::Directory,
             "destination folder",
@@ -1042,11 +1058,22 @@ fn copy_regular_file(
         return Err(io::Error::other("source changed while copying"));
     }
     finish_staged_file(&staged, before.mode)?;
-    let revalidate_source = |_: &File| {
+    let revalidate_review = |_: &File| {
         if let Some(review) = review {
-            review
-                .source
-                .check(&lstat(source)?, FileType::RegularFile, "source file")?;
+            let (selected, selected_state) = open_review_copy_input(source)?;
+            review.source.check(
+                &selected,
+                &selected_state,
+                FileType::RegularFile,
+                "source file",
+            )?;
+            let directory = open_dir(destination.parent().unwrap())?;
+            review.destination_folder.check(
+                &directory,
+                &fstat(&directory)?,
+                FileType::Directory,
+                "destination folder",
+            )?;
         }
         Ok(())
     };
@@ -1060,7 +1087,7 @@ fn copy_regular_file(
             directory: stage.directory.as_fd(),
             entry: FileState::of(&fstat(&staged)?)?,
             tree: None,
-            revalidate: review.map(|_| &revalidate_source as _),
+            revalidate: review.map(|_| &revalidate_review as _),
         },
         cancelled,
     )

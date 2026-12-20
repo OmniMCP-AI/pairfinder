@@ -493,6 +493,10 @@ From a row, choose **Rename**, **Copy to Other Pane**, or **Move to Other Pane**
 Select multiple regular files or folders to edit their names with **Rename Items**.
 Leave a name alone to omit that item from the batch. You can also select multiple rows to
 copy or move them to the other pane. Choose **Skip** or **Keep Both** for collisions.
+Single-file **Skip** and **Keep Both** copies check the source and destination
+folder identities from the review. This includes the volume UUID when macOS
+provides one. When a reviewed path has been replaced, open a new copy review.
+In-place changes to the file before confirmation remain eligible.
 Moves and renames check the reviewed item's identity before submitting the change.
 If the item has disappeared or been replaced, that step reports the change and
 leaves the current occupant in place.
