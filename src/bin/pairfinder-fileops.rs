@@ -1,12 +1,16 @@
 //! Draft adapter for direct, user-selected local file operations.
 
+#[cfg(not(unix))]
+use pairfinder_core::copy_file;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use pairfinder_core::operation_journal::{
     capture_rename_source, copy_folder, protect_journal_path, review_rename, OperationJournal,
 };
+#[cfg(unix)]
+use pairfinder_core::{copy_file_with_cancellation, CopyCancelled};
 use pairfinder_core::{
-    copy_file, create_empty_file, create_folder, move_item, CollisionPolicy, CopyOutcome,
-    CreateOutcome, MoveOutcome,
+    create_empty_file, create_folder, move_item, CollisionPolicy, CopyOutcome, CreateOutcome,
+    MoveOutcome,
 };
 mod local_destination;
 
@@ -29,6 +33,10 @@ pairfinder-fileops --journal DIR rename-reviewed SOURCE DESTINATION REVIEW
 pairfinder-fileops --journal DIR history
 pairfinder-fileops --journal DIR undo ID [RECOVERY]
 pairfinder-fileops --protect-journal DIR COMMAND ...
+
+On Unix, use copy --cancel-stdin --skip|--keep-both SOURCE DESTINATION
+with a dedicated stdin pipe. Writing a byte or closing the pipe requests
+cancellation for regular file copies until publication begins.
 
 Draft adapter for direct local operations. Use paths you are authorized to
 change and keep protected locations out of the request. A private journal
@@ -225,6 +233,16 @@ fn operation(
     let [action, policy, paths @ ..] = args else {
         return Err(invalid());
     };
+    #[cfg(unix)]
+    let (policy, paths, cancelled): (_, _, Option<&dyn Fn() -> bool>) =
+        if action == "copy" && policy == "--cancel-stdin" {
+            let [policy, paths @ ..] = paths else {
+                return Err(invalid());
+            };
+            (policy, paths, Some(&cancel_requested))
+        } else {
+            (policy, paths, None)
+        };
     let policy = match policy.to_str() {
         Some("--skip") => CollisionPolicy::Skip,
         Some("--keep-both") => CollisionPolicy::KeepBoth,
@@ -274,6 +292,11 @@ fn operation(
             let destination = validate(Path::new(destination))?;
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if std::fs::symlink_metadata(source)?.is_dir() {
+                if cancelled.is_some() {
+                    return Err(io::Error::other(
+                        "Cancellable Copy requires a regular file.",
+                    ));
+                }
                 let source = validate(Path::new(source))?;
                 let outcome = match journal {
                     Some(JournalMode::Record(journal)) => {
@@ -295,18 +318,33 @@ fn operation(
                     protect_journal_path(root, &std::path::absolute(source)?)?;
                 }
                 warn();
+                #[cfg(unix)]
+                return copy_file_with_cancellation(source, &destination, policy, cancelled);
+                #[cfg(not(unix))]
                 copy_file(source, &destination, policy)
             };
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             let outcome = match journal {
-                Some(JournalMode::Record(journal)) => {
-                    journal.copy_file(&std::path::absolute(source)?, &destination, policy)?
-                }
-                _ => unrecorded_copy()?,
+                Some(JournalMode::Record(journal)) => journal.copy_file_with_cancellation(
+                    &std::path::absolute(source)?,
+                    &destination,
+                    policy,
+                    cancelled,
+                ),
+                _ => unrecorded_copy(),
             };
             #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-            let outcome = unrecorded_copy()?;
-            match outcome {
+            let outcome = unrecorded_copy();
+            #[cfg(unix)]
+            if let Err(error) = &outcome {
+                if error
+                    .get_ref()
+                    .is_some_and(|error| error.is::<CopyCancelled>())
+                {
+                    return write_outcome("cancelled", destination);
+                }
+            }
+            match outcome? {
                 CopyOutcome::Copied(path) => ("copied", path),
                 CopyOutcome::Skipped(path) => ("skipped", path),
             }
@@ -333,6 +371,18 @@ fn operation(
         _ => return Err(invalid()),
     };
     write_outcome(status, path)
+}
+
+#[cfg(unix)]
+fn cancel_requested() -> bool {
+    let mut descriptor = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ready = unsafe { libc::poll(&mut descriptor, 1, 0) };
+    ready > 0
+        && descriptor.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

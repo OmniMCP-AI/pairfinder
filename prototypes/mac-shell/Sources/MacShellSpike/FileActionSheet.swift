@@ -42,10 +42,12 @@ struct FileAction: Identifiable {
 
     func submit(
         name: Data, keepBoth: Bool, recordUndo: Bool = false, journal: URL? = nil,
-        batch: (id: UUID, step: Int)? = nil, on worker: ListingWorker,
+        batch: (id: UUID, step: Int)? = nil, cancelInput: Pipe? = nil, on worker: ListingWorker,
         completion: @escaping (Result<FileActionResult, Error>) -> Void
     ) {
-        var arguments = [Data(kind.rawValue.utf8), Data((keepBoth ? "--keep-both" : "--skip").utf8)]
+        var arguments = [Data(kind.rawValue.utf8)]
+        if cancelInput != nil { arguments.append(Data("--cancel-stdin".utf8)) }
+        arguments.append(Data((keepBoth ? "--keep-both" : "--skip").utf8))
         if let source { arguments.append(source) }
         arguments.append(destination(named: name))
         let perform = { [arguments] in
@@ -57,7 +59,7 @@ struct FileAction: Identifiable {
                     ])
                 }
                 try FileOperations.submit(worker: worker, arguments: arguments, withHistory: recordUndo,
-                                          journal: journal, batch: batch) { result in
+                                          journal: journal, batch: batch, input: cancelInput) { result in
                     completion(Result { try JSONDecoder().decode(FileActionResult.self, from: result.get()) })
                 }
             } catch {
@@ -79,7 +81,8 @@ struct FileAction: Identifiable {
 enum FileOperations {
     static func submit(
         worker: ListingWorker, arguments: [Data], withHistory: Bool = true, journal: URL? = nil,
-        batch: (id: UUID, step: Int)? = nil, completion: @escaping (Result<Data, Error>) -> Void
+        batch: (id: UUID, step: Int)? = nil, input: Pipe? = nil,
+        completion: @escaping (Result<Data, Error>) -> Void
     ) throws {
         let manager = FileManager.default
         let executable = AdapterLocator.executable("pairfinder-fileops", override: "PAIRFINDER_FILEOPS")
@@ -93,7 +96,7 @@ enum FileOperations {
             prefix += ["--batch", batch.id.uuidString, String(batch.step)]
         }
         worker.submit(executable: executable, arguments: prefix.map { Data($0.utf8) } + arguments,
-                      completion: completion)
+                      input: input, completion: completion)
     }
 
     static func journalURL() throws -> URL {
@@ -139,6 +142,8 @@ struct FileActionSheet: View {
     @State private var confirmReplacement = false
     @State private var recordUndo = true
     @State private var running = false
+    @State private var cancelInput: Pipe?
+    @State private var cancelling = false
     @State private var succeeded = false
     @State private var message: String?
     @State private var worker = ListingWorker()
@@ -176,18 +181,32 @@ struct FileActionSheet: View {
                     : "PairFinder will save the existing file in Recovery before publishing the copy.")
                     .foregroundStyle(.secondary)
             } else {
-            Toggle("Record undo", isOn: $recordUndo)
+                Toggle("Record undo", isOn: $recordUndo)
                     .disabled(running || succeeded)
                 Text(recordUndo
                     ? action.kind.undoDetail
                     : "PairFinder cannot undo this operation.")
                     .foregroundStyle(.secondary)
             }
-            if running { ProgressView("Working…") }
+            if running {
+                if cancelling {
+                    ProgressView("Cancelling copy…")
+                    Text("An unresponsive drive or share can delay cancellation.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ProgressView(cancelInput == nil ? "Working…" : "Copying…")
+                }
+            }
             if let message { Text(message).textSelection(.enabled) }
             HStack {
                 Spacer()
-                Button("Close") { dismiss() }.disabled(running)
+                if cancelInput != nil {
+                    Button("Cancel Copy", action: cancelCopy)
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(cancelling)
+                } else {
+                    Button("Close") { dismiss() }.disabled(running)
+                }
                 if collision == .replace {
                     Button("Review Replacement…", action: reviewReplacement)
                         .disabled(!validName || running || succeeded || recoveryRoot == nil)
@@ -201,6 +220,7 @@ struct FileActionSheet: View {
         .padding(16)
         .frame(minWidth: 430)
         .interactiveDismissDisabled(running)
+        .onDisappear(perform: cancelCopy)
         .alert("Replace this file?", isPresented: $confirmReplacement, presenting: replacementReview) { preview in
             Button("Cancel", role: .cancel) {}
             Button("Replace File", role: .destructive) { replace(preview) }
@@ -253,14 +273,31 @@ struct FileActionSheet: View {
         guard validName && !running && !succeeded else { return }
         running = true
         message = nil
-        action.submit(name: leaf, keepBoth: collision == .keepBoth, recordUndo: recordUndo, on: worker, completion: finish)
+        cancelInput = action.kind == .copy ? Pipe() : nil
+        action.submit(name: leaf, keepBoth: collision == .keepBoth, recordUndo: recordUndo,
+                      cancelInput: cancelInput, on: worker, completion: finish)
+    }
+
+    private func cancelCopy() {
+        guard let cancelInput, !cancelling else { return }
+        // Keep the writer open until the worker finishes so a request made before
+        // launch also reaches the helper through its input pipe.
+        try? cancelInput.fileHandleForWriting.write(contentsOf: Data([1]))
+        cancelling = true
     }
 
     private func finish(_ result: Result<FileActionResult, Error>) {
+        try? cancelInput?.fileHandleForWriting.close()
+        cancelInput = nil
+        cancelling = false
         running = false
         refresh()
         do {
             let response = try result.get()
+            if response.status == "cancelled" {
+                message = "Copy cancelled."
+                return
+            }
             message = "\(response.status.capitalized) \(response.displayPath)"
             succeeded = response.status != "skipped"
         } catch {

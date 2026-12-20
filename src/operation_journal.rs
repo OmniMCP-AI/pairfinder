@@ -19,8 +19,8 @@ pub use replacement::ReplacementConfirmation;
 use crate::recovery::{open_dir, private_directory_metadata, AmbiguousOutcome, Recovery};
 use crate::reviewed_copy::Stage;
 use crate::{
-    candidate_path, finish_staged_file, open_copy_input, stage_file_data, CollisionPolicy,
-    CopyOutcome, CreateOutcome, MoveOutcome,
+    candidate_path, check_copy_cancelled, finish_staged_file, open_copy_input,
+    stage_file_data_with_cancellation, CollisionPolicy, CopyOutcome, CreateOutcome, MoveOutcome,
 };
 use rustix::fs::{
     flock, fstat, fsync, mkdirat, openat, renameat, renameat_with, statat, unlinkat, AtFlags, Dir,
@@ -30,6 +30,7 @@ use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{self, Read};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -495,6 +496,19 @@ impl OperationJournal {
         destination: &Path,
         policy: CollisionPolicy,
     ) -> io::Result<CopyOutcome> {
+        self.copy_file_with_cancellation(source, destination, policy, None)
+    }
+
+    /// Copy a regular file with cooperative cancellation up to its exclusive publication.
+    /// Once published, finish recording Undo and report the actual result.
+    pub fn copy_file_with_cancellation(
+        &self,
+        source: &Path,
+        destination: &Path,
+        policy: CollisionPolicy,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> io::Result<CopyOutcome> {
+        check_copy_cancelled(cancelled)?;
         self.protect(source)?;
         self.protect(destination)?;
         let input = open_copy_input(source)?;
@@ -509,7 +523,7 @@ impl OperationJournal {
         }
         let stage = Stage::new(&parent)?;
         let staged = stage.create_data()?;
-        stage_file_data(&input, &staged)?;
+        stage_file_data_with_cancellation(&input, &staged, cancelled)?;
         let after = FileState::of(&fstat(&input)?)?;
         if before != after {
             return Err(io::Error::other("source changed while copying"));
@@ -521,11 +535,12 @@ impl OperationJournal {
             destination,
             policy,
             &parent,
-            &stage.directory,
-            CopyState {
+            StagedCopy {
+                directory: stage.directory.as_fd(),
                 entry: FileState::of(&fstat(&staged)?)?,
                 tree: None,
             },
+            cancelled,
         )
     }
 
@@ -879,7 +894,8 @@ impl OperationJournal {
     }
 }
 
-struct CopyState {
+struct StagedCopy<'a> {
+    directory: BorrowedFd<'a>,
     entry: FileState,
     tree: Option<[u8; 32]>,
 }
@@ -890,12 +906,13 @@ fn publish_copy(
     destination: &Path,
     policy: CollisionPolicy,
     parent: &File,
-    staged: &impl std::os::fd::AsFd,
-    state: CopyState,
+    staged: StagedCopy<'_>,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> io::Result<CopyOutcome> {
     let parent_path = destination.parent().unwrap();
     let parent_identity = Identity::of(&fstat(parent)?);
     for number in 1..=10_000 {
+        check_copy_cancelled(cancelled)?;
         let candidate = candidate_path(destination, number)?;
         if let Some(journal) = journal {
             journal.protect(&candidate)?;
@@ -913,12 +930,12 @@ fn publish_copy(
                 batch: journal.batch.clone(),
                 creation: None,
                 copy: true,
-                copy_tree: state.tree,
+                copy_tree: staged.tree,
                 source: Some(source.as_os_str().as_bytes().to_vec()),
                 destination: candidate.as_os_str().as_bytes().to_vec(),
                 source_directory: None,
                 destination_directory: parent_identity.clone(),
-                file: Some(state.entry.clone()),
+                file: Some(staged.entry.clone()),
                 recovery_root: None,
                 replacement: None,
                 replacement_recovery_id: None,
@@ -930,8 +947,15 @@ fn publish_copy(
             None
         };
         let publish = check_directory(parent_path, &parent_identity).and_then(|()| {
-            renameat_with(staged, "data", parent, name, RenameFlags::NOREPLACE)
-                .map_err(io::Error::from)
+            check_copy_cancelled(cancelled)?;
+            renameat_with(
+                staged.directory,
+                "data",
+                parent,
+                name,
+                RenameFlags::NOREPLACE,
+            )
+            .map_err(io::Error::from)
         });
         if let Err(error) = publish {
             if let Some((journal, id, _)) = pending {
@@ -952,12 +976,12 @@ fn publish_copy(
                     return Err(io::Error::other("simulated interruption after copy"));
                 }
                 let published = entry_state(parent, name)?;
-                let mut expected = state.entry.clone();
+                let mut expected = staged.entry.clone();
                 expected.changed = published.changed;
                 if published != expected {
                     return Err(io::Error::other("copied item changed during publication"));
                 }
-                fsync(staged)?;
+                fsync(staged.directory)?;
                 parent.sync_all()?;
                 check_directory(parent_path, &parent_identity)?;
                 if entry_state(parent, name)? != published {

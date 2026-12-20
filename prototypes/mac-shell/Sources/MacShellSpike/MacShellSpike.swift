@@ -308,7 +308,7 @@ private struct ShellView: View {
         let generation: Int
     }
     private struct SkillInspection: Identifiable {
-        let review: ThirdPartySkillReview
+        let review: SkillReview
         let replacing: ReviewedSkills.Entry?
 
         var id: UUID { review.id }
@@ -469,7 +469,8 @@ private struct ShellView: View {
                 Button("Review Folder…") {
                     cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath)
                 }
-                Button("Open Skill…", action: openCleaningSkill)
+                Button("Open Skill…") { openCleaningSkill() }
+                Button("Add Skill to Menu…") { openCleaningSkill(addToMenu: true) }
                 reviewedSkillMenu
                 Button("History…") { cleaningHistoryOpen = true }
             }
@@ -835,9 +836,7 @@ private struct ShellView: View {
                 ForEach(entries.filter(\.enabled)) { entry in
                     if let skill = entry.current.skill {
                         Button("Run \(skill.name)…") {
-                            cleaningRequest = SpringCleaningRequest(
-                                root: activeModel.navigation.rawPath, skill: skill, reviewedImport: true
-                            )
+                            cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath, skill: skill)
                         }
                     }
                 }
@@ -856,6 +855,9 @@ private struct ShellView: View {
                             Button(entry.enabled ? "Disable Menu Item" : "Enable Saved Menu Item") {
                                 changeReviewedSkills { $0.setEnabled(!entry.enabled, at: entry.id) }
                             }
+                            Button("Remove from Library") {
+                                changeReviewedSkills { $0.remove(at: entry.id) }
+                            }
                         }
                     }
                 }
@@ -872,30 +874,35 @@ private struct ShellView: View {
 
     private func reloadSkill(_ entry: ReviewedSkills.Entry) {
         do {
-            guard case .review(let review) = try SkillImport.open(from: entry.id) else {
-                throw ThirdPartySkillReview.CompatibilityError.format
-            }
+            let review = try SkillImport.inspect(from: entry.id)
             skillInspection = SkillInspection(review: review, replacing: entry)
         } catch { showSkillError(error) }
     }
 
-    private func openCleaningSkill() {
+    private func openCleaningSkill(addToMenu: Bool = false) {
         let root = activeModel.navigation.rawPath
         let panel = NSOpenPanel()
-        panel.title = "Open Skill"
-        panel.message = "Choose a local SKILL.md to inspect, test, or replay."
-        panel.prompt = "Open Skill"
+        panel.title = addToMenu ? "Add Skill to Menu" : "Open Skill"
+        panel.message = addToMenu
+            ? "Choose a local SKILL.md to inspect and try before enabling its menu item."
+            : "Choose a local SKILL.md to inspect or replay."
+        panel.prompt = "Open"
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
         panel.resolvesAliases = false
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             do {
-                switch try SkillImport.open(from: url) {
-                case .replay(let skill):
-                    cleaningRequest = SpringCleaningRequest(root: root, skill: skill)
-                case .review(let review):
+                if addToMenu {
+                    let review = try SkillImport.inspect(from: url)
                     skillInspection = SkillInspection(review: review, replacing: reviewedSkills[review.source])
+                } else {
+                    switch try SkillImport.open(from: url) {
+                    case .replay(let skill):
+                        cleaningRequest = SpringCleaningRequest(root: root, skill: skill)
+                    case .review(let review):
+                        skillInspection = SkillInspection(review: review, replacing: reviewedSkills[review.source])
+                    }
                 }
             } catch { showSkillError(error) }
         }

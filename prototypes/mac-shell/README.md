@@ -79,6 +79,11 @@ that pane. Use **Retry** when the location becomes available or choose
 **Open Home** to browse from your home folder. **Back** returns to the original
 path. The other pane and tabs remain usable.
 
+The packaged Mac app restored a named workspace after quitting and relaunching.
+With the left location temporarily unavailable, the right pane still showed its
+filtered listing. **Retry** restored the left listing and its saved filter after
+the folder returned.
+
 When macOS restores a window, PairFinder restores its open tabs, filters, groups,
 pins, active pane, and manual grouping choices.
 
@@ -103,6 +108,10 @@ volume, reports partial coverage, and can show the containing folder. Select a
 file before asking about its size. Organization opens the Spring Cleaning
 review. Set `PAIRFINDER_QUERY` to
 use a custom folder-query adapter path.
+
+The packaged app's offline Ask check returned the previous-month invoice and
+excluded a current-month invoice and a receipt. It also explained a selected
+sparse file using both its logical size and its allocated bytes.
 
 For questions about file contents, switch to **Folder Text**, select **Allow
 Folder**, and ask a specific question such as “When is the launch?” PairFinder
@@ -259,6 +268,11 @@ The imported review uses the currently selected folder's filenames and
 metadata to infer purpose, with no saved-purpose lookup. PairFinder accepts its
 own version 1 definitions and uses the built-in review adapter for playback.
 
+To add a portable skill to the menu, choose **Spring Cleaning → Add Skill to
+Menu…** and open its `SKILL.md`. Try it on the generated sample, then choose
+**Enable Menu Item**. Exporting creates the shareable definition on disk.
+Enabling saves a local copy for the menu.
+
 Open a third-party `SKILL.md` from the same menu to inspect its declarations and
 source text. PairFinder displays declared origin, revision, license, tools,
 dependencies and effects when it finds them in simple frontmatter. Host metadata
@@ -300,6 +314,8 @@ then try the sample and enable the update while PairFinder is running. The
 saved revision stays available through a failed reload. Use **Restore Previous
 Revision** to reopen the last saved definition even if the source file is
 missing. **Disable Menu Item** hides the run action and keeps the saved revision.
+**Remove from Library** removes the saved menu item and its revision history.
+The original `SKILL.md` stays on disk.
 
 Right-click a row to open it, choose a compatible macOS application for a file,
 reveal the item in Finder, or open the system share menu. The app chooser
@@ -496,6 +512,11 @@ PairFinder stores the scan date, identities, totals and measured child folder
 names on this Mac. **Scan & Remember** updates the baseline and **Clear Scan
 History** removes it.
 
+The packaged-app check recorded a baseline and detected 4 KiB of logical
+growth in a matching child. Missing and replaced folders showed their status
+without a byte delta. Clicking a treemap tile opened the child and **Back**
+returned to the root while the file browser stayed available.
+
 If a complete comparison shows more allocated space, **Review Folder Growth…**
 opens a Spring Cleaning preview for that folder. Free Space suggests an
 available, remembered review folder on the selected volume. **Review…** opens
@@ -644,9 +665,17 @@ preview it. Open a local folder in the other pane and choose **Copy to Other
 Pane…** to copy a regular file there. PairFinder shows when a copy is running
 and reports the outcome. Use Finder to eject a mounted share.
 If a share becomes unavailable, use **Refresh** after reconnecting or navigate
-back to another folder. The SMB fixture checks addresses and mount outcomes
-without connecting to a server. Authentication, permission changes, disconnects
-during copy, and previews on a real share still require a macOS test with a NAS.
+back to another folder. The address fixture checks parsing and mount outcomes.
+
+A separate macOS test used an isolated loopback SMB2 server. The mount refused
+incorrect credentials and the read-only share refused a write. The app listed
+the share and showed file metadata with Space. The file-operations adapter
+copied matching bytes from the mount. A forced detach during a staged copy
+waited on SMB and exceeded the fixture's 28-second unmount timeout. After the
+test server restarted and the detach completed, no partial destination or
+staging directory remained. An explicit remount restored journaled copies.
+Production NAS behavior and the end-to-end native copy dialog remain release
+acceptance work.
 
 Choose **Exact Duplicates…** to scan the active pane’s local folder and
 subfolders. The scan groups files by size and sampled content, then compares

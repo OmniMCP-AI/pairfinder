@@ -5,12 +5,10 @@ struct SpringCleaningRequest: Identifiable {
     let id = UUID()
     let root: Data
     let skill: SpringCleaningSkill?
-    let reviewedImport: Bool
 
-    init(root: Data, skill: SpringCleaningSkill? = nil, reviewedImport: Bool = false) {
+    init(root: Data, skill: SpringCleaningSkill? = nil) {
         self.root = root
         self.skill = skill
-        self.reviewedImport = reviewedImport
     }
 
     var folder: String? { String(data: root, encoding: .utf8) }
@@ -131,7 +129,8 @@ struct SpringCleaningSkill: Equatable {
         NSError(domain: NSPOSIXErrorDomain, code: Int(code))
     }
 
-    fileprivate static func matchingExport(_ contents: Data, text: String) -> Self? {
+    fileprivate static func matchingExport(_ text: String) -> Self? {
+        let contents = Data(text.utf8)
         guard contents.count <= 4096 else { return nil }
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
         let prefix = "name: \""
@@ -153,7 +152,7 @@ struct SpringCleaningSkill: Equatable {
 
 enum SkillImport {
     case replay(SpringCleaningSkill)
-    case review(ThirdPartySkillReview)
+    case review(SkillReview)
 
     enum ReadError: LocalizedError {
         case missing
@@ -170,6 +169,12 @@ enum SkillImport {
     }
 
     static func open(from url: URL) throws -> Self {
+        let review = try inspect(from: url)
+        if let skill = review.portableSkill { return .replay(skill) }
+        return .review(review)
+    }
+
+    static func inspect(from url: URL) throws -> SkillReview {
         guard url.isFileURL, url.lastPathComponent == "SKILL.md" else { throw ReadError.unsupported }
         let folder = url.deletingLastPathComponent()
         let directory = folder.withUnsafeFileSystemRepresentation { path in
@@ -183,14 +188,11 @@ enum SkillImport {
             throw ReadError.unsupported
         }
 
-        let (contents, text) = try readText("SKILL.md", in: directory)
-        if let skill = SpringCleaningSkill.matchingExport(contents, text: text) {
-            return .replay(skill)
-        }
-        let licenses: [ThirdPartySkillReview.License] = ["LICENSE", "LICENSE.txt", "LICENSE.md", "COPYING"]
+        let text = try readText("SKILL.md", in: directory)
+        let licenses: [SkillReview.License] = ["LICENSE", "LICENSE.txt", "LICENSE.md", "COPYING"]
             .compactMap { filename in
                 do {
-                    let (_, text) = try readText(filename, in: directory)
+                    let text = try readText(filename, in: directory)
                     return .init(filename: filename, text: text)
                 } catch ReadError.missing {
                     return nil
@@ -198,10 +200,10 @@ enum SkillImport {
                     return .init(filename: filename, text: nil)
                 }
             }
-        return .review(ThirdPartySkillReview(source: url.standardizedFileURL, document: text, licenses: licenses))
+        return SkillReview(source: url.standardizedFileURL, document: text, licenses: licenses)
     }
 
-    private static func readText(_ filename: String, in directory: Int32) throws -> (Data, String) {
+    private static func readText(_ filename: String, in directory: Int32) throws -> String {
         let limit = 64 * 1024
         let descriptor = openat(directory, filename, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else {
@@ -213,14 +215,15 @@ enum SkillImport {
         guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
               info.st_size <= limit else { throw ReadError.unsupported }
         let data = try file.read(upToCount: limit + 1) ?? Data()
-        guard data.count <= limit, let text = String(data: data, encoding: .utf8) else {
+        guard data.count <= limit, String(data: data, encoding: .utf8) != nil else {
             throw ReadError.unsupported
         }
-        return (data, text)
+        // Keep a byte-order mark in the text so it cannot turn a modified export into an exact match.
+        return String(decoding: data, as: UTF8.self)
     }
 }
 
-struct ThirdPartySkillReview: Identifiable {
+struct SkillReview: Identifiable {
     struct Declaration {
         let label: String
         let text: String?
@@ -237,6 +240,8 @@ struct ThirdPartySkillReview: Identifiable {
     let licenses: [License]
     let hasFrontMatter: Bool
     let declarations: [Declaration]
+
+    var portableSkill: SpringCleaningSkill? { SpringCleaningSkill.matchingExport(document) }
 
     var compatibility: Result<SpringCleaningSkill, CompatibilityError> {
         Self.compatibility(of: document)
@@ -310,6 +315,7 @@ struct ThirdPartySkillReview: Identifiable {
 
     // Parse the runnable subset independently from the display-only declarations.
     fileprivate static func compatibility(of document: String) -> Result<SpringCleaningSkill, CompatibilityError> {
+        if let skill = SpringCleaningSkill.matchingExport(document) { return .success(skill) }
         let keys = Set([
             "name", "description", "source", "revision", "version", "license", "required-tools", "capabilities",
             "effects", "pairfinder-format", "pairfinder-workflow", "pairfinder-grouping"
@@ -403,7 +409,7 @@ final class SkillSampleSelection {
     deinit { try? FileManager.default.removeItem(at: folder) }
 
     func request(for skill: SpringCleaningSkill) -> SpringCleaningRequest {
-        SpringCleaningRequest(root: Data(folder.path.utf8), skill: skill, reviewedImport: true)
+        SpringCleaningRequest(root: Data(folder.path.utf8), skill: skill)
     }
 }
 
@@ -413,9 +419,9 @@ struct ReviewedSkills: Codable {
         let document: String
         let revision: String?
 
-        var skill: SpringCleaningSkill? { try? ThirdPartySkillReview.compatibility(of: document).get() }
+        var skill: SpringCleaningSkill? { try? SkillReview.compatibility(of: document).get() }
 
-        init(_ review: ThirdPartySkillReview) {
+        init(_ review: SkillReview) {
             source = review.source
             document = review.document
             revision = review.declarations.first { $0.label == "Revision" }?.text
@@ -445,7 +451,7 @@ struct ReviewedSkills: Codable {
 
     subscript(source: URL) -> Entry? { entries.first { $0.id == source } }
 
-    mutating func enable(_ review: ThirdPartySkillReview, replacing expected: Entry?) throws {
+    mutating func enable(_ review: SkillReview, replacing expected: Entry?) throws {
         let skill = try review.compatibility.get()
         guard self[review.source] == expected else { throw UpdateError.changed }
         let snapshot = Snapshot(review)
@@ -472,5 +478,9 @@ struct ReviewedSkills: Codable {
     mutating func setEnabled(_ enabled: Bool, at source: URL) {
         guard let index = entries.firstIndex(where: { $0.id == source }) else { return }
         entries[index].enabled = enabled
+    }
+
+    mutating func remove(at source: URL) {
+        entries.removeAll { $0.id == source }
     }
 }
