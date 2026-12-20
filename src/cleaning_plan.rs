@@ -1,0 +1,727 @@
+//! Owned by the native Spring Cleaning review session. Files are only renamed
+//! within the checked local tree, using pinned parents and exclusive rename.
+//! A syscall interrupted before its journal commit is shown for inspection.
+use crate::operation_journal::{FileState, Identity, OperationJournal};
+use crate::spring_cleaning::{open_local_root, Review, Status, DIR_FLAGS};
+use rustix::fs::{self, AtFlags, Mode, RenameFlags};
+use rustix::io::Errno;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::fs::File;
+use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+type Relative = Vec<String>;
+pub const MAX_SELECTED: usize = 100;
+
+#[derive(Serialize)]
+pub struct Plan {
+    pub moves: Vec<ProposedMove>,
+    pub unavailable: Option<String>,
+    pub root_display: String,
+    pub skipped: Vec<ExcludedMove>,
+    #[serde(skip)]
+    root: PathBuf,
+    #[serde(skip)]
+    folders: BTreeMap<Relative, FileState>,
+}
+
+#[derive(Serialize)]
+pub struct ExcludedMove {
+    source: Relative,
+    reason: &'static str,
+}
+
+#[derive(Serialize)]
+pub struct ProposedMove {
+    id: usize,
+    source: Relative,
+    destination: Relative,
+    creates: Vec<Relative>,
+    #[serde(skip)]
+    checked: FileState,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Batch {
+    pub id: String,
+    pub root_display: String,
+    root: Vec<u8>,
+    directories: Vec<Directory>,
+    steps: Vec<Step>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Directory {
+    path: Relative,
+    state: Option<FileState>,
+    created: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    Create {
+        path: Relative,
+    },
+    Move {
+        source: Relative,
+        destination: Relative,
+        before: FileState,
+    },
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Pending,
+    Applying,
+    Completed,
+    Skipped,
+    Undoing,
+    Undone,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Step {
+    action: Action,
+    status: Outcome,
+    after: Option<FileState>,
+    message: Option<String>,
+}
+
+impl Plan {
+    pub fn for_review(root: &Path, review: &Review, journal: &Path) -> Self {
+        let mut plan = Self {
+            moves: Vec::new(),
+            unavailable: None,
+            root_display: root.to_string_lossy().into_owned(),
+            skipped: vec![],
+            root: root.to_owned(),
+            folders: BTreeMap::new(),
+        };
+        let result = (|| -> io::Result<()> {
+            protect(root, journal)?;
+            let root_stat = review
+                .root_stat
+                .as_ref()
+                .ok_or_else(|| failure("Review root is unavailable."))?;
+            plan.folders.insert(vec![], FileState::metadata(root_stat));
+            for entry in &review.entries {
+                let Some(stat) = entry.checked.as_ref() else {
+                    continue;
+                };
+                if matches!(entry.status, Status::Folder | Status::Missing) {
+                    plan.folders
+                        .insert(entry.path.clone(), FileState::metadata(stat));
+                }
+                let Some(destination) = entry.proposed.as_ref() else {
+                    continue;
+                };
+                let reason = if !valid(&entry.path) || !valid(destination) {
+                    Some("The filename is protected or unsupported.")
+                } else if stat.st_nlink != 1 {
+                    Some("Multiple hard links refer to this file.")
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
+                    plan.skipped.push(ExcludedMove {
+                        source: entry.path.clone(),
+                        reason,
+                    });
+                    continue;
+                }
+                plan.moves.push(ProposedMove {
+                    id: plan.moves.len(),
+                    source: entry.path.clone(),
+                    destination: destination.clone(),
+                    creates: vec![],
+                    checked: FileState::of(stat)?,
+                });
+            }
+            for step in &mut plan.moves {
+                step.creates = prefixes(&step.destination)
+                    .filter(|path| !plan.folders.contains_key(*path))
+                    .map(<[String]>::to_vec)
+                    .collect();
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            plan.moves.clear();
+            plan.unavailable = Some(error.to_string());
+        }
+        plan
+    }
+
+    /// The input refers only to indices in this live, single-use review.
+    pub fn apply(self, selected: Vec<usize>, journal: &Path) -> io::Result<Batch> {
+        let unique: BTreeSet<_> = selected.iter().copied().collect();
+        if selected.is_empty()
+            || selected.len() > MAX_SELECTED
+            || selected.len() != unique.len()
+            || selected.iter().any(|id| *id >= self.moves.len())
+        {
+            return Err(failure("Approval must select reviewed steps exactly once."));
+        }
+        protect(&self.root, journal)?;
+        let id = format!(
+            "{:020}-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_nanos(),
+            std::process::id()
+        );
+        let mut batch = Batch {
+            id,
+            root_display: self.root.to_string_lossy().into_owned(),
+            root: self.root.as_os_str().as_bytes().to_vec(),
+            directories: vec![],
+            steps: vec![],
+        };
+        for step in self
+            .moves
+            .into_iter()
+            .filter(|step| unique.contains(&step.id))
+        {
+            for path in prefixes(&step.source).chain(prefixes(&step.destination)) {
+                if batch.directory(path).is_none() {
+                    let state = self.folders.get(path).cloned();
+                    batch.directories.push(Directory {
+                        path: path.to_vec(),
+                        created: state.is_none(),
+                        state,
+                    });
+                }
+            }
+            for path in step.creates {
+                if !batch.steps.iter().any(
+                    |step| matches!(&step.action, Action::Create { path: other } if *other == path),
+                ) {
+                    batch.steps.push(Step::pending(Action::Create { path }));
+                }
+            }
+            batch.steps.push(Step::pending(Action::Move {
+                source: step.source,
+                destination: step.destination,
+                before: step.checked,
+            }));
+        }
+        let journal = OperationJournal::open(journal)?;
+        batch.save(&journal, false)?;
+
+        // Check sources and their entire destination chain before creating any
+        // dependencies for a move. A failure leaves that move unattempted.
+        for index in 0..batch.steps.len() {
+            if let Action::Move {
+                source,
+                destination,
+                before,
+            } = &batch.steps[index].action
+            {
+                if let Err(error) = batch.preflight(source, destination, before, &journal) {
+                    batch.steps[index].skip(error);
+                }
+            }
+        }
+        batch.save(&journal, true)?;
+        for index in 0..batch.steps.len() {
+            if batch.steps[index].status != Outcome::Pending {
+                continue;
+            }
+            match batch.apply_step(index, &journal) {
+                Ok(()) => batch.steps[index].status = Outcome::Completed,
+                Err(error) if batch.steps[index].status == Outcome::Applying => {
+                    batch.steps[index].message = Some(error.to_string());
+                }
+                Err(error) => batch.steps[index].skip(error),
+            }
+            batch.save(&journal, true)?;
+        }
+        Ok(batch)
+    }
+}
+
+impl Step {
+    fn pending(action: Action) -> Self {
+        Self {
+            action,
+            status: Outcome::Pending,
+            after: None,
+            message: None,
+        }
+    }
+
+    fn skip(&mut self, error: io::Error) {
+        self.status = Outcome::Skipped;
+        self.message = Some(error.to_string());
+    }
+}
+
+fn failure(message: &str) -> io::Error {
+    io::Error::other(message)
+}
+fn stale() -> io::Error {
+    failure("An item or folder changed after review.")
+}
+
+fn prefixes(path: &[String]) -> impl Iterator<Item = &[String]> {
+    (0..path.len()).map(|end| &path[..end])
+}
+
+fn valid(path: &[String]) -> bool {
+    !path.is_empty()
+        && path.iter().all(|name| {
+            !name.is_empty()
+                && name != "."
+                && name != ".."
+                && !name.starts_with('.')
+                && !name.contains(['/', '\0'])
+                && !name.chars().any(char::is_control)
+        })
+}
+
+fn protect(root: &Path, journal: &Path) -> io::Result<()> {
+    crate::operation_journal::protect_journal_path(journal, root)?;
+    let protected = [
+        "/System",
+        "/Library",
+        "/Applications",
+        "/bin",
+        "/sbin",
+        "/usr",
+        "/etc",
+        "/private/etc",
+        "/dev",
+        "/proc",
+        "/sys",
+        "/private/var/db",
+        "/private/var/root",
+    ];
+    let system = root == Path::new("/")
+        || root == Path::new("/private")
+        || protected.iter().any(|path| root.starts_with(path));
+    let private = root
+        .components()
+        .any(|part| matches!(part.as_os_str().to_str(), Some(".Trash" | ".Trashes")))
+        || std::env::var_os("HOME").is_some_and(|home| {
+            let home = PathBuf::from(home);
+            root.starts_with(home.join("Library")) || root.starts_with(home.join(".Trash"))
+        });
+    if !root.is_absolute() || system || private {
+        return Err(failure(
+            "This location is protected from Spring Cleaning changes.",
+        ));
+    }
+    Ok(())
+}
+
+fn name(path: &[String]) -> &str {
+    path.last().unwrap()
+}
+fn parent(path: &[String]) -> &[String] {
+    &path[..path.len() - 1]
+}
+
+fn stat_at(dir: &File, leaf: &str) -> io::Result<Option<fs::Stat>> {
+    match fs::statat(dir, leaf, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => Ok(Some(stat)),
+        Err(Errno::NOENT) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn absent(dir: &File, leaf: &str) -> io::Result<()> {
+    if stat_at(dir, leaf)?.is_some() {
+        return Err(failure(
+            "The destination is occupied. No item was replaced.",
+        ));
+    }
+    Ok(())
+}
+
+fn writable(dir: &File) -> io::Result<()> {
+    if unsafe {
+        libc::faccessat(
+            dir.as_raw_fd(),
+            c".".as_ptr(),
+            libc::W_OK | libc::X_OK,
+            libc::AT_EACCESS,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn open_child(dir: &File, name: &str) -> io::Result<File> {
+    Ok(File::from(fs::openat(dir, name, DIR_FLAGS, Mode::empty())?))
+}
+
+fn file_at(dir: &File, name: &str) -> io::Result<FileState> {
+    FileState::of(&stat_at(dir, name)?.ok_or_else(stale)?)
+}
+
+fn same_identity(dir: &File, state: &FileState) -> io::Result<()> {
+    if Identity::of(&fs::fstat(dir)?) != state.identity {
+        return Err(stale());
+    }
+    Ok(())
+}
+
+fn record_name(id: &str) -> io::Result<String> {
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+        return Err(failure("Invalid Spring Cleaning batch ID."));
+    }
+    Ok(format!("cleaning-{id}.batch"))
+}
+
+impl Batch {
+    fn root(&self) -> PathBuf {
+        OsString::from_vec(self.root.clone()).into()
+    }
+
+    fn directory(&self, path: &[String]) -> Option<&Directory> {
+        self.directories.iter().find(|dir| dir.path == path)
+    }
+
+    fn save(&self, journal: &OperationJournal, replace: bool) -> io::Result<()> {
+        journal.save_named(&record_name(&self.id)?, self, replace)
+    }
+
+    fn stage(&self, index: usize) -> String {
+        format!("cleaning-{}-{index}.stage", self.id)
+    }
+
+    fn locate(&self, path: &[String], accept_missing: bool) -> io::Result<Option<File>> {
+        let root = self.root();
+        if root.canonicalize()? != root {
+            return Err(stale());
+        }
+        let mut fd = File::from(open_local_root(&root)?);
+        for depth in 0..=path.len() {
+            let entry = self.directory(&path[..depth]).ok_or_else(stale)?;
+            let leaf = depth.checked_sub(1).map(|i| &path[i]);
+            let Some(state) = &entry.state else {
+                if accept_missing {
+                    absent(&fd, leaf.ok_or_else(stale)?)?;
+                    writable(&fd)?;
+                    return Ok(None);
+                }
+                return Err(failure(
+                    "A required folder was skipped or its state is uncertain.",
+                ));
+            };
+            if let Some(leaf) = leaf {
+                fd = open_child(&fd, leaf)?;
+            }
+            same_identity(&fd, state)?;
+        }
+        Ok(Some(fd))
+    }
+
+    fn open(&self, path: &[String]) -> io::Result<File> {
+        self.locate(path, false)?.ok_or_else(stale)
+    }
+
+    fn preflight(
+        &self,
+        source: &[String],
+        destination: &[String],
+        before: &FileState,
+        journal: &OperationJournal,
+    ) -> io::Result<()> {
+        let root = self.root();
+        for path in [source, destination] {
+            if !valid(path) {
+                return Err(failure("This filename is protected or unsupported."));
+            }
+            journal.protect(&root.join(path.iter().collect::<PathBuf>()))?;
+        }
+        let from = self.open(parent(source))?;
+        writable(&from)?;
+        if file_at(&from, name(source))? != *before {
+            return Err(stale());
+        }
+        if let Some(to) = self.locate(parent(destination), true)? {
+            writable(&to)?;
+            absent(&to, name(destination))?;
+        } else if Identity::of(&fs::fstat(&journal.dir)?).device != before.identity.device {
+            return Err(failure(
+                "Folder creation requires the recovery journal on this volume.",
+            ));
+        }
+        Ok(())
+    }
+
+    // Retain the last observed metadata of created folders across our own
+    // operations. If there was an unrelated edit, keep the old state so undo
+    // leaves that folder alone.
+    fn matching_dir(&self, path: &[String], fd: &File) -> io::Result<Option<usize>> {
+        let state = FileState::metadata(&fs::fstat(fd)?);
+        Ok(self
+            .directories
+            .iter()
+            .position(|dir| dir.path == path && dir.created && dir.state.as_ref() == Some(&state)))
+    }
+
+    fn refresh_dir(&mut self, index: Option<usize>, fd: &File) -> io::Result<()> {
+        if let Some(index) = index {
+            self.directories[index].state = Some(FileState::metadata(&fs::fstat(fd)?));
+        }
+        Ok(())
+    }
+
+    fn recheck_parent(&self, path: &[String], fd: &File) -> io::Result<()> {
+        same_identity(&self.open(path)?, &FileState::metadata(&fs::fstat(fd)?))
+    }
+
+    fn apply_step(&mut self, index: usize, journal: &OperationJournal) -> io::Result<()> {
+        match &self.steps[index].action {
+            Action::Create { path } => {
+                let path = path.clone();
+                if !self.steps.iter().any(|step| step.status == Outcome::Pending
+                    && matches!(&step.action, Action::Move { destination, .. } if destination.starts_with(&path))) {
+                    return Err(failure("The selected files no longer need this folder."));
+                }
+                let directory = self.open(parent(&path))?;
+                writable(&directory)?;
+                absent(&directory, name(&path))?;
+                if Identity::of(&fs::fstat(&directory)?).device
+                    != Identity::of(&fs::fstat(&journal.dir)?).device
+                {
+                    return Err(failure(
+                        "Folder creation requires the recovery journal on this volume.",
+                    ));
+                }
+                let tracked = self.matching_dir(parent(&path), &directory)?;
+                let stage = self.stage(index);
+                self.steps[index].status = Outcome::Applying;
+                self.save(journal, true)?;
+                fs::mkdirat(&journal.dir, &stage, Mode::RWXU)?;
+                let staged = open_child(&journal.dir, &stage)?;
+                self.steps[index].after = Some(FileState::metadata(&fs::fstat(&staged)?));
+                staged.sync_all()?;
+                journal.dir.sync_all()?;
+                self.save(journal, true)?;
+                let publish = self
+                    .recheck_parent(parent(&path), &directory)
+                    .and_then(|()| {
+                        fs::renameat_with(
+                            &journal.dir,
+                            &stage,
+                            &directory,
+                            name(&path),
+                            RenameFlags::NOREPLACE,
+                        )
+                        .map_err(Into::into)
+                    });
+                if let Err(error) = publish {
+                    fs::unlinkat(&journal.dir, &stage, AtFlags::REMOVEDIR)?;
+                    journal.dir.sync_all()?;
+                    self.steps[index].status = Outcome::Pending;
+                    return Err(error);
+                }
+                self.recheck_parent(parent(&path), &directory)?;
+                let created = open_child(&directory, name(&path))?;
+                let state = FileState::metadata(&fs::fstat(&created)?);
+                let mut expected = self.steps[index].after.clone().unwrap();
+                expected.changed = state.changed;
+                if state != expected {
+                    return Err(stale());
+                }
+                let entry = self
+                    .directories
+                    .iter_mut()
+                    .find(|entry| entry.path == path)
+                    .unwrap();
+                entry.state = Some(state.clone());
+                self.steps[index].after = Some(state);
+                directory.sync_all()?;
+                journal.dir.sync_all()?;
+                self.refresh_dir(tracked, &directory)?;
+            }
+            Action::Move {
+                source,
+                destination,
+                before,
+            } => {
+                let (source, destination, before) =
+                    (source.clone(), destination.clone(), before.clone());
+                self.preflight(&source, &destination, &before, journal)?;
+                self.rename(index, &source, &destination, before, false, journal)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn rename(
+        &mut self,
+        index: usize,
+        source: &[String],
+        destination: &[String],
+        mut before: FileState,
+        reverse: bool,
+        journal: &OperationJournal,
+    ) -> io::Result<()> {
+        let a = self.open(parent(source))?;
+        let b = self.open(parent(destination))?;
+        writable(&a)?;
+        writable(&b)?;
+        let a_track = self.matching_dir(parent(source), &a)?;
+        let b_track = self.matching_dir(parent(destination), &b)?;
+        absent(&b, name(destination))?;
+        if file_at(&a, name(source))? != before {
+            return Err(stale());
+        }
+        self.steps[index].status = if reverse {
+            Outcome::Undoing
+        } else {
+            Outcome::Applying
+        };
+        self.save(journal, true)?;
+        let publication = (|| -> io::Result<()> {
+            self.recheck_parent(parent(source), &a)?;
+            self.recheck_parent(parent(destination), &b)?;
+            if file_at(&a, name(source))? != before {
+                return Err(stale());
+            }
+            fs::renameat_with(
+                &a,
+                name(source),
+                &b,
+                name(destination),
+                RenameFlags::NOREPLACE,
+            )?;
+            Ok(())
+        })();
+        if let Err(error) = publication {
+            self.steps[index].status = if reverse {
+                Outcome::Completed
+            } else {
+                Outcome::Pending
+            };
+            return Err(error);
+        }
+        self.recheck_parent(parent(source), &a)?;
+        self.recheck_parent(parent(destination), &b)?;
+        let after = file_at(&b, name(destination))?;
+        before.changed = after.changed;
+        if after != before {
+            return Err(stale());
+        }
+        a.sync_all()?;
+        b.sync_all()?;
+        self.refresh_dir(a_track, &a)?;
+        self.refresh_dir(b_track, &b)?;
+        self.steps[index].after = Some(after);
+        Ok(())
+    }
+}
+
+pub fn history(path: &Path) -> io::Result<Vec<Batch>> {
+    if matches!(path.symlink_metadata(), Err(error) if error.kind() == io::ErrorKind::NotFound) {
+        return Ok(vec![]);
+    }
+    let journal = OperationJournal::open(path)?;
+    let mut items = vec![];
+    for entry in fs::Dir::read_from(&journal.dir)? {
+        let entry = entry?;
+        if let Some(name) = entry
+            .file_name()
+            .to_str()
+            .ok()
+            .filter(|name| name.starts_with("cleaning-") && name.ends_with(".batch"))
+        {
+            items.push(journal.load_named::<Batch>(name)?);
+        }
+    }
+    items.sort_by(|a, b| b.id.cmp(&a.id));
+    Ok(items)
+}
+
+pub fn undo(path: &Path, id: &str) -> io::Result<Batch> {
+    let label = record_name(id)?;
+    let journal = OperationJournal::open(path)?;
+    let mut batch: Batch = journal.load_named(&label)?;
+    protect(&batch.root(), path)?;
+    if batch.id != id
+        || batch.steps.iter().any(|step| match &step.action {
+            Action::Create { path } => !valid(path),
+            Action::Move {
+                source,
+                destination,
+                ..
+            } => !valid(source) || !valid(destination),
+        })
+    {
+        return Err(failure("Invalid Spring Cleaning recovery record."));
+    }
+    for index in (0..batch.steps.len()).rev() {
+        if batch.steps[index].status == Outcome::Applying {
+            // Staging belongs only to this batch, and rmdir safely refuses any
+            // nonempty folder. An uncertain public path stays for inspection.
+            if matches!(batch.steps[index].action, Action::Create { .. }) {
+                let _ = fs::unlinkat(&journal.dir, batch.stage(index), AtFlags::REMOVEDIR);
+                journal.dir.sync_all()?;
+            }
+            continue;
+        }
+        if batch.steps[index].status != Outcome::Completed {
+            continue;
+        }
+        let result = undo_step(&mut batch, index, &journal);
+        match result {
+            Ok(()) => {
+                batch.steps[index].status = Outcome::Undone;
+                batch.steps[index].message = None;
+            }
+            Err(error) => batch.steps[index].message = Some(error.to_string()),
+        }
+        batch.save(&journal, true)?;
+    }
+    Ok(batch)
+}
+
+fn undo_step(batch: &mut Batch, index: usize, journal: &OperationJournal) -> io::Result<()> {
+    match &batch.steps[index].action {
+        Action::Move {
+            source,
+            destination,
+            ..
+        } => {
+            let (source, destination) = (source.clone(), destination.clone());
+            let after = batch.steps[index].after.clone().ok_or_else(stale)?;
+            batch.rename(index, &destination, &source, after, true, journal)
+        }
+        Action::Create { path } => {
+            let path = path.clone();
+            let directory = batch.open(parent(&path))?;
+            let created = batch.open(&path)?;
+            if batch.matching_dir(&path, &created)?.is_none() {
+                return Err(failure("The created folder changed. It was kept."));
+            }
+            let tracked = batch.matching_dir(parent(&path), &directory)?;
+            batch.steps[index].status = Outcome::Undoing;
+            batch.save(journal, true)?;
+            batch.recheck_parent(parent(&path), &directory)?;
+            let current = open_child(&directory, name(&path))?;
+            if batch.matching_dir(&path, &current)?.is_none() {
+                return Err(failure("The created folder changed. It was kept."));
+            }
+            if let Err(error) = fs::unlinkat(&directory, name(&path), AtFlags::REMOVEDIR) {
+                batch.steps[index].status = Outcome::Completed;
+                return Err(error.into());
+            }
+            directory.sync_all()?;
+            batch.refresh_dir(tracked, &directory)
+        }
+    }
+}

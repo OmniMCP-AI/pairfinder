@@ -201,9 +201,11 @@ struct FreeSpaceView: View {
             }
         }
         .sheet(item: $reviewFolder) { request in
-            SpringCleaningSheet(request: request, worker: cleaningWorker) {
+            SpringCleaningSheet(request: request, worker: cleaningWorker, onChange: {
+                model.sample()
+            }, onReview: {
                 if rememberReview, let folder = request.folder { lastReview = folder }
-            }
+            })
         }
         .onChange(of: rememberReview) { enabled in
             if !enabled { clearReviewHistory() }

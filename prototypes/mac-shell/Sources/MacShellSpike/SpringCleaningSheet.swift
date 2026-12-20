@@ -44,11 +44,13 @@ private struct CleaningReport: Decodable {
     let suggestedPurpose: String?
     let purposeEvidence: [[String]]
     let purposeError: String?
+    let plan: CleaningPlan?
 }
 
 struct SpringCleaningSheet: View {
     let request: SpringCleaningRequest
     let worker: ListingWorker
+    var onChange: () -> Void = {}
     var onReview: () -> Void = {}
 
     private enum Input { case exclusions, refinement }
@@ -67,6 +69,14 @@ struct SpringCleaningSheet: View {
     @State private var selected: Int?
     @State private var previewOpen = false
     @State private var keptInPlace = Set<[Data]>()
+    @State private var reviewID = UUID()
+    @State private var approvalPipe: Pipe?
+    @State private var output = Data()
+    @State private var approval: CleaningApproval?
+    @State private var batchRunning = false
+    @State private var batchMessage: String?
+    @State private var historyOpen = false
+    @State private var approvalExpired = false
 
     private var draftsWithCustomers: Bool {
         draftsWithCustomersOverride ?? request.skill?.draftsWithCustomers ?? false
@@ -102,8 +112,10 @@ struct SpringCleaningSheet: View {
                     folderApproved = true
                     load()
                 }
-            }
-            if loading {
+            }.disabled(batchRunning)
+            if batchRunning {
+                ProgressView("Applying selected changes…")
+            } else if loading {
                 ProgressView("Reviewing folder…")
             } else if let error {
                 Text(error).foregroundStyle(.red).textSelection(.enabled)
@@ -116,6 +128,13 @@ struct SpringCleaningSheet: View {
                     Button("Refine", action: refine).disabled(refinement.isEmpty)
                 }
                 if let refinementError { Text(refinementError).foregroundStyle(.secondary) }
+                if let reason = report.plan?.unavailable { Text(reason).foregroundStyle(.secondary) }
+                if let entry = selectedEntry, let skip = report.plan?.skipped.first(where: {
+                    $0.source.map { Data($0.utf8) } == entry.pathBytes
+                }) {
+                    Text(skip.reason).foregroundStyle(.secondary)
+                }
+                if approvalExpired { Text("This review expired. Review the folder again to apply changes.").foregroundStyle(.secondary) }
                 Text(summary(report)).foregroundStyle(.secondary)
                 HSplitView {
                     CleaningTree(title: "Original", showProposal: false, entries: report.entries, keptInPlace: keptInPlace, selected: $selected)
@@ -130,6 +149,7 @@ struct SpringCleaningSheet: View {
             }
             Spacer(minLength: 0)
             if let exportMessage { Text(exportMessage).foregroundStyle(.secondary) }
+            if let batchMessage { Text(batchMessage).textSelection(.enabled) }
             HStack {
                 Button("Export Skill…", action: exportSkill)
                     .disabled(report == nil)
@@ -137,20 +157,36 @@ struct SpringCleaningSheet: View {
                 Button(previewOpen ? "Hide Preview" : "Preview") { previewOpen.toggle() }
                     .keyboardShortcut(.space, modifiers: [])
                     .disabled(selectedEntry == nil || input != nil)
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("History…") { historyOpen = true }.disabled(batchRunning)
+                if batchRunning {
+                    Button("Stop") { stopBatch() }
+                } else {
+                    Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Review Changes…", action: reviewChanges)
+                        .disabled(approvalPipe == nil || eligibleMoves.isEmpty)
+                }
             }
         }
         .padding(16)
         .frame(width: 830, height: 610)
         .onAppear(perform: load)
         .onChange(of: exclusions) { _ in
-            worker.cancel()
+            cancelReview()
             loading = false
             report = nil
             selected = nil
             error = nil
         }
-        .onDisappear { worker.cancel() }
+        .interactiveDismissDisabled(batchRunning)
+        .onDisappear { cancelReview() }
+        .sheet(item: $approval) { review in
+            CleaningPlanSheet(review: review) { selected in
+                apply(review, selected: selected)
+            }
+        }
+        .sheet(isPresented: $historyOpen) {
+            CleaningHistorySheet(onChange: onChange)
+        }
         .sheet(isPresented: $editingPurpose, onDismiss: load) {
             if let folder = request.folder, let suggested = report?.suggestedPurpose {
                 PurposeSheet(folder: folder, suggestedPurpose: suggested)
@@ -247,17 +283,68 @@ struct SpringCleaningSheet: View {
         }
     }
 
+    private var eligibleMoves: [CleaningPlan.Move] {
+        report?.plan?.moves.filter { !keptInPlace.contains($0.source.map { Data($0.utf8) }) } ?? []
+    }
+
+    private func reviewChanges() {
+        guard let plan = report?.plan, approvalPipe != nil, !eligibleMoves.isEmpty else { return }
+        approval = CleaningApproval(id: reviewID, root: plan.rootDisplay, moves: eligibleMoves)
+    }
+
+    private func apply(_ review: CleaningApproval, selected: [Int]) {
+        guard review.id == reviewID, !batchRunning, let pipe = approvalPipe else { return }
+        do {
+            let data = try JSONEncoder().encode(["selected": selected])
+            try pipe.fileHandleForWriting.write(contentsOf: data)
+            try pipe.fileHandleForWriting.close()
+            approvalPipe = nil
+            batchRunning = true
+            batchMessage = nil
+        } catch {
+            cancelReview()
+            batchMessage = error.localizedDescription
+        }
+    }
+
+    private func stopBatch() {
+        cancelReview()
+        report = nil
+        batchRunning = false
+        batchMessage = "Batch stopped. Inspect its outcomes in Spring Cleaning History."
+        onChange()
+    }
+
+    private func cancelReview() {
+        if let pipe = approvalPipe { try? pipe.fileHandleForWriting.close() }
+        approvalPipe = nil
+        approval = nil
+        worker.cancel()
+        reviewID = UUID()
+    }
+
     private func load() {
         let manager = FileManager.default
         let storage = request.skill == nil
             ? manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
                 .appendingPathComponent("PairFinder").path
             : nil
-        guard let arguments = request.reviewArguments(
+        guard !batchRunning, var arguments = request.reviewArguments(
             folderApproved: folderApproved, draftsWithCustomers: draftsWithCustomersOverride,
             exclusions: exclusions, purposeStorage: storage
         ) else { return }
 
+        cancelReview()
+        let id = reviewID
+        let pipe: Pipe?
+        if request.skill == nil, let journal = CleaningCommands.journal {
+            arguments.append(contentsOf: ["--native-review", journal].map { Data($0.utf8) })
+            pipe = Pipe()
+        } else { pipe = nil }
+        output = Data()
+        approvalPipe = pipe
+        approvalExpired = false
+        batchMessage = nil
         loading = true
         report = nil
         error = nil
@@ -266,18 +353,50 @@ struct SpringCleaningSheet: View {
         previewOpen = false
         input = nil
         exportMessage = nil
-        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_CLEANING"]
-            ?? URL(fileURLWithPath: manager.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-cleaning").path
-        worker.submit(executable: executable, arguments: arguments) { result in
+        worker.submit(executable: CleaningCommands.executable, arguments: arguments, input: pipe, onData: { data in
+            guard id == reviewID else { return }
+            output.append(data)
+            if report == nil, !batchRunning, let end = output.firstIndex(of: 10) {
+                do {
+                    report = try CleaningCommands.decode(CleaningReport.self, from: Data(output[..<end]))
+                    output.removeSubrange(...end)
+                    loading = false
+                    onReview()
+                } catch {
+                    cancelReview()
+                    loading = false
+                    self.error = "Unable to review this folder. \(error.localizedDescription)"
+                }
+            }
+        }) { result in
+            guard id == reviewID else { return }
+            let applying = batchRunning
             loading = false
+            batchRunning = false
+            approval = nil
+            approvalExpired = !applying && !(report?.plan?.moves.isEmpty ?? true)
+            if let pipe = approvalPipe { try? pipe.fileHandleForWriting.close() }
+            approvalPipe = nil
             do {
-                let decoder = JSONDecoder()
-                decoder.keyDecodingStrategy = .convertFromSnakeCase
-                report = try decoder.decode(CleaningReport.self, from: result.get())
-                onReview()
+                _ = try result.get()
+                if applying {
+                    report = nil
+                    onChange()
+                    if output.isEmpty {
+                        batchMessage = "Approval expired. Review the folder again to apply changes."
+                    } else {
+                        let batch = try CleaningCommands.decode(CleaningBatch.self, from: output)
+                        batchMessage = batch.summary + ". Inspect individual steps in Spring Cleaning History."
+                    }
+                }
             } catch {
-                self.error = "Unable to review this folder. \(error.localizedDescription)"
+                if applying {
+                    report = nil
+                    onChange()
+                    batchMessage = "Inspect Spring Cleaning History for completed steps. \(error.localizedDescription)"
+                } else {
+                    self.error = "Unable to review this folder. \(error.localizedDescription)"
+                }
             }
         }
     }

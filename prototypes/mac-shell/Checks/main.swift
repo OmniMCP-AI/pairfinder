@@ -73,6 +73,21 @@ func runChecks() throws {
     }
     let output = try argumentResult?.get()
     try check(output == nonUTF8 + Data("\nright folder\n".utf8), "worker changed the comparison arguments")
+
+    let expiredInput = Pipe()
+    defer { try? expiredInput.fileHandleForWriting.close() }
+    var expiredResult: Result<Data, Error>?
+    first.submit(executable: "/usr/bin/true", arguments: [], input: expiredInput) { expiredResult = $0 }
+    let expiredDeadline = Date().addingTimeInterval(5)
+    while expiredResult == nil && Date() < expiredDeadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+    }
+    try check((try? expiredResult?.get()) != nil, "closed approval helper failed to exit")
+    var expiredRejected = false
+    do { try expiredInput.fileHandleForWriting.write(contentsOf: Data("late approval".utf8)) }
+    catch { expiredRejected = true }
+    try check(expiredRejected, "the private approval pipe accepted data after the reader exited")
+
     var obsolete = false
     var independent = false
     var replacement = false

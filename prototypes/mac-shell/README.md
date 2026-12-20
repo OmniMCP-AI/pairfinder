@@ -91,9 +91,21 @@ and editable versions, marks draft archive candidates and leaves ambiguous
 files in place. Select a proposed file and use **Keep selected file in place**
 to remove its move from the simulation. This choice survives the supported
 offline refinements, “Keep drafts under each customer” and “Group drafts
-together”. The proposed tree is a simulation. The review
-has no apply action and content Quick Look remains available in the file panes.
-Set `PAIRFINDER_CLEANING` to use a custom review adapter path.
+together”. Content Quick Look remains available in the file panes.
+
+Choose **Review Changes…** to check the exact source, destination and required
+folders for the selected moves. **Apply Selected Moves** approves one batch of
+up to 100 regular-file moves. Changes to the review require fresh approval,
+and the apply window expires after five minutes. PairFinder skips changed
+items, protected paths and occupied destinations. A batch can create a folder
+when the recovery journal and destination are on the same volume.
+
+Open **Spring Cleaning → History…** to inspect completed, skipped, interrupted
+and unattempted steps. **Undo Completed Steps…** reverses the completed work
+after restart where recorded file and folder state still matches. Later edits
+and interrupted steps with uncertain outcomes stay in place for inspection.
+Tag edits and custom rename proposals are outside the current Spring Cleaning
+plan. Set `PAIRFINDER_CLEANING` to use a custom review adapter path.
 
 After reviewing or refining the draft grouping, choose **Export Skill…**.
 Enter a shareable name such as `customer-draft-review` for the folder containing
@@ -171,6 +183,21 @@ Choose **Verify file contents** in trusted local folders to check matching regul
 files byte by byte. Add relative paths under **Exclusions** to leave them out of
 the scan. Verification uses a live filesystem view and rejects detected
 changes. Closing or cancelling the sheet cancels its comparison worker.
+
+Choose a copy direction and select eligible regular files, then choose
+**Review Copies…** to check their full destinations. The receiving parent
+folder must already exist. Each approved copy rechecks the reviewed file and
+folders and publishes only to an empty destination. Compare shows occupied
+destinations, and **Copy Results** keeps the outcome for each attempted item.
+Use **Undo…** on an unchanged copy to move it into an owner-only Recovery
+folder on the receiving volume.
+
+**Save Pair** stores the folders, direction, exclusions and comparison options.
+Opening an entry under **Saved Pairs** runs a new comparison and requires
+selection and approval again. **Copy Results** marks interrupted attempts for
+inspection. A stopped helper can leave a private `.pairfinder-copy-…` staging
+folder beside its reviewed destination.
+
 Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 
 Choose **Disk Usage** to scan the active pane's folder in a separate window.

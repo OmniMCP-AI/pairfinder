@@ -200,6 +200,7 @@ private struct ShellView: View {
     @State private var questionRequest: FolderQuestionRequest?
     @State private var cleaningRequest: SpringCleaningRequest?
     @State private var cleaningWorker = ListingWorker()
+    @State private var cleaningHistoryOpen = false
     @State private var compareOpen = false
     @State private var sshBrowserOpen = false
     @State private var smbConnectRequest: SMBConnectRequest?
@@ -266,6 +267,7 @@ private struct ShellView: View {
                     cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath)
                 }
                 Button("Open Skill…", action: openCleaningSkill)
+                Button("History…") { cleaningHistoryOpen = true }
             }
             .help("Review the active folder using local filenames and metadata")
             Button("Ask PairFinder…") {
@@ -304,10 +306,25 @@ private struct ShellView: View {
             .help("Select a file in each pane to compare their text")
         }
         .sheet(item: $cleaningRequest) { request in
-            SpringCleaningSheet(request: request, worker: cleaningWorker)
+            SpringCleaningSheet(request: request, worker: cleaningWorker, onChange: {
+                left.reload()
+                right.reload()
+                space.sample()
+            })
+        }
+        .sheet(isPresented: $cleaningHistoryOpen) {
+            CleaningHistorySheet {
+                left.reload()
+                right.reload()
+                space.sample()
+            }
         }
         .sheet(item: $questionRequest) { request in
-            FolderQuestionSheet(request: request) { parent in
+            FolderQuestionSheet(request: request, onFileChange: {
+                left.reload()
+                right.reload()
+                space.sample()
+            }) { parent in
                 let model = request.pane == .left ? left : right
                 guard model.generation == request.generation else { return false }
                 if !parent.isEmpty {
@@ -335,6 +352,12 @@ private struct ShellView: View {
                 leftPath: left.navigation.rawPath,
                 rightPath: right.navigation.rawPath,
                 imagePair: selectedFiles.map { ($0.left.fileURL, $0.right.fileURL) },
+                recoveryFolder: recoveryFolder,
+                refresh: {
+                    left.reload()
+                    right.reload()
+                    space.sample()
+                },
                 imageOverlay: imageOverlay
             )
         }

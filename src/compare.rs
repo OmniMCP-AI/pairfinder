@@ -39,6 +39,8 @@ pub enum CompareSide {
 pub struct CompareEntry {
     pub path: PathBuf,
     pub status: CompareStatus,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub reviewed_copy: Option<Result<crate::reviewed_copy::ReviewedCopy, io::Error>>,
 }
 
 #[derive(Debug)]
@@ -68,13 +70,29 @@ pub fn compare_directories(
     options: &CompareOptions,
     cancel: &AtomicBool,
 ) -> CompareResult {
-    platform::compare(left.as_ref(), right.as_ref(), options, cancel)
+    platform::compare(left.as_ref(), right.as_ref(), options, cancel, false)
+}
+
+/// Compare folders and capture no-replacement copy evidence for reviewed regular files.
+pub fn review_directory_copies(
+    left: impl AsRef<Path>,
+    right: impl AsRef<Path>,
+    options: &CompareOptions,
+    cancel: &AtomicBool,
+) -> CompareResult {
+    platform::compare(left.as_ref(), right.as_ref(), options, cancel, true)
 }
 
 #[cfg(not(unix))]
 mod platform {
     use super::*;
-    pub fn compare(_: &Path, _: &Path, _: &CompareOptions, cancel: &AtomicBool) -> CompareResult {
+    pub fn compare(
+        _: &Path,
+        _: &Path,
+        _: &CompareOptions,
+        cancel: &AtomicBool,
+        _: bool,
+    ) -> CompareResult {
         CompareResult {
             errors: vec![CompareError {
                 path: PathBuf::new(),
@@ -93,6 +111,8 @@ mod platform {
 #[cfg(unix)]
 mod platform {
     use super::*;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    use crate::reviewed_copy::{CopyDirection, ReviewRoot, ReviewedCopy};
     use rustix::fd::OwnedFd;
     use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
     use std::collections::{BTreeMap, BTreeSet};
@@ -133,18 +153,31 @@ mod platform {
         right: &Path,
         options: &CompareOptions,
         cancel: &AtomicBool,
+        _capture_copies: bool,
     ) -> CompareResult {
         let mut result = CompareResult::default();
         if !cancel.load(Ordering::Relaxed) {
-            let left = root(left, CompareSide::Left, &mut result);
-            let right = root(right, CompareSide::Right, &mut result);
+            let left_fd = root(left, CompareSide::Left, &mut result);
+            let right_fd = root(right, CompareSide::Right, &mut result);
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let review_roots = (|| {
+                if !_capture_copies {
+                    return None;
+                }
+                Some((
+                    ReviewRoot::new(left, left_fd.as_ref()?).ok()?,
+                    ReviewRoot::new(right, right_fd.as_ref()?).ok()?,
+                ))
+            })();
             scan(
-                left.as_ref(),
-                right.as_ref(),
+                left_fd.as_ref(),
+                right_fd.as_ref(),
                 Path::new(""),
                 options,
                 cancel,
                 &mut result,
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                review_roots.as_ref(),
             );
         }
         result.cancelled = cancel.load(Ordering::Relaxed);
@@ -404,6 +437,10 @@ mod platform {
         options: &CompareOptions,
         cancel: &AtomicBool,
         result: &mut CompareResult,
+        #[cfg(any(target_os = "macos", target_os = "linux"))] review_roots: Option<&(
+            ReviewRoot,
+            ReviewRoot,
+        )>,
     ) {
         if cancel.load(Ordering::Relaxed) {
             return;
@@ -495,15 +532,41 @@ mod platform {
                 }
             };
             let index = result.entries.len();
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let reviewed_copy = (|| {
+                if !lc || !rc {
+                    return None;
+                }
+                let (left_root, right_root) = review_roots?;
+                let left = (left_root, left?);
+                let right = (right_root, right?);
+                let (direction, source, destination) = match status {
+                    CompareStatus::UniqueLeft => (CopyDirection::LeftToRight, left, right),
+                    CompareStatus::UniqueRight => (CopyDirection::RightToLeft, right, left),
+                    _ => return None,
+                };
+                Some(ReviewedCopy::capture(direction, &path, source, destination))
+            })();
             result.entries.push(CompareEntry {
                 path: path.clone(),
                 status,
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                reviewed_copy,
             });
             if descend {
                 let errors = result.errors.len();
                 let l = child(left.unwrap(), &name, &path, CompareSide::Left, result);
                 let r = child(right.unwrap(), &name, &path, CompareSide::Right, result);
-                scan(l.as_ref(), r.as_ref(), &path, options, cancel, result);
+                scan(
+                    l.as_ref(),
+                    r.as_ref(),
+                    &path,
+                    options,
+                    cancel,
+                    result,
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    review_roots,
+                );
                 if result.errors.len() != errors || cancel.load(Ordering::Relaxed) {
                     result.entries[index].status = CompareStatus::Unavailable;
                 }

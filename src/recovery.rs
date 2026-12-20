@@ -358,13 +358,21 @@ impl Recovery {
     /// Move a regular file on the same volume. Errors after a rename may leave
     /// an item in recovery; inspect records before retrying.
     pub fn move_file(&self, source: impl AsRef<Path>) -> io::Result<String> {
-        self.move_entry(source.as_ref(), false)
+        self.move_file_checked(source.as_ref(), |_, _| Ok(()))
+    }
+
+    pub(crate) fn move_file_checked(
+        &self,
+        source: &Path,
+        check: impl Fn(&File, &File) -> io::Result<()>,
+    ) -> io::Result<String> {
+        self.move_entry(source, false, check)
     }
 
     /// Move a regular file or a folder on the same volume into Recovery.
     /// Folders are moved as entries without traversing the contents.
     pub fn move_item(&self, source: impl AsRef<Path>) -> io::Result<String> {
-        self.move_entry(source.as_ref(), true)
+        self.move_entry(source.as_ref(), true, |_, _| Ok(()))
     }
 
     fn checked_location(
@@ -386,7 +394,12 @@ impl Recovery {
         Ok(physical)
     }
 
-    fn move_entry(&self, source: &Path, allow_directory: bool) -> io::Result<String> {
+    fn move_entry(
+        &self,
+        source: &Path,
+        allow_directory: bool,
+        check: impl Fn(&File, &File) -> io::Result<()>,
+    ) -> io::Result<String> {
         self.check_root()?;
         let (parent_path, name) = split(source)?;
         let parent = open_dir(parent_path)?;
@@ -397,6 +410,7 @@ impl Recovery {
         if kind == ItemKind::Directory && !allow_directory {
             return Err(invalid("source is not a regular file"));
         }
+        check(&parent, &file)?;
         if meta.dev() != self.dir.metadata()?.dev() {
             return Err(invalid("recovery must be on the same volume"));
         }
@@ -450,12 +464,14 @@ impl Recovery {
         entry.sync_all()?;
         self.dir.sync_all()?;
         self.check_root()?;
-        let current = open_at(&parent, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)?.metadata()?;
-        if (current.dev(), current.ino()) != (meta.dev(), meta.ino()) {
+        let current = open_at(&parent, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)?;
+        let current_meta = current.metadata()?;
+        if (current_meta.dev(), current_meta.ino()) != (meta.dev(), meta.ino()) {
             return Err(io::Error::other("source changed before the move"));
         }
         let physical = self.checked_location(parent_path, &parent_meta, name)?;
         kind.check_mounts(&physical)?;
+        check(&parent, &current)?;
         rename_exclusive(&parent, name, &entry, OsStr::new("item"))?;
         #[cfg(test)]
         if let Some(after_rename) = &self.after_rename {
@@ -642,6 +658,28 @@ mod tests {
             .unwrap()
             .downcast_ref::<AmbiguousOutcome>()
             .unwrap()
+    }
+
+    #[test]
+    fn checked_move_revalidates_open_file_before_rename() {
+        let (fixture, recovery) = recovery_fixture();
+        let source = fixture.path().join("source");
+        fs::write(&source, b"original").unwrap();
+        let parent_inode = fs::metadata(fixture.path()).unwrap().ino();
+
+        let error = recovery
+            .move_file_checked(&source, |parent, file| {
+                assert_eq!(parent.metadata()?.ino(), parent_inode);
+                if file.metadata()?.len() != b"original".len() as u64 {
+                    return Err(io::Error::other("source was edited"));
+                }
+                assert!(fs::read_dir(&recovery.root)?.next().is_none());
+                fs::write(&source, b"edited")
+            })
+            .unwrap_err();
+
+        assert_eq!(error.to_string(), "source was edited");
+        assert_eq!(fs::read(&source).unwrap(), b"edited");
     }
 
     #[test]

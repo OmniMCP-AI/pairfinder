@@ -11,6 +11,7 @@ struct FolderQuestionRequest: Identifiable {
 
 struct FolderQuestionSheet: View {
     let request: FolderQuestionRequest
+    let onFileChange: () -> Void
     let revealFolder: (Data) -> Bool
     @Environment(\.dismiss) private var dismiss
     @State private var worker = ListingWorker()
@@ -108,7 +109,7 @@ struct FolderQuestionSheet: View {
         .onChange(of: prompt) { _ in reset() }
         .onDisappear { worker.cancel(); cleaningWorker.cancel() }
         .sheet(item: $cleaning) { request in
-            SpringCleaningSheet(request: request, worker: cleaningWorker)
+            SpringCleaningSheet(request: request, worker: cleaningWorker, onChange: onFileChange)
         }
     }
 
