@@ -4,7 +4,15 @@ use pairfinder_core::mcp::{Access, Server, SpringCleaningV1Grant};
 #[cfg(unix)]
 use rmcp::ServiceExt;
 #[cfg(unix)]
-use std::{ffi::OsString, sync::Arc};
+use std::{
+    ffi::OsString,
+    io,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+};
+#[cfg(unix)]
+use tokio::io::{AsyncRead, ReadBuf};
 
 #[cfg(target_os = "macos")]
 #[path = "mcp_local_approval/mod.rs"]
@@ -90,7 +98,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let serve = async {
-        let service = server.serve(rmcp::transport::stdio()).await?;
+        let (input, output) = rmcp::transport::stdio();
+        let input = RevokeOnInputEnd {
+            input,
+            grant: skill_grant.clone(),
+        };
+        let service = server.serve((input, output)).await?;
         service.waiting().await?;
         Ok::<_, Box<dyn std::error::Error>>(())
     };
@@ -105,6 +118,72 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     signal_task.abort();
     result?;
     Ok(())
+}
+
+#[cfg(unix)]
+struct RevokeOnInputEnd<R> {
+    input: R,
+    grant: Option<SpringCleaningV1Grant>,
+}
+
+#[cfg(unix)]
+impl<R: AsyncRead + Unpin> AsyncRead for RevokeOnInputEnd<R> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let reader = self.get_mut();
+        let remaining = buffer.remaining();
+        let result = Pin::new(&mut reader.input).poll_read(cx, buffer);
+        let eof = matches!(result, Poll::Ready(Ok(())))
+            && remaining != 0
+            && remaining == buffer.remaining();
+        // RMCP drains responses before cancelling in-flight requests on EOF.
+        if eof || matches!(result, Poll::Ready(Err(_))) {
+            if let Some(grant) = reader.grant.take() {
+                grant.revoke();
+            }
+        }
+        result
+    }
+}
+
+#[cfg(all(unix, test))]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn stdin_eof_revokes_the_skill_before_the_host_finishes() {
+        let root = tempfile::tempdir().unwrap();
+        let grant = SpringCleaningV1Grant::approve(root.path()).unwrap();
+        let server =
+            Server::new(Arc::new(Access::default())).with_spring_cleaning_v1(grant.clone());
+        let (server_io, client_io) = tokio::io::duplex(8192);
+        let serve = tokio::spawn(async move { server.serve(server_io).await.unwrap() });
+        let client = ().serve(client_io).await.unwrap();
+        let running = serve.await.unwrap();
+        let tool_available = || async {
+            client
+                .list_all_tools()
+                .await
+                .unwrap()
+                .iter()
+                .any(|tool| tool.name == "spring_cleaning_review_v1")
+        };
+        let mut input = RevokeOnInputEnd {
+            input: &b"x"[..],
+            grant: Some(grant),
+        };
+        let mut byte = [0u8];
+        assert_eq!(input.read(&mut byte).await.unwrap(), 1);
+        assert!(tool_available().await);
+        assert_eq!(input.read(&mut byte).await.unwrap(), 0);
+        assert!(!tool_available().await);
+        client.cancel().await.unwrap();
+        running.cancel().await.unwrap();
+    }
 }
 
 #[cfg(not(unix))]

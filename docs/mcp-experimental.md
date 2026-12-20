@@ -47,10 +47,11 @@ including clients launched without a terminal. The dialog defaults to
 permits the checked move. The tool can propose moving a draft to
 `Drafts/<customer>/<original filename>`.
 
-Declining, cancelling, or revoking the grant while approval is pending leaves
-the reviewed tree and journal untouched. Changed files or destinations require
-another proposal. PairFinder journals an approved batch and checks for
-cancellation and revocation between steps. A step already underway may finish.
+Declining, cancelling, revoking the grant, or closing stdio input while approval
+is pending leaves the reviewed tree and journal untouched. Changed files or
+destinations require another proposal. PairFinder journals an approved batch
+and checks for cancellation and revocation between steps. A step already
+underway may finish.
 The response includes the batch ID and reports `completed` or `incomplete`.
 If the connection closes during execution, inspect History for the outcome.
 Use **Undo Completed Steps** in History or
