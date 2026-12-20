@@ -51,7 +51,8 @@ pub fn publish(topic: &str, sources: &[PathBuf], destination: &Path) -> io::Resu
         Err(error) => return Err(error),
     }
 
-    let page = render(topic, sources, Some(vault))?;
+    let vault_identity = (original.dev(), original.ino());
+    let page = render(topic, sources, Some((vault, vault_identity)))?;
     if !page.has_evidence {
         return Err(invalid(
             "The selected sources yielded no evidence. Run preview to see the evidence gaps.",
@@ -61,7 +62,7 @@ pub fn publish(topic: &str, sources: &[PathBuf], destination: &Path) -> io::Resu
     staged.write_all(page.markdown.as_bytes())?;
     staged.as_file().sync_all()?;
     let current = fs::symlink_metadata(vault)?;
-    if (original.dev(), original.ino()) != (current.dev(), current.ino()) {
+    if vault_identity != (current.dev(), current.ino()) {
         return Err(io::Error::other(
             "The vault folder changed before publication.",
         ));
@@ -81,7 +82,11 @@ struct TopicPage {
     has_evidence: bool,
 }
 
-fn render(topic: &str, sources: &[PathBuf], vault: Option<&Path>) -> io::Result<TopicPage> {
+fn render(
+    topic: &str,
+    sources: &[PathBuf],
+    vault: Option<(&Path, (u64, u64))>,
+) -> io::Result<TopicPage> {
     let topic = topic.trim();
     if topic.is_empty() || topic.chars().count() > 120 || topic.chars().any(char::is_control) {
         return Err(invalid("Enter a single-line topic of 1 to 120 characters."));
@@ -110,7 +115,14 @@ fn render(topic: &str, sources: &[PathBuf], vault: Option<&Path>) -> io::Result<
     let mut gaps = String::new();
     let mut has_evidence = false;
     for source in sources {
-        if vault.is_some_and(|vault| source.starts_with(vault)) {
+        // Resolving symlinks can preserve alternate path spellings on macOS.
+        if vault.is_some_and(|(vault, identity)| {
+            source.starts_with(vault)
+                || source.ancestors().skip(1).any(|ancestor| {
+                    fs::metadata(ancestor)
+                        .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == identity)
+                })
+        }) {
             return Err(invalid(
                 "Choose a separate vault outside the selected source files.",
             ));
@@ -124,21 +136,23 @@ fn render(topic: &str, sources: &[PathBuf], vault: Option<&Path>) -> io::Result<
             .unwrap();
             continue;
         };
-        let name = plain(
-            source
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or(path),
-        );
-        let label = format!("[{name}]({})", file_uri(path));
         let result = if is_markdown(&source) {
             crate::text_diff::read_text(&source, &AtomicBool::new(false))
         } else {
             Err("Expected a .md or .markdown source.".into())
         };
         match result {
-            Ok(text) => has_evidence |= append_evidence(&mut markdown, &mut gaps, &label, &text),
-            Err(error) => writeln!(gaps, "- {label} — {}", plain(&error)).unwrap(),
+            Ok(text) => {
+                let name = plain(
+                    source
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or(path),
+                );
+                let label = format!("[{name}]({})", file_uri(path));
+                has_evidence |= append_evidence(&mut markdown, &mut gaps, &label, &text);
+            }
+            Err(error) => writeln!(gaps, "- {} — {}", plain(path), plain(&error)).unwrap(),
         }
     }
     markdown.push_str("\n## Inferred relationships\n\nNo relationships were evaluated.\n");

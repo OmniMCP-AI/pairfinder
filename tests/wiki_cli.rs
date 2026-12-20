@@ -17,10 +17,11 @@ fn markdown(result: Output) -> String {
 #[test]
 fn preview_links_observed_concepts_and_labels_omissions() {
     let fixture = tempfile::tempdir().unwrap();
-    let research = fixture.path().join("Field notes #1.md");
+    let research = fixture.path().join("Field notes [#1].md");
     let report = fixture.path().join("Report.md");
     let missing = fixture.path().join("Missing.md");
-    let original = "# Migration schedule\nThe pilot begins in April.\n";
+    let original =
+        "# Migration schedule\nThe pilot begins in April. [Plan](https://example.test/)\n";
     fs::write(&research, original).unwrap();
     fs::write(
         &report,
@@ -43,9 +44,11 @@ fn preview_links_observed_concepts_and_labels_omissions() {
     assert!(page.contains("Migration schedule"));
     assert!(page.contains("Pilot results"));
     assert!(page.contains("The pilot begins in April"));
-    assert!(page.contains("Field%20notes%20%231.md"));
+    assert!(page.contains(r"[Field notes \[\#1\]\.md](file:///"));
+    assert!(page.contains("Field%20notes%20%5B%231%5D.md"));
+    assert!(page.contains(r"\[Plan\]\(https\:\/\/example\.test\/\)"));
     assert!(page.contains("line 1"));
-    assert!(page.contains("Missing.md"));
+    assert!(page.contains(r"Missing\.md"));
     assert!(page.contains("## Evidence gaps"));
     assert!(page.contains("## Inferred relationships"));
     assert!(!page.contains("Quoted syntax"));
@@ -86,6 +89,14 @@ fn publication_creates_a_new_page_and_protects_handwritten_edits_on_retries() {
     for month in ["May", "June"] {
         let revised = format!("# Revised plan\nThe pilot starts in {month}.\n");
         fs::write(&source, &revised).unwrap();
+        let preview = markdown(
+            Command::new(CLI)
+                .args(["preview", "Migration"])
+                .arg(&source)
+                .output()
+                .unwrap(),
+        );
+        assert!(preview.contains(&format!("The pilot starts in {month}")));
         let output = publish();
         assert!(!output.status.success());
         let message = String::from_utf8_lossy(&output.stderr);
@@ -150,7 +161,8 @@ fn previews_a_source_link_as_a_gap_and_requires_evidence_to_publish() {
             .output()
             .unwrap(),
     );
-    assert!(page.contains("Link.md"));
+    assert!(page.contains(r"Link\.md"));
+    assert!(!page.contains("file://"));
     assert!(page.contains("## Evidence gaps"));
     assert!(!page.contains("Unselected material"));
     let output = Command::new(CLI)
@@ -163,4 +175,34 @@ fn previews_a_source_link_as_a_gap_and_requires_evidence_to_publish() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("no evidence"));
     assert_eq!(fs::read_dir(&vault).unwrap().count(), 0);
+}
+
+#[test]
+fn refuses_sources_inside_the_vault_even_when_aliased() {
+    let fixture = tempfile::tempdir().unwrap();
+    let vault = fixture.path().join("Vault");
+    let source = vault.join("Nested").join("Source.md");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    let original = "# Private draft\n";
+    fs::write(&source, original).unwrap();
+
+    let mut sources = vec![source.clone()];
+    let alternate = fixture.path().join("vAuLt/Nested/Source.md");
+    if alternate.is_file() {
+        sources.push(alternate);
+    }
+    for source in sources {
+        let output = Command::new(CLI)
+            .arg("publish")
+            .arg(&vault)
+            .args(["Topic.md", "Topic"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(message.contains("separate vault"), "{message}");
+    }
+    assert_eq!(fs::read_to_string(&source).unwrap(), original);
+    assert_eq!(fs::read_dir(&vault).unwrap().count(), 1);
 }
