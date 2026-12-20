@@ -8,14 +8,24 @@ private struct ManualChange: Decodable, Identifiable {
     let destination: String?
     let recoveryRoot: String?
     let requiresRecovery: Bool?
+    let replacement: Bool?
+    let originalRecoveryId: String?
+    let replacementRecoveryId: String?
     let status: String
     let error: String?
 
+    var replacedFile: Bool { replacement == true }
+
     var undoUsesRecovery: Bool { requiresRecovery ?? (source == nil) }
+
+    var sourceLabel: String {
+        if replacedFile { return "Replaced with a copy from" }
+        return undoUsesRecovery ? "Copied from" : "From"
+    }
 
     var detail: String? {
         switch status {
-        case "copying", "creating", "moving", "undoing": "Interrupted. Check the listed paths before making another change."
+        case "copying", "creating", "moving", "replacing", "undoing": "Interrupted. Check the listed paths before making another change."
         case "undone": "Undone"
         case "damaged": error ?? "Damaged record"
         default: nil
@@ -43,11 +53,17 @@ struct ManualChangeHistorySheet: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.destination ?? item.id)
                             if let source = item.source {
-                                Text(item.undoUsesRecovery ? "Copied from \(source)" : "From \(source)")
+                                Text("\(item.sourceLabel) \(source)")
                                     .foregroundStyle(.secondary)
                             }
                             if let recoveryRoot = item.recoveryRoot {
                                 Text("Recovery folder \(recoveryRoot)").foregroundStyle(.secondary)
+                            }
+                            if let originalID = item.originalRecoveryId, item.status != "undone" {
+                                Text("Original Recovery record \(originalID)").foregroundStyle(.secondary)
+                            }
+                            if let replacementID = item.replacementRecoveryId, item.status == "undoing" {
+                                Text("Replacement Recovery record \(replacementID)").foregroundStyle(.secondary)
                             }
                             if let detail = item.detail {
                                 Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -92,7 +108,7 @@ struct ManualChangeHistorySheet: View {
 
     private func undo(_ item: ManualChange) {
         var arguments = [Data("undo".utf8), Data(item.id.utf8)]
-        if item.undoUsesRecovery {
+        if item.undoUsesRecovery && !item.replacedFile {
             guard let recoveryRoot else {
                 message = "Choose a private folder on the same volume in Recovery, then reopen Manual Change History."
                 return
@@ -102,7 +118,9 @@ struct ManualChangeHistorySheet: View {
         submit(arguments) { result in
             do {
                 _ = try result.get()
-                message = item.undoUsesRecovery ? "Item moved to Recovery." : "Original location restored."
+                message = item.replacedFile
+                    ? "Original file restored. Replacement moved to Recovery."
+                    : (item.undoUsesRecovery ? "Item moved to Recovery." : "Original location restored.")
             } catch {
                 message = error.localizedDescription
             }

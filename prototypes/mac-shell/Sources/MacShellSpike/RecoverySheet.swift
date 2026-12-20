@@ -110,6 +110,10 @@ struct RecoverySheet: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(record.destination.map(display) ?? record.id)
                             .lineLimit(1).truncationMode(.middle)
+                        if record.destination != nil {
+                            Text("Record \(record.id)").font(.caption).foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
                         if let error = record.error {
                             Text("Damaged record. \(error)").font(.caption).foregroundStyle(.red)
                         }

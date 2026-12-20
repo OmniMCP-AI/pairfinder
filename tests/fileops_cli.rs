@@ -190,6 +190,143 @@ fn undo_recovers_only_the_new_keep_both_copy_after_restart() -> io::Result<()> {
 }
 
 #[test]
+fn a_reviewed_copy_replacement_preserves_the_old_item_and_can_be_undone() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    let recovery = create_recovery(root)?;
+    let source = root.join("source");
+    let destination = root.join("report");
+    fs::write(&source, b"new contents")?;
+    fs::write(&destination, b"old contents")?;
+    fs::set_permissions(&destination, fs::Permissions::from_mode(0o640))?;
+
+    let review = review_replacement(root)?;
+    assert_eq!(fs::read(&destination)?, b"old contents");
+    assert!(recovery.items()?.is_empty());
+    let replaced = journal_command(
+        root,
+        &["replace-copy", "recovery", "source", "report", &review],
+    )?;
+    assert!(
+        replaced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replaced.stderr)
+    );
+    assert_eq!(fs::read(&destination)?, b"new contents");
+    assert_eq!(recovery.items()?.len(), 1);
+
+    let id = completed_operation_id(root)?;
+    let undone = journal_command(root, &["undo", &id])?;
+    assert!(
+        undone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&undone.stderr)
+    );
+    assert_eq!(fs::read(&destination)?, b"old contents");
+    assert_eq!(
+        fs::metadata(&destination)?.permissions().mode() & 0o777,
+        0o640
+    );
+    assert_eq!(fs::read(&source)?, b"new contents");
+    let items = recovery.items()?;
+    assert_eq!(items.len(), 1);
+    let alternate = root.canonicalize()?.join("replacement copy");
+    recovery.restore(&items[0].id, &alternate)?;
+    assert_eq!(fs::read(alternate)?, b"new contents");
+    Ok(())
+}
+
+#[test]
+fn a_replacement_review_expires_when_the_collision_changes() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    let recovery = create_recovery(root)?;
+    fs::write(root.join("source"), b"copy")?;
+    let destination = root.join("report");
+    fs::write(&destination, b"old version")?;
+
+    let review = review_replacement(root)?;
+    fs::write(&destination, b"new version")?;
+    let replaced = journal_command(
+        root,
+        &["replace-copy", "recovery", "source", "report", &review],
+    )?;
+    assert!(!replaced.status.success());
+    assert!(String::from_utf8_lossy(&replaced.stderr).contains("review it again"));
+    assert_eq!(fs::read(destination)?, b"new version");
+    assert!(recovery.items()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn undoing_a_replacement_preserves_a_newer_edit_and_the_original() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    let recovery = create_recovery(root)?;
+    let destination = root.canonicalize()?.join("report");
+    fs::write(root.join("source"), b"copy")?;
+    fs::write(&destination, b"old contents")?;
+    let review = review_replacement(root)?;
+    let replaced = journal_command(
+        root,
+        &["replace-copy", "recovery", "source", "report", &review],
+    )?;
+    assert!(
+        replaced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replaced.stderr)
+    );
+
+    let id = completed_operation_id(root)?;
+    fs::write(&destination, b"edit")?;
+    let undone = journal_command(root, &["undo", &id])?;
+    assert!(!undone.status.success());
+    assert!(String::from_utf8_lossy(&undone.stderr).contains("replacement file changed"));
+    assert_eq!(fs::read(&destination)?, b"edit");
+    let items = recovery.items()?;
+    assert_eq!(items.len(), 1);
+    let alternate = root.canonicalize()?.join("original");
+    recovery.restore(&items[0].id, &alternate)?;
+    assert_eq!(fs::read(alternate)?, b"old contents");
+    Ok(())
+}
+
+#[test]
+fn replacement_requires_an_existing_regular_collision_and_private_recovery() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    fs::write(root.join("source"), b"copy")?;
+    let recovery = create_recovery(root)?;
+    assert!(
+        !journal_command(root, &["review-replace", "recovery", "source", "report"])?
+            .status
+            .success()
+    );
+    let destination = root.join("report");
+    std::os::unix::fs::symlink(root.join("source"), &destination)?;
+    assert!(
+        !journal_command(root, &["review-replace", "recovery", "source", "report"])?
+            .status
+            .success()
+    );
+    assert!(fs::symlink_metadata(&destination)?.file_type().is_symlink());
+
+    fs::remove_file(&destination)?;
+    fs::write(&destination, b"existing")?;
+    let review = review_replacement(root)?;
+    fs::set_permissions(root.join("recovery"), fs::Permissions::from_mode(0o755))?;
+    let result = journal_command(
+        root,
+        &["replace-copy", "recovery", "source", "report", &review],
+    )?;
+    assert!(!result.status.success());
+    assert_eq!(fs::read(destination)?, b"existing");
+    fs::set_permissions(root.join("recovery"), fs::Permissions::from_mode(0o700))?;
+    assert!(recovery.items()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn undo_preserves_an_edit_or_replacement_of_a_copy() -> io::Result<()> {
     let tree = tempfile::tempdir()?;
     let root = tree.path();
@@ -394,6 +531,17 @@ fn unrecorded_operations_protect_a_journal_without_creating_it() -> io::Result<(
     assert!(String::from_utf8_lossy(&copied.stderr).contains("protected journal location"));
     assert!(!tree.path().join("record").exists());
     Ok(())
+}
+
+fn review_replacement(root: &Path) -> io::Result<String> {
+    let review = journal_command(root, &["review-replace", "recovery", "source", "report"])?;
+    assert!(
+        review.status.success(),
+        "{}",
+        String::from_utf8_lossy(&review.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&review.stdout)?;
+    Ok(result["review"].as_str().unwrap().to_owned())
 }
 
 fn create_recovery(folder: &Path) -> io::Result<pairfinder_core::recovery::Recovery> {

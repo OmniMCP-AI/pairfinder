@@ -18,6 +18,8 @@ const USAGE: &str = "pairfinder-fileops create|create-folder --skip|--keep-both 
 pairfinder-fileops copy|move|rename --skip|--keep-both SOURCE DESTINATION
 pairfinder-fileops --journal DIR create|create-folder --skip|--keep-both DESTINATION
 pairfinder-fileops --journal DIR copy|move|rename --skip|--keep-both SOURCE DESTINATION
+pairfinder-fileops --journal DIR review-replace RECOVERY SOURCE DESTINATION
+pairfinder-fileops --journal DIR replace-copy RECOVERY SOURCE DESTINATION REVIEW
 pairfinder-fileops --journal DIR history
 pairfinder-fileops --journal DIR undo ID [RECOVERY]
 pairfinder-fileops --protect-journal DIR COMMAND ...
@@ -70,7 +72,41 @@ fn run() -> io::Result<()> {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn journal_operation(args: &[std::ffi::OsString], journal: &OperationJournal) -> io::Result<()> {
     use serde_json::json;
+    let recovery_path = |root: &std::ffi::OsStr| {
+        let root = mutable_path(Path::new(root))?;
+        journal.protect(&root)?;
+        Ok::<_, io::Error>(root)
+    };
+    let open_recovery =
+        |root: &std::ffi::OsStr| pairfinder_core::recovery::Recovery::open(recovery_path(root)?);
     match args {
+        [action, root, source, destination] if action == "review-replace" => {
+            let recovery_path = recovery_path(root)?;
+            let recovery = pairfinder_core::recovery::Recovery::open(&recovery_path)?;
+            let source = mutable_path(Path::new(source))?;
+            let destination = mutable_path(Path::new(destination))?;
+            let review = journal.review_replacement(&source, &destination, &recovery)?;
+            writeln!(
+                io::stdout(),
+                "{}",
+                json!({
+                    "review": review,
+                    "sourceBytes": source.as_os_str().as_encoded_bytes(),
+                    "destinationBytes": destination.as_os_str().as_encoded_bytes(),
+                    "recoveryBytes": recovery_path.as_os_str().as_encoded_bytes(),
+                })
+            )
+        }
+        [action, root, source, destination, review] if action == "replace-copy" => {
+            let recovery = open_recovery(root)?;
+            let source = mutable_path(Path::new(source))?;
+            let destination = mutable_path(Path::new(destination))?;
+            let review = review
+                .to_str()
+                .ok_or_else(|| io::Error::other("invalid replacement review"))?;
+            let path = journal.replace_copy(&source, &destination, &recovery, review)?;
+            write_outcome("replaced", path)
+        }
         [action] if action == "history" => {
             let items: Vec<_> = journal
                 .items()?
@@ -82,6 +118,9 @@ fn journal_operation(args: &[std::ffi::OsString], journal: &OperationJournal) ->
                         "destination": item.destination.as_deref().map(Path::to_string_lossy),
                         "recovery_root": item.recovery_root.as_deref().map(Path::to_string_lossy),
                         "requires_recovery": item.requires_recovery,
+                        "replacement": item.replacement,
+                        "original_recovery_id": item.original_recovery_id,
+                        "replacement_recovery_id": item.replacement_recovery_id,
                         "status": item.status,
                         "error": item.error,
                     })
@@ -103,9 +142,7 @@ fn journal_operation(args: &[std::ffi::OsString], journal: &OperationJournal) ->
             };
             let path = match recovery {
                 [root] => {
-                    let root = mutable_path(Path::new(root))?;
-                    journal.protect(&root)?;
-                    let recovery = pairfinder_core::recovery::Recovery::open(root)?;
+                    let recovery = open_recovery(root)?;
                     journal.undo_with_recovery(id, &recovery, authorize)?
                 }
                 _ => journal.undo(id, authorize)?,

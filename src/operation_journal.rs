@@ -8,6 +8,8 @@
 //! volume, so even a concurrent change moved in that window stays in Recovery.
 //! Ambiguous records retain their paths for inspection.
 
+mod replacement;
+
 use crate::recovery::{open_dir, private_directory_metadata, AmbiguousOutcome, Recovery};
 use crate::reviewed_copy::Stage;
 use crate::{
@@ -30,6 +32,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[serde(rename_all = "snake_case")]
 pub enum OperationStatus {
     Copying,
+    Replacing,
     Creating,
     Moving,
     Ready,
@@ -45,6 +48,9 @@ pub struct HistoryItem {
     pub destination: Option<PathBuf>,
     pub recovery_root: Option<PathBuf>,
     pub requires_recovery: bool,
+    pub replacement: bool,
+    pub original_recovery_id: Option<String>,
+    pub replacement_recovery_id: Option<String>,
     pub status: OperationStatus,
     pub error: Option<String>,
 }
@@ -148,6 +154,10 @@ struct Record {
     file: Option<FileState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recovery_root: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replacement: Option<replacement::Original>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replacement_recovery_id: Option<String>,
     status: OperationStatus,
 }
 
@@ -172,6 +182,8 @@ pub struct OperationJournal {
     pub(crate) dir: File,
     #[cfg(test)]
     interrupt_after_change: bool,
+    #[cfg(test)]
+    interrupt_after_replacement_publication: bool,
 }
 
 impl OperationJournal {
@@ -205,6 +217,8 @@ impl OperationJournal {
             dir,
             #[cfg(test)]
             interrupt_after_change: false,
+            #[cfg(test)]
+            interrupt_after_replacement_publication: false,
         };
         journal.check_root()?;
         Ok(journal)
@@ -313,6 +327,9 @@ impl OperationJournal {
                         source,
                         destination: Some(destination),
                         requires_recovery: record.requires_recovery(),
+                        replacement: record.replacement.is_some(),
+                        original_recovery_id: record.replacement.map(|item| item.id),
+                        replacement_recovery_id: record.replacement_recovery_id,
                         recovery_root: record
                             .recovery_root
                             .map(|root| std::ffi::OsString::from_vec(root).into()),
@@ -326,6 +343,9 @@ impl OperationJournal {
                     destination: None,
                     recovery_root: None,
                     requires_recovery: false,
+                    replacement: false,
+                    original_recovery_id: None,
+                    replacement_recovery_id: None,
                     status: OperationStatus::Damaged,
                     error: Some(error.to_string()),
                 },
@@ -378,6 +398,8 @@ impl OperationJournal {
                 destination_directory: Identity::of(&fstat(&destination_dir)?),
                 file: Some(before),
                 recovery_root: None,
+                replacement: None,
+                replacement_recovery_id: None,
                 status: OperationStatus::Moving,
             };
             self.save(&id, &record, false)?;
@@ -443,6 +465,8 @@ impl OperationJournal {
                 destination_directory: parent_identity.clone(),
                 file: Some(staged_state.clone()),
                 recovery_root: None,
+                replacement: None,
+                replacement_recovery_id: None,
                 status: OperationStatus::Copying,
             };
             self.save(&id, &record, false)?;
@@ -547,6 +571,8 @@ impl OperationJournal {
                 destination_directory: parent_identity.clone(),
                 file: None,
                 recovery_root: None,
+                replacement: None,
+                replacement_recovery_id: None,
                 status: OperationStatus::Creating,
             };
             self.save(&id, &record, false)?;
@@ -633,6 +659,9 @@ impl OperationJournal {
         let (source, destination) = record.paths();
         self.protect(&destination)?;
         authorize(&destination)?;
+        if record.replacement.is_some() {
+            return self.undo_replacement(id, record, &destination, authorize);
+        }
         if record.requires_recovery() {
             if record.source_directory.is_some()
                 || record.copy != source.is_some()
@@ -897,6 +926,112 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn interrupted_replacement_leaves_original_restorable_after_restart() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().canonicalize()?;
+        let journal_path = root.join("history");
+        let recovery_path = root.join("recovery");
+        fs::DirBuilder::new().mode(0o700).create(&recovery_path)?;
+        let recovery = Recovery::open(&recovery_path)?;
+        let source = root.join("draft");
+        let destination = root.join("report");
+        fs::write(&source, b"draft")?;
+        fs::write(&destination, b"original")?;
+
+        let mut journal = OperationJournal::open(&journal_path)?;
+        let review = journal.review_replacement(&source, &destination, &recovery)?;
+        journal.interrupt_after_change = true;
+        assert!(journal
+            .replace_copy(&source, &destination, &recovery, &review)
+            .is_err());
+        drop(journal);
+
+        let journal = OperationJournal::open(&journal_path)?;
+        let record = journal.items()?.remove(0);
+        assert_eq!(record.status, OperationStatus::Replacing);
+        assert_eq!(record.recovery_root.as_ref(), Some(&recovery_path));
+        assert!(!destination.exists());
+        assert_eq!(fs::read(&source)?, b"draft");
+        assert!(journal.undo(&record.id, |_| Ok(())).is_err());
+        recovery.restore(&record.original_recovery_id.unwrap(), &destination)?;
+        assert_eq!(fs::read(destination)?, b"original");
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_publication_preserves_the_copy_and_original_at_restart() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().canonicalize()?;
+        let journal_path = root.join("history");
+        let recovery_path = root.join("recovery");
+        fs::DirBuilder::new().mode(0o700).create(&recovery_path)?;
+        let recovery = Recovery::open(&recovery_path)?;
+        let source = root.join("draft");
+        let destination = root.join("report");
+        fs::write(&source, b"draft")?;
+        fs::write(&destination, b"original")?;
+
+        let mut journal = OperationJournal::open(&journal_path)?;
+        let review = journal.review_replacement(&source, &destination, &recovery)?;
+        journal.interrupt_after_replacement_publication = true;
+        assert!(journal
+            .replace_copy(&source, &destination, &recovery, &review)
+            .is_err());
+        drop(journal);
+
+        let journal = OperationJournal::open(&journal_path)?;
+        let record = journal.items()?.remove(0);
+        assert_eq!(record.status, OperationStatus::Replacing);
+        assert!(journal.undo(&record.id, |_| Ok(())).is_err());
+        let original_id = record.original_recovery_id.unwrap();
+        assert!(recovery.restore(&original_id, &destination).is_err());
+        let alternate = root.join("saved original");
+        recovery.restore(&original_id, &alternate)?;
+        assert_eq!(fs::read(&destination)?, b"draft");
+        assert_eq!(fs::read(alternate)?, b"original");
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_replacement_undo_preserves_both_versions_after_restart() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().canonicalize()?;
+        let journal_path = root.join("history");
+        let recovery_path = root.join("recovery");
+        fs::DirBuilder::new().mode(0o700).create(&recovery_path)?;
+        let recovery = Recovery::open(&recovery_path)?;
+        let source = root.join("draft");
+        let destination = root.join("report");
+        fs::write(&source, b"draft")?;
+        fs::write(&destination, b"original")?;
+
+        let mut journal = OperationJournal::open(&journal_path)?;
+        let review = journal.review_replacement(&source, &destination, &recovery)?;
+        journal.replace_copy(&source, &destination, &recovery, &review)?;
+        let id = journal.items()?.remove(0).id;
+        journal.interrupt_after_change = true;
+        assert!(journal.undo(&id, |_| Ok(())).is_err());
+        drop(journal);
+
+        let journal = OperationJournal::open(&journal_path)?;
+        let record = journal.items()?.remove(0);
+        assert_eq!(record.status, OperationStatus::Undoing);
+        assert!(journal.undo(&id, |_| Ok(())).is_err());
+        assert!(!destination.exists());
+        let original_id = record.original_recovery_id.unwrap();
+        let items = recovery.items()?;
+        assert_eq!(items.len(), 2);
+        recovery.restore(&original_id, &destination)?;
+        let copy_id = record.replacement_recovery_id.unwrap();
+        assert_ne!(copy_id, original_id);
+        let alternate = root.join("saved copy");
+        recovery.restore(&copy_id, &alternate)?;
+        assert_eq!(fs::read(destination)?, b"original");
+        assert_eq!(fs::read(alternate)?, b"draft");
+        Ok(())
+    }
 
     #[test]
     fn copy_interrupted_after_publication_requires_inspection_after_reopen() -> io::Result<()> {

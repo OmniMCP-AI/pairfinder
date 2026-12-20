@@ -471,7 +471,7 @@ private struct ShellView: View {
             }
         }
         .sheet(item: $fileAction) { action in
-            FileActionSheet(action: action) {
+            FileActionSheet(action: action, recoveryRoot: recoveryFolder) {
                 left.reload()
                 right.reload()
                 space.sample()

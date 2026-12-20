@@ -315,6 +315,11 @@ impl Recovery {
         &self.root
     }
 
+    pub(crate) fn checked_directory(&self) -> io::Result<&File> {
+        self.check_root()?;
+        Ok(&self.dir)
+    }
+
     fn check_root(&self) -> io::Result<()> {
         let current = open_dir(&self.root).and_then(|dir| dir.metadata());
         let pinned = private_directory_metadata(&self.dir)?;
@@ -370,7 +375,16 @@ impl Recovery {
         source: &Path,
         check: impl Fn(&File, &File) -> io::Result<()>,
     ) -> io::Result<String> {
-        self.move_entry(source, false, check)
+        self.move_file_recorded(source, check, |_| Ok(()))
+    }
+
+    pub(crate) fn move_file_recorded(
+        &self,
+        source: &Path,
+        check: impl Fn(&File, &File) -> io::Result<()>,
+        record_receipt: impl FnOnce(&str) -> io::Result<()>,
+    ) -> io::Result<String> {
+        self.move_entry(source, false, check, record_receipt)
     }
 
     /// Move a regular file or a folder on the same volume into Recovery.
@@ -384,7 +398,7 @@ impl Recovery {
         source: &Path,
         check: impl Fn(&File, &File) -> io::Result<()>,
     ) -> io::Result<String> {
-        self.move_entry(source, true, check)
+        self.move_entry(source, true, check, |_| Ok(()))
     }
 
     fn checked_location(
@@ -411,6 +425,7 @@ impl Recovery {
         source: &Path,
         allow_directory: bool,
         check: impl Fn(&File, &File) -> io::Result<()>,
+        record_receipt: impl FnOnce(&str) -> io::Result<()>,
     ) -> io::Result<String> {
         self.check_root()?;
         let (parent_path, name) = split(source)?;
@@ -475,6 +490,7 @@ impl Recovery {
         journal.sync_all()?;
         entry.sync_all()?;
         self.dir.sync_all()?;
+        record_receipt(&id)?;
         self.check_root()?;
         let current = open_at(&parent, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)?;
         let current_meta = current.metadata()?;
@@ -599,9 +615,16 @@ impl Recovery {
         Ok(items)
     }
 
-    /// Restore to a caller-selected unoccupied destination on the same volume.
-    pub fn restore(&self, id: &str, destination: impl AsRef<Path>) -> io::Result<()> {
+    pub(crate) fn recovered_file(&self, id: &str) -> io::Result<File> {
         self.check_root()?;
+        let (_, record, file) = self.restore_entry(id)?;
+        if record.kind != ItemKind::File {
+            return Err(invalid("recovery item is not a regular file"));
+        }
+        Ok(file)
+    }
+
+    fn restore_entry(&self, id: &str) -> io::Result<(File, Record, File)> {
         let entry = self.entry(id)?;
         let record = Self::record(&entry)?;
         let file = open_at(
@@ -618,7 +641,22 @@ impl Recovery {
                 "recovery item changed; inspect it manually",
             ));
         }
-        let destination = destination.as_ref();
+        Ok((entry, record, file))
+    }
+
+    /// Restore to a caller-selected unoccupied destination on the same volume.
+    pub fn restore(&self, id: &str, destination: impl AsRef<Path>) -> io::Result<()> {
+        self.restore_checked(id, destination.as_ref(), |_, _| Ok(()))
+    }
+
+    pub(crate) fn restore_checked(
+        &self,
+        id: &str,
+        destination: &Path,
+        check: impl FnOnce(&File, &File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.check_root()?;
+        let (entry, record, file) = self.restore_entry(id)?;
         let (parent_path, name) = split(destination)?;
         let parent = open_dir(parent_path)?;
         self.checked_location(parent_path, &parent.metadata()?, name)?;
@@ -627,6 +665,7 @@ impl Recovery {
             let item = std::fs::canonicalize(&self.root)?.join(id).join("item");
             record.kind.check_mounts(&item)?;
         }
+        check(&parent, &file)?;
         rename_exclusive(&entry, OsStr::new("item"), &parent, name)?;
         #[cfg(test)]
         if let Some(after_rename) = &self.after_rename {
@@ -635,7 +674,7 @@ impl Recovery {
         let result = (|| -> io::Result<()> {
             let restored =
                 open_at(&parent, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)?.metadata()?;
-            if (restored.dev(), restored.ino()) != (meta.dev(), meta.ino()) {
+            if (restored.dev(), restored.ino()) != (record.device, record.inode) {
                 return Err(io::Error::other(
                     "recovery item changed during restore; inspect destination",
                 ));

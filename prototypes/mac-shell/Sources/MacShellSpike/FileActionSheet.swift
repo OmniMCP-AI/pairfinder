@@ -40,12 +40,9 @@ struct FileAction: Identifiable {
         name: Data, keepBoth: Bool, recordUndo: Bool = false, on worker: ListingWorker,
         completion: @escaping (Result<FileActionResult, Error>) -> Void
     ) {
-        var destination = destinationFolder
-        if destination.last != 47 { destination.append(47) }
-        destination.append(name)
         var arguments = [Data(kind.rawValue.utf8), Data((keepBoth ? "--keep-both" : "--skip").utf8)]
         if let source { arguments.append(source) }
-        arguments.append(destination)
+        arguments.append(destination(named: name))
         do {
             try FileOperations.submit(worker: worker, arguments: arguments, withHistory: recordUndo) { result in
                 completion(Result { try JSONDecoder().decode(FileActionResult.self, from: result.get()) })
@@ -53,6 +50,13 @@ struct FileAction: Identifiable {
         } catch {
             completion(.failure(error))
         }
+    }
+
+    func destination(named name: Data) -> Data {
+        var path = destinationFolder
+        if path.last != 47 { path.append(47) }
+        path.append(name)
+        return path
     }
 }
 
@@ -86,12 +90,31 @@ struct FileActionResult: Decodable {
     let path: String
 }
 
+private struct ReplacementReview: Decodable {
+    let review: String
+    let sourceBytes: [UInt8]
+    let destinationBytes: [UInt8]
+    let recoveryBytes: [UInt8]
+
+    var arguments: [Data] {
+        [Data("replace-copy".utf8), Data(recoveryBytes), Data(sourceBytes),
+         Data(destinationBytes), Data(review.utf8)]
+    }
+}
+
 struct FileActionSheet: View {
+    private enum CollisionChoice: Hashable {
+        case keepBoth, skip, replace
+    }
+
     let action: FileAction
+    let recoveryRoot: Data?
     let refresh: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name: String?
-    @State private var keepBoth = true
+    @State private var collision = CollisionChoice.keepBoth
+    @State private var replacementReview: ReplacementReview?
+    @State private var confirmReplacement = false
     @State private var recordUndo = true
     @State private var running = false
     @State private var succeeded = false
@@ -120,30 +143,57 @@ struct FileActionSheet: View {
                 set: { name = $0 }
             ))
             .disabled(running || succeeded)
-            Picker("If the name is taken", selection: $keepBoth) {
-                Text("Keep both").tag(true)
-                Text("Skip").tag(false)
+            Picker("If the name is taken", selection: $collision) {
+                Text("Keep both").tag(CollisionChoice.keepBoth)
+                Text("Skip").tag(CollisionChoice.skip)
+                if action.kind == .copy {
+                    Text("Replace with Recovery").tag(CollisionChoice.replace)
+                }
             }
             .disabled(running || succeeded)
-            Toggle(action.kind.undoLabel, isOn: $recordUndo)
-                .disabled(running || succeeded)
-            Text(recordUndo
-                ? action.kind.undoDetail
-                : "PairFinder cannot undo this operation.")
-                .foregroundStyle(.secondary)
+            if collision == .replace {
+                Text(recoveryRoot == nil
+                    ? "Choose a private same-volume folder in Recovery before replacing a file."
+                    : "PairFinder will save the existing file in Recovery before publishing the copy.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Toggle(action.kind.undoLabel, isOn: $recordUndo)
+                    .disabled(running || succeeded)
+                Text(recordUndo
+                    ? action.kind.undoDetail
+                    : "PairFinder cannot undo this operation.")
+                    .foregroundStyle(.secondary)
+            }
             if running { ProgressView("Working…") }
             if let message { Text(message).textSelection(.enabled) }
             HStack {
                 Spacer()
                 Button("Close") { dismiss() }.disabled(running)
-                Button(action.kind.title, action: perform)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!validName || running || succeeded)
+                if collision == .replace {
+                    Button("Review Replacement…", action: reviewReplacement)
+                        .disabled(!validName || running || succeeded || recoveryRoot == nil)
+                } else {
+                    Button(action.kind.title, action: perform)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!validName || running || succeeded)
+                }
             }
         }
         .padding(16)
         .frame(minWidth: 430)
         .interactiveDismissDisabled(running)
+        .alert("Replace this file?", isPresented: $confirmReplacement, presenting: replacementReview) { preview in
+            Button("Cancel", role: .cancel) {}
+            Button("Replace File", role: .destructive) { replace(preview) }
+        } message: { preview in
+            Text("""
+                Copy from \(display(Data(preview.sourceBytes)))
+                Replace \(display(Data(preview.destinationBytes)))
+                Save the original in \(display(Data(preview.recoveryBytes)))
+
+                Recovery stays on this volume. Undo requires the original and an unchanged copy.
+                """)
+        }
     }
 
     private func display(_ path: Data) -> String {
@@ -151,20 +201,56 @@ struct FileActionSheet: View {
             ?? "[non-UTF-8: \(path.map { String(format: "%02x", $0) }.joined())]"
     }
 
+    private func reviewReplacement() {
+        guard validName, !running, !succeeded, let recoveryRoot, let source = action.source else { return }
+        running = true
+        message = nil
+        do {
+            try FileOperations.submit(worker: worker, arguments: [
+                Data("review-replace".utf8), recoveryRoot, source, action.destination(named: leaf),
+            ]) { result in
+                running = false
+                do {
+                    replacementReview = try JSONDecoder().decode(ReplacementReview.self, from: result.get())
+                    confirmReplacement = true
+                } catch {
+                    message = error.localizedDescription
+                }
+            }
+        } catch {
+            running = false
+            message = error.localizedDescription
+        }
+    }
+
+    private func replace(_ preview: ReplacementReview) {
+        running = true
+        message = nil
+        do {
+            try FileOperations.submit(worker: worker, arguments: preview.arguments) { result in
+                finish(Result { try JSONDecoder().decode(FileActionResult.self, from: result.get()) })
+            }
+        } catch {
+            finish(.failure(error))
+        }
+    }
+
     private func perform() {
         guard validName && !running && !succeeded else { return }
         running = true
         message = nil
-        action.submit(name: leaf, keepBoth: keepBoth, recordUndo: recordUndo, on: worker) { result in
-            running = false
-            refresh()
-            do {
-                let response = try result.get()
-                message = "\(response.status.capitalized) \(response.path)"
-                succeeded = response.status != "skipped"
-            } catch {
-                message = error.localizedDescription
-            }
+        action.submit(name: leaf, keepBoth: collision == .keepBoth, recordUndo: recordUndo, on: worker, completion: finish)
+    }
+
+    private func finish(_ result: Result<FileActionResult, Error>) {
+        running = false
+        refresh()
+        do {
+            let response = try result.get()
+            message = "\(response.status.capitalized) \(response.path)"
+            succeeded = response.status != "skipped"
+        } catch {
+            message = error.localizedDescription
         }
     }
 }

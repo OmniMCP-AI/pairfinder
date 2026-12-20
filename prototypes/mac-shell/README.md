@@ -230,6 +230,17 @@ renames require that the original name is free. History keeps any interrupted
 operation and its paths for inspection. Keep the affected entries and their
 parents stable during the operation, including Undo. Recorded copies, moves,
 and renames require a filesystem with exclusive rename.
+For a single regular-file copy, choose a private same-volume folder in
+**Recovery**, then select **Replace with Recovery** in the copy sheet. Review
+the source, destination and Recovery folder before choosing **Replace File**.
+PairFinder moves the original into Recovery before it publishes the copy.
+Undo in **Manual Change History** uses that Recovery folder after restart. It
+puts an unchanged replacement into Recovery and restores the original. After
+an interruption, use the Recovery folder and record IDs in history to find the
+saved versions. Restore to an alternate path if the destination is occupied.
+Recovery is on the same volume, so an independent backup still protects
+against volume loss.
+
 Set `PAIRFINDER_FILEOPS` to use a custom adapter path.
 
 Use Command-C in a file pane or **Copy** from the row menu to put native file URLs
