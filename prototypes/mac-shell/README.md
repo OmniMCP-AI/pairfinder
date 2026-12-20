@@ -877,12 +877,15 @@ many bytes have been staged locally, then reports the outcome once the copy
 is published. Use **Cancel Copy** to request cancellation before publication.
 An unresponsive share can delay cancellation. Use Finder to eject a mounted share.
 After macOS reports an unmount, PairFinder clears the disconnected pane’s
-file list. Choose **Reconnect…** next to the host while the pane is still at
-that share. Confirm **Reconnect** to open the share root in the same pane, even
-if macOS assigns a new mount path. The pane remembers the address of its most
-recent PairFinder SMB connection for the life of the window. macOS handles
-sign-in. The SMB check covers address validation, mount outcomes, and mount
-path matching before and after reconnecting.
+file list. If macOS mounts the share at the same path while the pane still shows
+the unmount warning, PairFinder retries that folder. Choose **Reconnect…** next
+to the host to reconnect from PairFinder. Confirm **Reconnect** to open the share
+root in the same pane, even if macOS assigns a new mount path. The pane remembers
+the address of its most recent PairFinder SMB connection for the life of the
+window. macOS handles sign-in. The SMB check covers address validation, mount
+outcomes, and path matching before and after reconnecting. A headless pane test
+simulates unmounting and remounting during a stalled listing and checks that the
+other pane keeps its rows, selection and history.
 
 A separate macOS test used an isolated loopback SMB2 server. The mount refused
 incorrect credentials and the read-only share refused a write. The app listed
