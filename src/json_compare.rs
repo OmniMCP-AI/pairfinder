@@ -1,9 +1,13 @@
 //! Read-only comparisons of selected JSON files.
 
-use crate::text_diff::{read_utf8_file, DiffSide, SkippedInput};
+pub use crate::field_comparison::{FieldChange as JsonChange, FieldComparison as JsonComparison};
+use crate::{
+    field_comparison::{preview, FieldChanges, MAX_PREVIEW_CHARS},
+    text_diff::{read_utf8_file, DiffSide, SkippedInput},
+};
 use serde::{
     de::{MapAccess, Visitor},
-    Deserialize, Deserializer, Serialize,
+    Deserialize, Deserializer,
 };
 use serde_json::value::RawValue;
 use std::{
@@ -14,25 +18,6 @@ use std::{
 };
 
 const MAX_DEPTH: usize = 64;
-const MAX_CHANGES: usize = 500;
-const MAX_REPORT_BYTES: usize = 128 * 1024;
-const MAX_PREVIEW_CHARS: usize = 160;
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum JsonComparison {
-    Compared { rows: Vec<JsonChange> },
-    Skipped { inputs: Vec<SkippedInput> },
-    WorkLimit { reason: String },
-    Cancelled,
-}
-
-#[derive(Debug, Serialize)]
-pub struct JsonChange {
-    pub path: String,
-    pub left: Option<String>,
-    pub right: Option<String>,
-}
 
 /// Compare two UTF-8 .json regular files up to 512 KiB each. The reads are
 /// checked individually, not taken from a shared snapshot. Inputs are never written.
@@ -61,12 +46,13 @@ pub fn compare_json_files(
         return JsonComparison::Skipped { inputs: skipped };
     }
     let mut report = Report {
-        rows: Vec::new(),
-        bytes: 0,
+        changes: FieldChanges::default(),
         cancel,
     };
     match report.compare(&mut "$".to_owned(), values.first(), values.get(1)) {
-        Ok(()) => JsonComparison::Compared { rows: report.rows },
+        Ok(()) => JsonComparison::Compared {
+            rows: report.changes.rows,
+        },
         Err(outcome) => outcome,
     }
 }
@@ -152,10 +138,7 @@ impl<'a> JsonValue<'a> {
             Self::String(text) => serde_json::to_string(text).expect("strings serialize to JSON"),
             Self::Literal(text) => (*text).to_owned(),
         };
-        match text.char_indices().nth(MAX_PREVIEW_CHARS) {
-            Some((index, _)) => format!("{}…", &text[..index]),
-            None => text,
-        }
+        preview(text)
     }
 }
 
@@ -185,8 +168,7 @@ impl<'de> Deserialize<'de> for ObjectEntries<'de> {
 }
 
 struct Report<'a> {
-    rows: Vec<JsonChange>,
-    bytes: usize,
+    changes: FieldChanges,
     cancel: &'a AtomicBool,
 }
 
@@ -218,21 +200,12 @@ impl Report<'_> {
                 }
             }
             _ if left != right => {
-                let left = left.map(JsonValue::preview);
-                let right = right.map(JsonValue::preview);
-                self.bytes += path.len()
-                    + left.as_ref().map_or(0, String::len)
-                    + right.as_ref().map_or(0, String::len);
-                if self.rows.len() == MAX_CHANGES || self.bytes > MAX_REPORT_BYTES {
-                    return Err(JsonComparison::WorkLimit {
-                        reason: format!("The field report exceeds {MAX_CHANGES} changes or 128 KiB of preview text. Compare smaller JSON files or open them in your editor."),
-                    });
-                }
-                self.rows.push(JsonChange {
-                    path: path.to_owned(),
-                    left,
-                    right,
-                });
+                self.changes.push(
+                    path,
+                    left.map(JsonValue::preview),
+                    right.map(JsonValue::preview),
+                    "JSON",
+                )?;
             }
             _ => {}
         }

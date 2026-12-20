@@ -1,7 +1,10 @@
 //! Live, descriptor-relative evidence retrieval from one explicitly authorized directory.
 
 use super::{invalid, open_root, DIRECTORY_FLAGS, MAX_DEPTH, MAX_ENTRIES};
-use crate::text_diff::{read_open_text, MAX_FILE_BYTES};
+use crate::{
+    csv,
+    text_diff::{read_open_text, MAX_FILE_BYTES},
+};
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, Stat};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -13,7 +16,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-mod csv;
 pub(crate) mod docx;
 #[cfg(target_os = "macos")]
 mod pdf;

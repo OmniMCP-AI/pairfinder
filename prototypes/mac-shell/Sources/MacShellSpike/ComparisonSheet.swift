@@ -114,7 +114,7 @@ struct ComparisonSheet: View {
     @State private var worker = ListingWorker()
     @State private var overlayOpen = false
     @State private var pdfOverlayOpen = false
-    @State private var jsonFieldsOpen = false
+    @State private var comparedFieldFormat: FieldComparisonSheet.Format?
     @State private var wordDiff: TextDiffRequest?
     @State private var wordDiffWorker = ListingWorker()
 
@@ -143,8 +143,10 @@ struct ComparisonSheet: View {
         .sheet(isPresented: $pdfOverlayOpen) {
             if let (left, right) = selectedPair { PDFOverlaySheet(left: left.fileURL, right: right.fileURL) }
         }
-        .sheet(isPresented: $jsonFieldsOpen) {
-            if let (left, right) = selectedPair { JSONFieldsSheet(left: left.fileURL, right: right.fileURL) }
+        .sheet(item: $comparedFieldFormat) { format in
+            if let (left, right) = selectedPair {
+                FieldComparisonSheet(format: format, left: left.fileURL, right: right.fileURL)
+            }
         }
         .sheet(item: $wordDiff) { request in
             TextDiffSheet(request: request, worker: wordDiffWorker, saved: {}, allowsMerge: false)
@@ -290,7 +292,9 @@ struct ComparisonSheet: View {
                     let leftType = left.fileURL.pathExtension.lowercased()
                     let rightType = right.fileURL.pathExtension.lowercased()
                     if leftType == "json" || rightType == "json" {
-                        Button("JSON Fields…") { jsonFieldsOpen = true }.disabled(saving)
+                        Button("JSON Fields…") { comparedFieldFormat = .json }.disabled(saving)
+                    } else if leftType == "csv" || rightType == "csv" {
+                        Button("CSV Cells…") { comparedFieldFormat = .csv }.disabled(saving)
                     } else if leftType == "pdf", rightType == "pdf" {
                         Button("PDF Overlay…") { pdfOverlayOpen = true }.disabled(saving)
                     } else if leftType == "docx", rightType == "docx" {

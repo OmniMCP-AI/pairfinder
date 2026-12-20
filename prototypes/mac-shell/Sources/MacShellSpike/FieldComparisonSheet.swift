@@ -2,7 +2,7 @@ import Foundation
 import PaneNavigation
 import SwiftUI
 
-private struct JSONFieldsReport: Decodable {
+private struct FieldComparisonReport: Decodable {
     enum Status: String, Decodable {
         case compared, skipped, cancelled
         case workLimit = "work_limit"
@@ -26,26 +26,39 @@ private struct JSONFieldsReport: Decodable {
     let reason: String?
 }
 
-struct JSONFieldsSheet: View {
+struct FieldComparisonSheet: View {
+    enum Format: String, Identifiable {
+        case json = "JSON"
+        case csv = "CSV"
+
+        var id: Self { self }
+        var title: String { self == .json ? "JSON Fields" : "CSV Cells" }
+    }
+
+    let format: Format
     let left: URL
     let right: URL
 
     @Environment(\.dismiss) private var dismiss
     @State private var worker = ListingWorker()
-    @State private var report: JSONFieldsReport?
+    @State private var report: FieldComparisonReport?
     @State private var error: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("JSON Fields").font(.headline)
+            Text(format.title).font(.headline)
             LabeledContent("Left", value: left.lastPathComponent).textSelection(.enabled)
             LabeledContent("Right", value: right.lastPathComponent).textSelection(.enabled)
+            if format == .csv {
+                Text("Matches cells by record and column position. Record 1 includes the header when present.")
+                    .foregroundStyle(.secondary)
+            }
             if let report {
                 content(report)
             } else if let error {
                 Text(error).textSelection(.enabled)
             } else {
-                ProgressView("Comparing JSON files…")
+                ProgressView("Comparing \(format.rawValue) files…")
             }
             Spacer(minLength: 0)
             HStack {
@@ -61,7 +74,7 @@ struct JSONFieldsSheet: View {
     }
 
     @ViewBuilder
-    private func content(_ report: JSONFieldsReport) -> some View {
+    private func content(_ report: FieldComparisonReport) -> some View {
         switch report.status {
         case .compared:
             if let rows = report.rows, !rows.isEmpty {
@@ -85,9 +98,10 @@ struct JSONFieldsSheet: View {
                     .padding(.vertical, 4)
                 }
             } else if report.rows?.isEmpty == true {
-                Text("The selected JSON values match.").foregroundStyle(.secondary)
+                Text(format == .json ? "The selected JSON values match." : "The selected CSV cells match.")
+                    .foregroundStyle(.secondary)
             } else {
-                Text("The JSON comparison report is incomplete.")
+                Text("The comparison report is incomplete.")
             }
         case .skipped:
             ForEach(Array((report.inputs ?? []).enumerated()), id: \.offset) { _, input in
@@ -95,7 +109,7 @@ struct JSONFieldsSheet: View {
                     .textSelection(.enabled)
             }
         case .workLimit:
-            Text(report.reason ?? "The JSON field report exceeds the comparison limit.")
+            Text(report.reason ?? "The comparison report exceeds the limit.")
                 .textSelection(.enabled)
         case .cancelled:
             Text("Comparison cancelled.")
@@ -120,12 +134,13 @@ struct JSONFieldsSheet: View {
             url.withUnsafeFileSystemRepresentation { $0.map { Data(bytes: $0, count: strlen($0)) } }
         }
         guard paths.count == 2 else {
-            error = "Couldn’t open both selected paths. Select two local .json files."
+            error = "Couldn’t open both selected paths. Select two .\(format.rawValue.lowercased()) files."
             return
         }
-        worker.submit(executable: TextDiffRequest.executable, arguments: [Data("--json".utf8)] + paths) { result in
-            do { report = try JSONDecoder().decode(JSONFieldsReport.self, from: result.get()) }
-            catch { self.error = "Couldn’t compare JSON fields. \(error.localizedDescription)" }
+        let mode = Data("--\(format.rawValue.lowercased())".utf8)
+        worker.submit(executable: TextDiffRequest.executable, arguments: [mode] + paths) { result in
+            do { report = try JSONDecoder().decode(FieldComparisonReport.self, from: result.get()) }
+            catch { self.error = "Couldn’t compare the selected files. \(error.localizedDescription)" }
         }
     }
 }
