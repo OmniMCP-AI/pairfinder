@@ -303,6 +303,7 @@ private struct ShellView: View {
     @State private var sshBrowserOpen = false
     @State private var cloudBrowserOpen = false
     @State private var sshSendRequest: SSHSendRequest?
+    @State private var providerRelayRequest: ProviderRelayRequest?
     @State private var sendToDestinationsOpen = false
     @AppStorage("PairFinder.sendToDestinations") private var storedSendToDestinations = Data()
     @State private var smbConnectRequest: SMBConnectRequest?
@@ -573,6 +574,9 @@ private struct ShellView: View {
         }
         .sheet(item: $sshSendRequest) { request in
             SSHBrowserSheet(localFolder: request.localFolder, recoveryFolder: recoveryFolder, sendRequest: request) {}
+        }
+        .sheet(item: $providerRelayRequest) { request in
+            ProviderRelaySheet(request: request)
         }
         .sheet(isPresented: $sendToDestinationsOpen) {
             SendToDestinationsSheet(destinations: Binding(get: { sendToDestinations }, set: {
@@ -962,6 +966,7 @@ private struct ShellView: View {
                 switch destination {
                 case .local: enabled = true
                 case .ssh: enabled = regularFiles
+                case .drive: enabled = regularFiles && selected.count == 1
                 }
                 submenu.addAction(destination.menuTitle, enabled: enabled) { send(selected, from: model, to: destination) }
             }
@@ -1013,6 +1018,10 @@ private struct ShellView: View {
         case .ssh(let target):
             guard !items.contains(where: \.directory) else { return }
             sshSendRequest = SSHSendRequest(destination: target, files: files, localFolder: model.navigation.rawPath)
+        case .drive(let target):
+            guard items.count == 1, let item = items.first, !item.directory,
+                  let source = String(data: item.path, encoding: .utf8) else { return }
+            providerRelayRequest = ProviderRelayRequest(source: source, destination: target)
         }
     }
 

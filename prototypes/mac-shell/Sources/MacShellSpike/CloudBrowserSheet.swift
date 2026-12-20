@@ -3,7 +3,7 @@ import Foundation
 import PaneNavigation
 import SwiftUI
 
-private struct DriveEntry: Decodable, Identifiable {
+struct DriveEntry: Decodable, Identifiable {
     let id: String
     let name: String
     let directory: Bool
@@ -14,7 +14,7 @@ private struct DriveEntry: Decodable, Identifiable {
     var canDownload: Bool { sha256 != nil && (size ?? .max) <= 512 * 1024 * 1024 }
 }
 
-private struct CloudReply: Decodable {
+struct CloudReply: Decodable {
     let accounts: [String]?
     let entries: [DriveEntry]?
     let remote: String?
@@ -22,17 +22,24 @@ private struct CloudReply: Decodable {
     let preview: String?
     let truncated: Bool?
     let downloaded: String?
+    let destinationID: String?
+    let copyName: String?
+    let sourceIdentity: String?
+    let size: UInt64?
+    let maxUpload: UInt64?
+    let uploaded: String?
     let error: String?
 }
 
 @MainActor
-private final class CloudBrowser: ObservableObject {
+final class CloudBrowser: ObservableObject {
     @Published private(set) var accounts: [String] = []
     @Published private(set) var listing: CloudReply?
     @Published private(set) var preview: CloudReply?
     @Published private(set) var activity: String?
     @Published private(set) var message: String?
     private var request: (token: UUID, process: Process)?
+    private var cancellationMessage: String?
 
     deinit {
         if let process = request?.process, process.isRunning { process.terminate() }
@@ -51,7 +58,23 @@ private final class CloudBrowser: ObservableObject {
         let process = request?.process
         request = nil
         activity = nil
+        cancellationMessage = nil
         if let process, process.isRunning { process.terminate() }
+    }
+
+    func stopRelay() {
+        guard let process = request?.process else { return }
+        cancellationMessage = "Upload cancelled. Check Google Drive for the reviewed copy name before retrying."
+        activity = "Stopping upload…"
+        if process.isRunning { process.terminate() }
+    }
+
+    func saveDestination(remote: String, folder: String, save: @escaping (SendToDestination) -> Void) {
+        run(["relay-destination", remote, folder], activity: "Checking Google Drive folder…") { reply in
+            if let id = reply.destinationID {
+                save(.drive(.init(remote: remote, folder: folder, folderID: id)))
+            }
+        }
     }
 
     func discover() {
@@ -100,7 +123,9 @@ private final class CloudBrowser: ObservableObject {
         return [remote, folder, entry.name, entry.id, hash]
     }
 
-    private func run(_ arguments: [String], activity: String, receive: @escaping (CloudReply) -> Void) {
+    func run(_ arguments: [String], activity: String,
+             interrupted: String = "The Google Drive request was interrupted. Try again.",
+             receive: @escaping (CloudReply) -> Void) {
         cancel()
         let token = UUID()
         let process = Process()
@@ -129,8 +154,13 @@ private final class CloudBrowser: ObservableObject {
                 guard let self, self.request?.token == token else { return }
                 self.request = nil
                 self.activity = nil
-                guard let reply else {
-                    self.message = "The Google Drive request was interrupted. Try again."
+                if let cancellation = self.cancellationMessage {
+                    self.cancellationMessage = nil
+                    self.message = cancellation
+                    return
+                }
+                guard let reply, process.terminationStatus == 0 else {
+                    self.message = interrupted
                     return
                 }
                 if let error = reply.error {
@@ -164,6 +194,7 @@ private final class CloudBrowser: ObservableObject {
 struct CloudBrowserSheet: View {
     let localFolder: Data
     let recoveryFolder: Data?
+    var onSaveDestination: ((SendToDestination) -> Void)? = nil
     let onFileChange: () -> Void
     @Environment(\.dismiss) private var dismiss
     @StateObject private var browser = CloudBrowser()
@@ -184,7 +215,7 @@ struct CloudBrowserSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Google Drive").font(.headline)
+            Text(onSaveDestination == nil ? "Google Drive" : "Choose a Google Drive Destination").font(.headline)
             HStack {
                 Picker("rclone remote", selection: Binding(get: { remote }, set: { account in
                     remote = account
@@ -210,6 +241,10 @@ struct CloudBrowserSheet: View {
                 }))
                     .onSubmit(browsePrefix)
                 Button("Browse", action: browsePrefix).disabled(remote.isEmpty)
+            }
+            if onSaveDestination != nil {
+                Text("Choose a subfolder in a configured rclone remote with upload access.")
+                    .foregroundStyle(.secondary)
             }
             if let listing = browser.listing, let folder = listing.folder {
                 HStack {
@@ -240,14 +275,24 @@ struct CloudBrowserSheet: View {
                         browse(folder.isEmpty ? selected.name : "\(folder)/\(selected.name)")
                     }
                     .disabled(selected?.directory != true)
-                    Button("Preview Text") {
-                        if let selected { browser.openPreview(selected) }
+                    if let onSaveDestination {
+                        Button("Save This Folder") {
+                            browser.saveDestination(remote: remote, folder: folder) { destination in
+                                onSaveDestination(destination)
+                                dismiss()
+                            }
+                        }
+                        .disabled(folder.isEmpty || browser.activity != nil)
+                    } else {
+                        Button("Preview Text") {
+                            if let selected { browser.openPreview(selected) }
+                        }
+                        .disabled(selected?.text != true || selected?.sha256 == nil || browser.activity != nil)
+                        Button("Download…") {
+                            if let selected { chooseDestination(for: selected, folder: folder) }
+                        }
+                        .disabled(selected?.canDownload != true || browser.activity != nil)
                     }
-                    .disabled(selected?.text != true || selected?.sha256 == nil || browser.activity != nil)
-                    Button("Download…") {
-                        if let selected { chooseDestination(for: selected, folder: folder) }
-                    }
-                    .disabled(selected?.canDownload != true || browser.activity != nil)
                 }
             }
             if let preview = browser.preview, let text = preview.preview {

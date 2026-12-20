@@ -521,6 +521,32 @@ Use rclone 1.68 or later in `PATH`, `/opt/homebrew/bin`, or `/usr/local/bin`. Se
 `PAIRFINDER_CLOUD` can point to a custom PairFinder adapter. Tests use a local
 fixture for account switching, revoked access, and interrupted downloads.
 
+To copy from a mounted SMB share to Google Drive, configure a separate rclone
+Drive remote with upload access. For a team drive, select that Shared Drive in
+rclone and restrict its configured root to the intended team area. In
+**Send To → Manage Destinations… → Add Google Drive Folder…**, browse that remote
+and save a subfolder. PairFinder saves the remote name, relative path and
+folder ID. It checks the path against that ID again before upload. The remote
+root, folder shortcuts and ambiguous folder names are unavailable as destinations.
+
+Select one regular file on the SMB share and choose the saved Drive folder under
+**Send To**. Review the source, rclone account, destination, exact copy name and
+relay costs, then choose **Copy to Google Drive**. PairFinder keeps the original
+and uses a private local temporary directory to stage up to 512 MiB. Staging
+and upload can run for up to five minutes each. Folder checks cover up to 16
+levels, with a limit of 5,000 entries and 2 MiB of metadata per listing. The
+upload uses network data and applicable Drive storage and upload quotas.
+
+Each review uses a new copy name containing a unique identifier. Drive allows
+duplicate names and rclone's name checks are subject to concurrent provider
+changes. PairFinder stops on an observed collision and confirms a copy only
+when Drive lists one matching object with the expected size and SHA-256.
+Cancellation removes local staging data. A lost connection or cancellation
+after upload starts can leave a Drive object at the reviewed name. Check that
+name in Drive before retrying. PairFinder offers no remote undo or resume.
+Force-killing the adapter or shutting down the machine abruptly can leave a
+private `.pairfinder-relay-*` directory in the system temporary folder.
+
 Choose **SMB…**, enter an address like `smb://server/share`, then choose
 **Connect**. Enter account details in the macOS sign-in prompt if it appears.
 Use **Cancel** to stop a pending connection. PairFinder opens the mounted share

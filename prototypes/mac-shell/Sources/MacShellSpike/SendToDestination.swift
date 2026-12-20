@@ -9,8 +9,15 @@ enum SendToDestination: Codable, Hashable, Identifiable {
         var login: String { "\(account)@\(alias)" }
     }
 
+    struct Drive: Codable, Hashable {
+        let remote: String
+        let folder: String
+        let folderID: String
+    }
+
     case local(path: Data, name: String)
     case ssh(SSH)
+    case drive(Drive)
 
     var id: Self { self }
 
@@ -34,6 +41,7 @@ enum SendToDestination: Codable, Hashable, Identifiable {
         switch self {
         case .local(_, let name): return name
         case .ssh(let target): return "\(target.login) · \(target.directory)"
+        case .drive(let target): return "Google Drive · \(target.remote):\(target.folder)"
         }
     }
 

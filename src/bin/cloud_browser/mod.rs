@@ -1,3 +1,5 @@
+mod relay;
+
 use crate::download_stage::{LocalStage, DIRECTORY_FLAGS};
 use crate::local_destination::mutable_path;
 use rustix::fs::{fstat, open, statat, AtFlags, Mode};
@@ -70,6 +72,8 @@ struct Selection<'a> {
 
 struct Bridge {
     executable: PathBuf,
+    #[cfg(test)]
+    source_fixture: Option<PathBuf>,
     terminate: Signal,
     interrupt: Signal,
 }
@@ -77,6 +81,12 @@ struct Bridge {
 #[tokio::main(flavor = "current_thread")]
 pub(super) async fn run() {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "__relay-source") {
+        if !relay::source_main(&args) {
+            std::process::exit(1);
+        }
+        return;
+    }
     let result = match Bridge::new() {
         Ok(mut bridge) => bridge.request(&args).await,
         Err(error) => Err(error),
@@ -108,6 +118,8 @@ impl Bridge {
             .ok_or("rclone was not found. Configure an installed rclone to browse Google Drive.")?;
         Ok(Self {
             executable,
+            #[cfg(test)]
+            source_fixture: None,
             terminate: signal(SignalKind::terminate())
                 .map_err(|_| "Can’t monitor cancellation.")?,
             interrupt: signal(SignalKind::interrupt())
@@ -147,6 +159,35 @@ impl Bridge {
                 let selection = selection(&target, name, id, sha256)?;
                 self.download(&selection, Path::new(destination), protected)
                     .await
+            }
+            (Some("relay-destination"), []) => {
+                let id = self.relay_destination(remote, folder).await?;
+                Ok(json!({"destinationID": id}))
+            }
+            (Some("relay-review"), [id, source, nonce]) => {
+                self.relay_review(
+                    remote,
+                    folder,
+                    relay_arg(id)?,
+                    relay_arg(source)?,
+                    relay_arg(nonce)?,
+                )
+                .await
+            }
+            (Some("relay-upload"), [id, source, nonce, identity, size]) => {
+                let size = relay_arg(size)?
+                    .parse()
+                    .map_err(|_| "Review the SMB file again.")?;
+                self.relay_upload(
+                    remote,
+                    folder,
+                    relay_arg(id)?,
+                    relay_arg(source)?,
+                    relay_arg(nonce)?,
+                    relay_arg(identity)?,
+                    size,
+                )
+                .await
             }
             _ => Err("Choose a valid Google Drive browser operation."),
         }
@@ -370,7 +411,14 @@ impl Bridge {
         output: &mut impl Write,
         duration: Duration,
     ) -> Result<u64, &'static str> {
-        let mut child = Command::new(&self.executable)
+        let command = self.rclone_command(args);
+        self.read_command(command, input, limit, output, duration)
+            .await
+    }
+
+    fn rclone_command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(&self.executable);
+        command
             .args(args)
             .args([
                 "--contimeout",
@@ -387,7 +435,19 @@ impl Bridge {
             // Inherited file lists must not broaden the exact file selected for cat.
             .env_remove("RCLONE_FILES_FROM")
             .env_remove("RCLONE_FILES_FROM_RAW")
-            .env_remove("RCLONE_FILES_FROM0")
+            .env_remove("RCLONE_FILES_FROM0");
+        command
+    }
+
+    async fn read_command(
+        &mut self,
+        mut command: Command,
+        input: Option<&[u8]>,
+        limit: u64,
+        output: &mut impl Write,
+        duration: Duration,
+    ) -> Result<u64, &'static str> {
+        let mut child = command
             .stdin(if input.is_some() {
                 Stdio::piped()
             } else {
@@ -439,6 +499,12 @@ impl Bridge {
         }
         result
     }
+}
+
+fn relay_arg(value: &OsStr) -> Result<&str, &'static str> {
+    value
+        .to_str()
+        .ok_or("Review the SMB file and destination again.")
 }
 
 fn valid_remote(name: &str) -> bool {
