@@ -52,6 +52,7 @@ final class TagCollectionTests: XCTestCase {
         let rule = try library.save(name: "Reports", tag: "Review", color: nil, filenameContains: "report",
                                     sources: [TagCollectionSource.approve(first), TagCollectionSource.approve(second)])
         XCTAssertEqual(try TagCollections.scan(rule.id, in: library).flatMap(\.files).count, 2)
+        XCTAssertTrue(rule.sources.allSatisfy { $0.isAvailable() })
 
         try library.revokeAccess(in: rule.id, to: rule.sources[0].path)
         let moved = root.appendingPathComponent("Moved")
@@ -60,6 +61,7 @@ final class TagCollectionTests: XCTestCase {
         let refreshed = try TagCollections.scan(rule.id, in: library)
         XCTAssertEqual(refreshed.map(\.state), [.revoked, .unavailable])
         XCTAssertTrue(refreshed.flatMap(\.files).isEmpty)
+        XCTAssertEqual(try library.list().first?.sources.map { $0.isAvailable() }, [false, false])
 
         try FileManager.default.removeItem(at: parent)
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
@@ -68,6 +70,7 @@ final class TagCollectionTests: XCTestCase {
         let afterReplacement = try TagCollections.scan(rule.id, in: library)
         XCTAssertEqual(afterReplacement[1].state, .unavailable)
         XCTAssertTrue(afterReplacement[1].files.isEmpty)
+        XCTAssertFalse(rule.sources[1].isAvailable())
 
         try library.revokeAccess(in: rule.id)
         let afterClear = try XCTUnwrap(library.list().first)

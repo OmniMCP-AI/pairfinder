@@ -42,5 +42,8 @@ corresponding volume's history.
 
 Enable **Remember the last folder reviewed here** to see that folder suggested alongside a
 warning. The monitor remembers the most recent completed review launched from its window.
-**Dismiss Suggestion** persists across relaunch. Review always asks you to choose a folder and
-uses that selection for the scan. Turn the setting off or clear history to forget the suggestion.
+It checks that the recorded folder is still accessible and has the same identity before
+showing the suggestion. A missing or replaced folder leaves the generic **Review a Folder**
+action available. **Dismiss Suggestion** persists across relaunch. Review always asks you to
+choose a folder and uses that selection for the scan. Turn the setting off or clear history
+to forget the suggestion.

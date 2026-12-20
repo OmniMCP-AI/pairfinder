@@ -16,6 +16,13 @@ public struct TagCollectionSource: Codable, Identifiable, Equatable, Sendable {
     public var isGranted: Bool { identity != nil }
     fileprivate var identity: DirectoryIdentity?
 
+    public func isAvailable() -> Bool {
+        let fd = openGrantedDirectory()
+        guard fd >= 0 else { return false }
+        close(fd)
+        return true
+    }
+
     public static func approve(_ folder: URL) throws -> Self {
         let selected = folder.path
         var info = stat()

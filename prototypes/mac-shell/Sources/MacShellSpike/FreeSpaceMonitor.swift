@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import PaneNavigation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -214,15 +215,22 @@ final class SpaceModel: ObservableObject {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = output
+        guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
         try process.run()
-        input.fileHandleForWriting.write(data)
-        input.fileHandleForWriting.closeFile()
+        try? input.fileHandleForReading.close()
+        var writeError: Error?
+        do { try input.fileHandleForWriting.write(contentsOf: data) }
+        catch { writeError = error }
+        try? input.fileHandleForWriting.close()
         let result = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             let message = String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             throw NSError(domain: "PairFinder", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: message])
         }
+        if let writeError { throw writeError }
         return try JSONDecoder().decode(Response.self, from: result)
     }
 
@@ -238,12 +246,21 @@ final class SpaceModel: ObservableObject {
 struct FreeSpaceView: View {
     @ObservedObject var model: SpaceModel
     @AppStorage("PairFinder.rememberFreeSpaceReview") private var rememberReview = false
-    @AppStorage("PairFinder.lastFreeSpaceReview") private var lastReview = ""
+    @AppStorage("PairFinder.freeSpaceReviewSource") private var savedReview = Data()
     @AppStorage("PairFinder.dismissedFreeSpaceReview") private var dismissedReview = ""
+    @State private var availableReview: TagCollectionSource?
+    @State private var chosenReview: TagCollectionSource?
     @State private var selectingFolder = false
     @State private var reviewFolder: SpringCleaningRequest?
     @State private var reviewError: String?
     @State private var cleaningWorker = ListingWorker()
+
+    private var candidate: TagCollectionSource? {
+        guard rememberReview, !model.busy, model.selected?.warning == true,
+              let source = try? JSONDecoder().decode(TagCollectionSource.self, from: savedReview),
+              source.path != dismissedReview else { return nil }
+        return source
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -288,14 +305,14 @@ struct FreeSpaceView: View {
                 }
             }.disabled(model.busy)
             Toggle("Remember the last folder reviewed here", isOn: $rememberReview)
-            if model.selected?.warning == true && rememberReview && !lastReview.isEmpty && lastReview != dismissedReview {
+            if let source = candidate, availableReview == source {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Folder from your last review")
-                        Text(verbatim: lastReview).lineLimit(2).textSelection(.enabled)
+                        Text(verbatim: source.path).lineLimit(2).textSelection(.enabled)
                     }
                     Spacer()
-                    Button("Dismiss Suggestion") { dismissedReview = lastReview }
+                    Button("Dismiss Suggestion") { dismissedReview = source.path }
                 }
             }
             if let change = model.measuredChange, !model.busy {
@@ -306,6 +323,7 @@ struct FreeSpaceView: View {
             HStack {
                 Button("Review a Folder…") {
                     reviewError = nil
+                    chosenReview = nil
                     selectingFolder = true
                 }
                 Button(model.hasBaseline ? "Reset Free Space Baseline" : "Measure Free Space Baseline") {
@@ -320,6 +338,7 @@ struct FreeSpaceView: View {
                 guard let path = folder.withUnsafeFileSystemRepresentation({ $0.map { Data(bytes: $0, count: strlen($0)) } }) else {
                     throw CocoaError(.fileReadInvalidFileName)
                 }
+                if rememberReview { chosenReview = try? TagCollectionSource.approve(folder) }
                 reviewFolder = SpringCleaningRequest(root: path)
             } catch {
                 reviewError = error.localizedDescription
@@ -329,16 +348,31 @@ struct FreeSpaceView: View {
             SpringCleaningSheet(request: request, worker: cleaningWorker, onChange: {
                 model.sample()
             }, onReview: {
-                if rememberReview, let folder = request.folder { lastReview = folder }
+                if rememberReview, let chosenReview, let stored = try? JSONEncoder().encode(chosenReview) {
+                    savedReview = stored
+                }
             })
         }
+        .task(id: ReviewCheck(source: candidate, volume: model.selectedID)) {
+            availableReview = nil
+            guard let source = candidate else { return }
+            let available = await Task.detached(priority: .utility) { source.isAvailable() }.value
+            if available, !Task.isCancelled { availableReview = source }
+        }
+        .onAppear { UserDefaults.standard.removeObject(forKey: "PairFinder.lastFreeSpaceReview") }
         .onChange(of: rememberReview) { enabled in
             if !enabled { clearReviewHistory() }
         }
     }
 
     private func clearReviewHistory() {
-        lastReview = ""
+        savedReview = Data()
         dismissedReview = ""
+        chosenReview = nil
+    }
+
+    private struct ReviewCheck: Equatable {
+        let source: TagCollectionSource?
+        let volume: String?
     }
 }
