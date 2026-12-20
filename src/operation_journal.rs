@@ -15,7 +15,7 @@ use crate::{
     CopyOutcome, CreateOutcome, MoveOutcome,
 };
 use rustix::fs::{
-    flock, fstat, mkdirat, openat, renameat, renameat_with, statat, unlinkat, AtFlags, Dir,
+    flock, fstat, fsync, mkdirat, openat, renameat, renameat_with, statat, unlinkat, AtFlags, Dir,
     FileType, FlockOperation, Mode, OFlags, RenameFlags, Stat,
 };
 use rustix::io::Errno;
@@ -446,7 +446,10 @@ impl OperationJournal {
                 status: OperationStatus::Copying,
             };
             self.save(&id, &record, false)?;
-            check_directory(parent_path, &parent_identity)?;
+            if let Err(error) = check_directory(parent_path, &parent_identity) {
+                self.discard(&id)?;
+                return Err(error);
+            }
             if let Err(error) = renameat_with(
                 &stage.directory,
                 "data",
@@ -468,13 +471,17 @@ impl OperationJournal {
                 if self.interrupt_after_change {
                     return Err(io::Error::other("simulated interruption after copy"));
                 }
-                parent.sync_all()?;
-                check_directory(parent_path, &parent_identity)?;
                 let published = file_state(&parent, name)?;
                 let mut expected = staged_state;
                 expected.changed = published.changed;
                 if published != expected {
                     return Err(io::Error::other("copied file changed during publication"));
+                }
+                fsync(&stage.directory)?;
+                parent.sync_all()?;
+                check_directory(parent_path, &parent_identity)?;
+                if file_state(&parent, name)? != published {
+                    return Err(io::Error::other("copied file changed after publication"));
                 }
                 record.file = Some(published);
                 record.status = OperationStatus::Ready;

@@ -217,9 +217,9 @@ files on a pane opens the same review sheet, with the sources and receiving fold
 Choose **Skip** or **Keep both** for conflicts, then **Copy** to start or **Cancel**
 to close the review. Use **Stop After Current** to leave the rest of a running
 batch untouched. A drop with a single folder opens it in the receiving pane.
-PairFinder's incoming transfers support copies of regular files, with no replacement
-or undo available in this prototype. A batch with a folder or unavailable item is
-rejected before copying.
+Incoming transfers support regular files and enable **Record undo for regular
+files** by default. Turn it off to copy without adding items to Manual Change
+History. A batch with a folder or unavailable item is rejected before copying.
 
 Choose **Compare** in the window toolbar to compare the two open folders. The
 sheet shows metadata differences and any unavailable paths. Enable **Include

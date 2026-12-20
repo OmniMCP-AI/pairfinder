@@ -172,6 +172,10 @@ fn operation(
         (Some("copy"), [source, destination]) => {
             let destination = validate(Path::new(destination))?;
             let unrecorded_copy = || {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                if let Some(JournalMode::Protect(root)) = journal {
+                    protect_journal_path(root, &std::path::absolute(source)?)?;
+                }
                 warn();
                 copy_file(source, &destination, policy)
             };
