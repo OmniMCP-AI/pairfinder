@@ -335,6 +335,98 @@ fn pdf_evidence_reopens_the_exact_page_and_revision_within_the_grant() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn scanned_pdf_evidence_is_opt_in_and_reopens_the_recognized_page_within_the_grant() {
+    use serde_json::json;
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("authorized");
+    fs::create_dir(&root).unwrap();
+    let report = root.join("report.pdf");
+    // This fixture has embedded text, a raster image of text, and a blank page.
+    let original = include_bytes!("fixtures/scanned-evidence.pdf");
+    fs::write(&report, original).unwrap();
+    let grant = json(query("scope", &root, &[]));
+    let mut session = TextSession::start(&root, grant.as_str().unwrap());
+    let question = json!({"question": "What is the launch date?"});
+    let opt_in = json!({"question": "What is the launch date?", "recognize_scans": true});
+
+    let default = session.request(question.clone());
+    assert_eq!(default["result"]["citations"], json!([]));
+    assert!(default["result"]["issues"][0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("OCR"));
+
+    let answer = session.request(opt_in.clone());
+    let result = &answer["result"];
+    assert_eq!(result["sufficient"], true);
+    assert_eq!(result["partial"], 1);
+    assert!(result["issues"][0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("1 page"));
+    let citation = &result["citations"][0];
+    assert_eq!(citation["path"], json!(b"report.pdf"));
+    assert_eq!(citation["page"], 2);
+    assert_eq!(citation["line"], 1);
+    assert_eq!(citation["text"], "Launch date: 12 June");
+    assert_eq!(citation["ocr"], true);
+    let open = json!({"citation": citation});
+    let passage = session.request(open.clone());
+    assert_eq!(passage["result"]["page"], 2);
+    assert_eq!(passage["result"]["lines"], json!(["Launch date: 12 June"]));
+    assert_eq!(fs::read(&report).unwrap(), original);
+
+    assert_eq!(session.request(question)["result"]["citations"], json!([]));
+    assert!(session.request(open.clone())["error"].is_string());
+    let current = session.request(opt_in.clone());
+    let current = json!({"citation": current["result"]["citations"][0]});
+    fs::write(&report, [&original[..], b"\n% Different revision"].concat()).unwrap();
+    assert!(session.request(current)["error"].is_string());
+
+    let refreshed = session.request(opt_in.clone());
+    let refreshed = json!({"citation": refreshed["result"]["citations"][0]});
+    let outside = fixture.path().join("revoked.pdf");
+    fs::rename(&report, &outside).unwrap();
+    symlink(&outside, &report).unwrap();
+    assert!(session.request(refreshed)["error"].is_string());
+    assert_eq!(session.request(opt_in)["result"]["citations"], json!([]));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn scanned_pdf_evidence_reports_the_query_wide_ocr_limit() {
+    use serde_json::json;
+
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("first.pdf"), pdf_fixture(&[""; 5])).unwrap();
+    fs::write(
+        root.path().join("second.pdf"),
+        pdf_fixture(&["", "", "", "", "", "Launch date: 12 June"]),
+    )
+    .unwrap();
+    let grant = json(query("scope", root.path(), &[]));
+    let mut session = TextSession::start(root.path(), grant.as_str().unwrap());
+    let answer = session.request(json!({
+        "question": "What is the launch date?",
+        "recognize_scans": true
+    }));
+
+    let result = &answer["result"];
+    assert_eq!(result["sufficient"], true);
+    assert_eq!(result["citations"][0]["page"], 6);
+    assert!(result["citations"][0].get("ocr").is_none());
+    assert!(result["issues"].as_array().unwrap().iter().any(|issue| {
+        issue["reason"].as_str().is_some_and(|reason| {
+            reason.contains("Skipped OCR on 2 page(s)")
+                && reason.contains("8-page OCR limit per question")
+        })
+    }));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn pdf_evidence_discloses_unreadable_pdfs_and_the_page_limit() {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("malformed.pdf"), b"Missing PDF data").unwrap();

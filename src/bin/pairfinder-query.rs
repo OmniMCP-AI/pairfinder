@@ -93,8 +93,14 @@ fn session(root: &std::path::Path, scope: &str, out: &mut impl io::Write) -> io:
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Request {
-        Question { question: String },
-        Passage { citation: Location },
+        Question {
+            question: String,
+            #[serde(default)]
+            recognize_scans: bool,
+        },
+        Passage {
+            citation: Location,
+        },
     }
 
     #[derive(Serialize)]
@@ -129,7 +135,17 @@ fn session(root: &std::path::Path, scope: &str, out: &mut impl io::Write) -> io:
             ));
         }
         match serde_json::from_slice(&line).map_err(io::Error::other)? {
-            Request::Question { question } => reply(out, source_index.answer(&question))?,
+            Request::Question {
+                question,
+                recognize_scans,
+            } => {
+                let result = if recognize_scans {
+                    source_index.answer_with_ocr(&question)
+                } else {
+                    source_index.answer(&question)
+                };
+                reply(out, result)?;
+            }
             Request::Passage { citation } => {
                 let path = Path::new(OsStr::from_bytes(&citation.path));
                 reply(

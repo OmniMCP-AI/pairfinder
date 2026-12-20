@@ -24,12 +24,15 @@ const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CITATIONS: usize = 8;
 const MAX_CONFLICT_FIELDS: usize = 8;
 const MAX_ISSUES: usize = 8;
+const MAX_OCR_PAGES: usize = 8;
 
 #[derive(Debug, Serialize)]
 pub struct Citation {
     pub path: Vec<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<usize>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ocr: bool,
     pub line: usize,
     pub text: String,
     pub revision: String,
@@ -88,6 +91,7 @@ pub struct SourceIndex<'a> {
     root: &'a Path,
     scope: &'a str,
     files: BTreeMap<PathBuf, IndexedSource>,
+    ocr_enabled: bool,
 }
 
 struct IndexedSource {
@@ -101,12 +105,18 @@ struct Section {
     page: Option<usize>,
     text: String,
     lower: String,
+    ocr: bool,
 }
 
 impl Section {
     fn new(page: Option<usize>, text: String) -> Self {
         let lower = text.to_lowercase();
-        Self { page, text, lower }
+        Self {
+            page,
+            text,
+            lower,
+            ocr: false,
+        }
     }
 }
 
@@ -116,11 +126,34 @@ impl<'a> SourceIndex<'a> {
             root,
             scope,
             files: BTreeMap::new(),
+            ocr_enabled: false,
         }
     }
 
     pub fn answer(&mut self, question: &str) -> io::Result<Answer> {
-        let previous = std::mem::take(&mut self.files);
+        self.answer_question(question, false)
+    }
+
+    /// Ask with local OCR for textless PDF pages. The page budget applies across the query.
+    pub fn answer_with_ocr(&mut self, question: &str) -> io::Result<Answer> {
+        if !cfg!(target_os = "macos") {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Scanned PDF recognition requires macOS.",
+            ));
+        }
+        self.answer_question(question, true)
+    }
+
+    fn answer_question(&mut self, question: &str, recognize_scans: bool) -> io::Result<Answer> {
+        let mut previous = std::mem::take(&mut self.files);
+        if recognize_scans || self.ocr_enabled {
+            // OCR coverage depends on this query's budget and explicit opt-in.
+            previous.retain(|path, _| {
+                !SourceFormat::from_path(path).is_some_and(SourceFormat::requires_page)
+            });
+        }
+        self.ocr_enabled = recognize_scans;
         let (directory, device) = check_scope(self.root, self.scope)?;
         if question.len() > MAX_QUESTION_BYTES {
             return Err(invalid(&format!(
@@ -144,6 +177,7 @@ impl<'a> SourceIndex<'a> {
             visited: 0,
             attempted: 0,
             bytes: 0,
+            ocr_remaining: recognize_scans.then_some(MAX_OCR_PAGES),
             previous,
             files: BTreeMap::new(),
             candidates: Vec::new(),
@@ -189,7 +223,15 @@ impl<'a> SourceIndex<'a> {
         line: usize,
         revision: &str,
     ) -> io::Result<Passage> {
-        let result = read_passage(self.root, self.scope, path, page, line, Some(revision));
+        let result = read_passage(
+            self.root,
+            self.scope,
+            path,
+            page,
+            line,
+            Some(revision),
+            self.files.get(path),
+        );
         if result.is_err() {
             self.files.remove(path);
             if check_scope(self.root, self.scope).is_err() {
@@ -202,7 +244,7 @@ impl<'a> SourceIndex<'a> {
 
 /// Open a citation again under the same scope and return numbered surrounding lines.
 pub fn passage(root: &Path, scope: &str, relative: &Path, line: usize) -> io::Result<Passage> {
-    read_passage(root, scope, relative, None, line, None)
+    read_passage(root, scope, relative, None, line, None, None)
 }
 
 fn read_passage(
@@ -212,6 +254,7 @@ fn read_passage(
     page: Option<usize>,
     line: usize,
     revision: Option<&str>,
+    cached: Option<&IndexedSource>,
 ) -> io::Result<Passage> {
     if line == 0 {
         return Err(invalid("Choose a cited line in an authorized text source."));
@@ -227,15 +270,30 @@ fn read_passage(
         return Err(changed());
     }
     let file = open_source(&directory, name, &stat).map_err(io::Error::other)?;
-    let source = read_source(&directory, name, stat, file, format).map_err(io::Error::other)?;
+    let reread;
+    let source = if let Some(source) = cached.filter(|source| {
+        source
+            .sections
+            .iter()
+            .any(|section| section.page == page && section.ocr)
+    }) {
+        // Reuse precisely the recognized text and line order from this answer only
+        // after reopening the authorized file and verifying its bytes and revision.
+        let bytes =
+            read_snapshot(&file, &stat, format.bytes_limit(), "PDF").map_err(io::Error::other)?;
+        if source.revision != snapshot_revision(&stat, &bytes) {
+            return Err(changed());
+        }
+        source
+    } else {
+        reread = read_source(&directory, name, stat, file, format, &mut None)
+            .map_err(io::Error::other)?;
+        &reread
+    };
     if revision.is_some_and(|rev| rev != source.revision) {
         return Err(changed());
     }
-    let Some(section) = source
-        .sections
-        .into_iter()
-        .find(|section| section.page == page)
-    else {
+    let Some(section) = source.sections.iter().find(|section| section.page == page) else {
         return Err(invalid(
             "The cited page is unavailable. Ask again for current evidence.",
         ));
@@ -365,6 +423,7 @@ struct Scanner<'a> {
     visited: usize,
     attempted: usize,
     bytes: u64,
+    ocr_remaining: Option<usize>,
     previous: BTreeMap<PathBuf, IndexedSource>,
     files: BTreeMap<PathBuf, IndexedSource>,
     candidates: Vec<Candidate>,
@@ -451,7 +510,7 @@ impl Scanner<'_> {
                     {
                         return Ok(cached);
                     }
-                    read_source(&parent, name, stat, file, format)
+                    read_source(&parent, name, stat, file, format, &mut self.ocr_remaining)
                 });
                 match source {
                     Ok(source) => {
@@ -493,7 +552,9 @@ impl Scanner<'_> {
                 .lines()
                 .zip(section.lower.lines())
                 .enumerate()
-                .map(move |(index, (text, lower))| ((section.page, index + 1), text, lower))
+                .map(move |(index, (text, lower))| {
+                    ((section.page, index + 1, section.ocr), text, lower)
+                })
         });
         for (location, text, lower) in lines {
             let matched: BTreeSet<_> = words(lower)
@@ -524,7 +585,7 @@ impl Scanner<'_> {
                 best = Some((relevance, location, text));
             }
         }
-        let Some((relevance, (page, line), text)) = best else {
+        let Some((relevance, (page, line, ocr), text)) = best else {
             return;
         };
         self.matching_sources.push((path.to_owned(), source.stat));
@@ -542,6 +603,7 @@ impl Scanner<'_> {
                     citation: Citation {
                         path: path.to_vec(),
                         page,
+                        ocr,
                         line,
                         text: text.to_owned(),
                         revision: source.revision.clone(),
@@ -555,7 +617,7 @@ impl Scanner<'_> {
     fn record_field(
         &mut self,
         path: &Path,
-        (page, line): (Option<usize>, usize),
+        (page, line, ocr): (Option<usize>, usize, bool),
         text: &str,
         lower: &str,
         revision: &str,
@@ -578,6 +640,7 @@ impl Scanner<'_> {
         let citation = || Citation {
             path: path_bytes(path),
             page,
+            ocr,
             line,
             text: text.to_owned(),
             revision: revision.to_owned(),
@@ -631,18 +694,18 @@ fn read_source(
     stat: Stat,
     file: File,
     format: SourceFormat,
+    _ocr_remaining: &mut Option<usize>,
 ) -> Result<IndexedSource, String> {
     if !same_file_state(&stat, &fs::fstat(&file).map_err(read_error)?) {
         return Err("Source changed before reading.".into());
     }
-    let revision = source_revision(&stat);
     let source = match format {
         SourceFormat::Text => {
             let metadata = file.metadata().map_err(read_error)?;
             let text = read_open_text(file, &metadata, &AtomicBool::new(false))?;
             IndexedSource {
                 stat,
-                revision,
+                revision: source_revision(&stat),
                 sections: vec![Section::new(None, text)],
                 issue: None,
             }
@@ -652,7 +715,7 @@ fn read_source(
             let extracted = docx::extract(&bytes)?;
             IndexedSource {
                 stat,
-                revision: format!("{revision}:{:x}", Sha256::digest(&bytes)),
+                revision: snapshot_revision(&stat, &bytes),
                 sections: vec![Section::new(None, extracted.text)],
                 issue: extracted.issue,
             }
@@ -660,14 +723,17 @@ fn read_source(
         #[cfg(target_os = "macos")]
         SourceFormat::Pdf => {
             let bytes = read_snapshot(&file, &stat, format.bytes_limit(), "PDF")?;
-            let extracted = pdf::extract(&bytes)?;
+            let extracted = pdf::extract(&bytes, _ocr_remaining)?;
             IndexedSource {
                 stat,
-                revision: format!("{revision}:{:x}", Sha256::digest(&bytes)),
+                revision: snapshot_revision(&stat, &bytes),
                 sections: extracted
                     .pages
                     .into_iter()
-                    .map(|(page, text)| Section::new(Some(page), text))
+                    .map(|(page, text, ocr)| Section {
+                        ocr,
+                        ..Section::new(Some(page), text)
+                    })
                     .collect(),
                 issue: extracted.issue,
             }
@@ -711,6 +777,10 @@ fn same_file_state(expected: &Stat, actual: &Stat) -> bool {
         && expected.st_mtime_nsec == actual.st_mtime_nsec
         && expected.st_ctime == actual.st_ctime
         && expected.st_ctime_nsec == actual.st_ctime_nsec
+}
+
+fn snapshot_revision(stat: &Stat, bytes: &[u8]) -> String {
+    format!("{}:{:x}", source_revision(stat), Sha256::digest(bytes))
 }
 
 fn source_revision(stat: &Stat) -> String {
