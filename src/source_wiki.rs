@@ -1,4 +1,4 @@
-//! Build a topic from caller-selected local Markdown files.
+//! Build a topic from caller-selected local text files.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -35,9 +35,20 @@ pub fn preview(topic: &str, sources: &[PathBuf]) -> io::Result<String> {
 /// Publish one new root-level note in a caller-authorized, trusted vault.
 /// The caller must protect the vault and its ancestors from untrusted changes.
 pub fn publish(topic: &str, sources: &[PathBuf], destination: &Path) -> io::Result<()> {
+    publish_reviewed(topic, sources, destination, None)
+}
+
+/// Publish only if the generated evidence matches the supplied preview digest.
+pub fn publish_reviewed(
+    topic: &str,
+    sources: &[PathBuf],
+    destination: &Path,
+    expected_preview: Option<&str>,
+) -> io::Result<()> {
     let (vault, identity) = vault_for(destination)?;
     require_new_note(destination)?;
     let page = render(topic, sources, Some((vault, identity)))?;
+    require_matching_preview(&page.markdown, expected_preview)?;
     write_new_note(page, destination, vault, identity, "", "\n")
 }
 
@@ -51,6 +62,18 @@ pub fn refresh(
     note: &Path,
     revision: Option<&Path>,
 ) -> io::Result<String> {
+    refresh_reviewed(topic, sources, note, revision, None)
+}
+
+/// Save a revision only if the generated comparison matches the supplied
+/// preview digest.
+pub fn refresh_reviewed(
+    topic: &str,
+    sources: &[PathBuf],
+    note: &Path,
+    revision: Option<&Path>,
+    expected_preview: Option<&str>,
+) -> io::Result<String> {
     let (vault, identity) = vault_for(note)?;
     if let Some(revision) = revision {
         if vault_for(revision)? != (vault, identity) {
@@ -63,7 +86,9 @@ pub fn refresh(
     let mut report = String::new();
     let Some(existing) = read_baseline(&previous) else {
         if revision.is_some() {
-            return Err(invalid("This note has no usable PairFinder refresh baseline. Run refresh without --save-as to review the differences."));
+            return Err(invalid(
+                "This note has no usable PairFinder refresh baseline. Run refresh without --save-as to review the differences.",
+            ));
         }
         report.push_str("This note has no usable PairFinder refresh baseline. Review the differences and merge by hand.\n");
         append_comparison(&mut report, &previous, &page.markdown);
@@ -75,11 +100,19 @@ pub fn refresh(
     if conflict {
         report.push_str("\nConflict: The generated section has handwritten edits. Review the diff before merging by hand.\n");
     }
-    append_comparison(&mut report, &current, &page.markdown);
+    let compared = append_comparison(&mut report, &current, &page.markdown);
     if let Some(revision) = revision {
         if conflict {
-            return Err(invalid("The generated section has handwritten edits. Run refresh without --save-as to review the conflict."));
+            return Err(invalid(
+                "The generated section has handwritten edits. Run refresh without --save-as to review the conflict.",
+            ));
         }
+        if !compared && expected_preview.is_some() {
+            return Err(invalid(
+                "The preview comparison did not finish. Run preview again before saving.",
+            ));
+        }
+        require_matching_preview(&report, expected_preview)?;
         if read_note(note)? != previous {
             return Err(io::Error::other(
                 "The original note changed during refresh. Review it again.",
@@ -249,10 +282,19 @@ fn append_source_changes(report: &mut String, previous: &SourceVersions, current
     }
 }
 
-fn append_comparison(report: &mut String, previous: &str, current: &str) {
+fn require_matching_preview(output: &str, expected: Option<&str>) -> io::Result<()> {
+    if expected.is_some_and(|expected| expected != digest(output)) {
+        return Err(invalid(
+            "The reviewed evidence changed. Run preview again before saving.",
+        ));
+    }
+    Ok(())
+}
+
+fn append_comparison(report: &mut String, previous: &str, current: &str) -> bool {
     if previous == current {
         report.push_str("\nNo changes in generated evidence.\n");
-        return;
+        return true;
     }
     let deadline = Instant::now() + Duration::from_millis(crate::text_diff::ALIGNMENT_MILLISECONDS);
     let diff = similar::TextDiff::configure()
@@ -262,7 +304,7 @@ fn append_comparison(report: &mut String, previous: &str, current: &str) {
         report.push_str(
             "\nThe comparison exceeded its time limit. Run preview to see the revised evidence.\n",
         );
-        return;
+        return false;
     }
     let diff = diff
         .unified_diff()
@@ -273,6 +315,7 @@ fn append_comparison(report: &mut String, previous: &str, current: &str) {
         diff.chars()
             .filter(|character| !character.is_control() || matches!(character, '\n' | '\t')),
     );
+    true
 }
 
 struct TopicPage {
@@ -291,7 +334,9 @@ fn render(
         return Err(invalid("Enter a single-line topic of 1 to 120 characters."));
     }
     if sources.is_empty() || sources.len() > MAX_SOURCES {
-        return Err(invalid("Choose between 1 and 32 Markdown sources."));
+        return Err(invalid(
+            "Choose between 1 and 32 Markdown or plain-text sources.",
+        ));
     }
     let sources: BTreeSet<_> = sources
         .iter()
@@ -336,10 +381,10 @@ fn render(
             .unwrap();
             continue;
         };
-        let result = if is_markdown(&source) {
+        let result = if is_supported_source(&source) {
             crate::text_diff::read_text(&source, &AtomicBool::new(false))
         } else {
-            Err("Expected a .md or .markdown source.".into())
+            Err("Expected a .md, .markdown or .txt source.".into())
         };
         match result {
             Ok(text) => {
@@ -351,7 +396,9 @@ fn render(
                         .unwrap_or(path),
                 );
                 let label = format!("[{name}]({})", file_uri(path));
-                has_evidence |= append_evidence(&mut markdown, &mut gaps, &label, &text);
+                let markdown_source = !has_extension(&source, "txt");
+                has_evidence |=
+                    append_evidence(&mut markdown, &mut gaps, &label, &text, markdown_source);
             }
             Err(error) => {
                 versions.insert(path.to_owned(), None);
@@ -371,7 +418,13 @@ fn render(
     })
 }
 
-fn append_evidence(page: &mut String, gaps: &mut String, label: &str, text: &str) -> bool {
+fn append_evidence(
+    page: &mut String,
+    gaps: &mut String,
+    label: &str,
+    text: &str,
+    markdown_source: bool,
+) -> bool {
     writeln!(page, "\n### {label}\n").unwrap();
     let mut headings = 0;
     let mut excerpt = None;
@@ -379,6 +432,13 @@ fn append_evidence(page: &mut String, gaps: &mut String, label: &str, text: &str
     let mut fence = None;
     for (index, raw) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let line = raw.trim();
+        if !markdown_source {
+            if !line.is_empty() {
+                excerpt = Some((index + 1, sample(line)));
+                break;
+            }
+            continue;
+        }
         if (index == 0 || frontmatter) && line == "---" {
             frontmatter = !frontmatter;
             continue;
@@ -474,12 +534,16 @@ fn file_uri(path: &str) -> String {
     uri
 }
 
-fn is_markdown(path: &Path) -> bool {
+fn is_supported_source(path: &Path) -> bool {
+    ["md", "markdown", "txt"]
+        .iter()
+        .any(|extension| has_extension(path, extension))
+}
+
+fn has_extension(path: &Path, expected: &str) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
-        })
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
 }
 
 fn invalid(message: &str) -> io::Error {

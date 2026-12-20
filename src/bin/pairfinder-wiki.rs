@@ -22,11 +22,27 @@ fn run() -> std::io::Result<()> {
     use std::path::PathBuf;
 
     const USAGE: &str = "Usage:
-  pairfinder-wiki preview TOPIC SOURCE.md [SOURCE.md ...]
-  pairfinder-wiki publish VAULT NOTE.md TOPIC SOURCE.md [SOURCE.md ...]
-  pairfinder-wiki refresh VAULT NOTE.md [--save-as REVISION.md] TOPIC SOURCE.md [SOURCE.md ...]";
+  pairfinder-wiki preview TOPIC SOURCE [SOURCE ...]
+  pairfinder-wiki [--expect-preview SHA256] publish VAULT NOTE.md TOPIC SOURCE [SOURCE ...]
+  pairfinder-wiki [--expect-preview SHA256] refresh VAULT NOTE.md [--save-as REVISION.md] TOPIC SOURCE [SOURCE ...]";
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
     let mut args = std::env::args_os().skip(1).peekable();
+    let expected_preview = if args.peek().is_some_and(|arg| arg == "--expect-preview") {
+        args.next();
+        Some(
+            args.next()
+                .and_then(|digest| digest.into_string().ok())
+                .filter(|digest| {
+                    digest.len() == 64
+                        && digest
+                            .bytes()
+                            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+                })
+                .ok_or_else(invalid)?,
+        )
+    } else {
+        None
+    };
     let command = args.next().ok_or_else(invalid)?;
     let (destination, revision) = match command.to_str() {
         Some("--help" | "-h") => return writeln!(io::stdout().lock(), "{USAGE}"),
@@ -46,6 +62,11 @@ fn run() -> std::io::Result<()> {
         }
         _ => return Err(invalid()),
     };
+    if expected_preview.is_some()
+        && (destination.is_none() || (command == "refresh" && revision.is_none()))
+    {
+        return Err(invalid());
+    }
     let topic = args
         .next()
         .and_then(|value| value.into_string().ok())
@@ -54,10 +75,21 @@ fn run() -> std::io::Result<()> {
     let mut stdout = io::stdout().lock();
     if let Some(destination) = destination {
         if command == "refresh" {
-            let report = source_wiki::refresh(&topic, &sources, &destination, revision.as_deref())?;
+            let report = source_wiki::refresh_reviewed(
+                &topic,
+                &sources,
+                &destination,
+                revision.as_deref(),
+                expected_preview.as_deref(),
+            )?;
             stdout.write_all(report.as_bytes())
         } else {
-            source_wiki::publish(&topic, &sources, &destination)?;
+            source_wiki::publish_reviewed(
+                &topic,
+                &sources,
+                &destination,
+                expected_preview.as_deref(),
+            )?;
             writeln!(stdout, "Created {}", destination.display())
         }
     } else {

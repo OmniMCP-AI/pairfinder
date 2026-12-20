@@ -1,5 +1,6 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::process::{Command, Output};
 
@@ -177,19 +178,38 @@ fn refresh_saves_two_separate_revisions_with_handwritten_material() {
         ("Migration.md", "May.md", "May"),
         ("May.md", "June.md", "June"),
     ] {
+        let preview_digest = || {
+            let report = markdown(
+                Command::new(CLI)
+                    .arg("refresh")
+                    .arg(&vault)
+                    .args([prior, "Migration"])
+                    .args([&source, &removed])
+                    .output()
+                    .unwrap(),
+            );
+            format!("{:x}", Sha256::digest(report.as_bytes()))
+        };
+        let stale = preview_digest();
         let revision = format!("# {month} pilot\n");
         fs::write(&source, &revision).unwrap();
         let prior_note = fs::read(vault.join(prior)).unwrap();
-        let save = || {
+        let save = |digest: &str| {
             Command::new(CLI)
-                .arg("refresh")
+                .args(["--expect-preview", digest, "refresh"])
                 .arg(&vault)
                 .args([prior, "--save-as", next, "Migration"])
                 .args([&source, &removed])
                 .output()
                 .unwrap()
         };
-        let report = markdown(save());
+        let rejected = save(&stale);
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("preview again"));
+        assert!(!vault.join(next).exists());
+
+        let digest = preview_digest();
+        let report = markdown(save(&digest));
         assert!(report.contains("Created"));
         if month == "May" {
             assert!(report.contains("Unavailable:") && report.contains("Old checklist.md"));
@@ -203,7 +223,7 @@ fn refresh_saves_two_separate_revisions_with_handwritten_material() {
         assert_eq!(fs::read(vault.join(prior)).unwrap(), prior_note);
         assert_eq!(fs::read_to_string(&source).unwrap(), revision);
 
-        let retry = save();
+        let retry = save(&digest);
         assert!(!retry.status.success());
         assert!(String::from_utf8_lossy(&retry.stderr).contains("already exists"));
         assert_eq!(fs::read_to_string(vault.join(next)).unwrap(), new_note);
@@ -362,4 +382,53 @@ fn refuses_sources_inside_the_vault_even_when_aliased() {
     }
     assert_eq!(fs::read_to_string(&source).unwrap(), original);
     assert_eq!(fs::read_dir(&vault).unwrap().count(), 1);
+}
+
+#[test]
+fn reviewed_publication_requires_the_evidence_the_user_previewed() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("Field notes.txt");
+    let vault = fixture.path().join("Vault");
+    fs::create_dir(&vault).unwrap();
+    fs::write(&source, "\n    Pilot starts in April.\n").unwrap();
+
+    let preview = || {
+        let page = markdown(
+            Command::new(CLI)
+                .args(["preview", "Migration"])
+                .arg(&source)
+                .output()
+                .unwrap(),
+        );
+        let digest = format!("{:x}", Sha256::digest(page.as_bytes()));
+        (page, digest)
+    };
+    let publish = |digest: &str| {
+        Command::new(CLI)
+            .args(["--expect-preview", digest, "publish"])
+            .arg(&vault)
+            .args(["Migration.md", "Migration"])
+            .arg(&source)
+            .output()
+            .unwrap()
+    };
+
+    let (page, stale) = preview();
+    assert!(page.contains("Pilot starts in April"));
+    assert!(page.contains("Excerpt (line 2)"));
+    fs::write(&source, "Pilot starts in May.\n").unwrap();
+
+    let rejected = publish(&stale);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("preview again"));
+    assert_eq!(fs::read_dir(&vault).unwrap().count(), 0);
+
+    let (_, current) = preview();
+    markdown(publish(&current));
+    let note = fs::read_to_string(vault.join("Migration.md")).unwrap();
+    assert!(note.contains("Pilot starts in May"));
+    assert_eq!(
+        fs::read_to_string(&source).unwrap(),
+        "Pilot starts in May.\n"
+    );
 }

@@ -214,7 +214,11 @@ struct MacShellSpike: App {
                 .environmentObject(browserPreferences)
                 .frame(minWidth: 700, minHeight: 400)
         }
-        .commands { ScheduledReviewCommands(model: schedule) }
+        .commands {
+            ScheduledReviewCommands(model: schedule)
+            WikiTopicCommands()
+        }
+        Window("Wiki Topic", id: "wiki-topic") { WikiTopicView() }
         WindowGroup("Compare Folders", id: "desktop-comparison", for: DesktopFolderRequest.self) { $request in
             if let request, let right = request.right {
                 DesktopComparisonScene(left: request.left, right: right).environmentObject(space)

@@ -1,10 +1,22 @@
 # Source-linked wiki topics
 
 PairFinder can build an Obsidian-compatible Markdown topic from files you select. Choose an
-existing local folder for the vault, separate from your source notes. Build the CLI with
-`cargo build --bin pairfinder-wiki` on macOS or Linux.
+existing local folder for the vault, separate from your source notes.
 
-Preview the topic in the terminal, then give it a new filename when you want to save it.
+On macOS, open **File → Wiki Topic…**. Enter a topic title, select the source files and
+vault, and give the new note a `.md` filename. Select **Preview** to review the sampled
+evidence, then **Publish Note** to create the file. If the evidence changes before saving,
+PairFinder asks for a new preview.
+
+To revisit a topic, select **Refresh Topic**, pick a starting note in the vault root, and
+choose a fresh revision filename. **Preview** shows source changes and the diff.
+**Save Revision** creates a separate copy and carries forward handwritten material outside
+the generated section. Edits inside the generated section require a manual merge.
+
+## Use the CLI
+
+Build it with `cargo build --bin pairfinder-wiki` on macOS or Linux. Preview the topic
+in the terminal, then give it a new filename when you want to save it.
 
 ```sh
 target/debug/pairfinder-wiki preview "Pilot migration" "notes/Field notes.md" "notes/Timeline.md"
@@ -16,9 +28,9 @@ Open the destination folder as a vault in Obsidian. Each source section links to
 original file and gives line numbers for its headings and sample excerpt. The absolute
 local links depend on the files staying at those paths. [Obsidian file links](https://obsidian.md/help/drag-and-drop)
 
-The CLI reads up to 32 explicitly provided UTF-8 `.md` or `.markdown` files. It accepts
+PairFinder reads up to 32 explicitly selected UTF-8 `.md`, `.markdown`, or `.txt` files. It accepts
 regular files up to 512 KiB, 2,000 lines and 8 KiB per line. The topic lists up to eight
-hash-prefixed headings and one sample line per source. It marks uncovered material and
+hash-prefixed headings per Markdown source and quotes a sample line where available. It marks uncovered material and
 skipped sources under **Evidence gaps**. Publication requires at least one usable heading
 or excerpt and reads the current source contents.
 
