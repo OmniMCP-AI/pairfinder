@@ -7,12 +7,15 @@ private struct ManualChange: Decodable, Identifiable {
     let source: String?
     let destination: String?
     let recoveryRoot: String?
+    let requiresRecovery: Bool?
     let status: String
     let error: String?
 
+    var undoUsesRecovery: Bool { requiresRecovery ?? (source == nil) }
+
     var detail: String? {
         switch status {
-        case "creating", "moving", "undoing": "Interrupted. Check the listed paths before making another change."
+        case "copying", "creating", "moving", "undoing": "Interrupted. Check the listed paths before making another change."
         case "undone": "Undone"
         case "damaged": error ?? "Damaged record"
         default: nil
@@ -40,7 +43,8 @@ struct ManualChangeHistorySheet: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.destination ?? item.id)
                             if let source = item.source {
-                                Text("From \(source)").foregroundStyle(.secondary)
+                                Text(item.undoUsesRecovery ? "Copied from \(source)" : "From \(source)")
+                                    .foregroundStyle(.secondary)
                             }
                             if let recoveryRoot = item.recoveryRoot {
                                 Text("Recovery folder \(recoveryRoot)").foregroundStyle(.secondary)
@@ -88,7 +92,7 @@ struct ManualChangeHistorySheet: View {
 
     private func undo(_ item: ManualChange) {
         var arguments = [Data("undo".utf8), Data(item.id.utf8)]
-        if item.source == nil {
+        if item.undoUsesRecovery {
             guard let recoveryRoot else {
                 message = "Choose a private folder on the same volume in Recovery, then reopen Manual Change History."
                 return
@@ -98,7 +102,7 @@ struct ManualChangeHistorySheet: View {
         submit(arguments) { result in
             do {
                 _ = try result.get()
-                message = item.source == nil ? "Item moved to Recovery." : "Original location restored."
+                message = item.undoUsesRecovery ? "Item moved to Recovery." : "Original location restored."
             } catch {
                 message = error.localizedDescription
             }

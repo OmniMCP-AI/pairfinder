@@ -48,7 +48,7 @@ final class FileTransferBatch: ObservableObject {
         let file = request.files[messages.count]
         let action = FileAction(kind: request.kind == .copy ? .copy : .move, source: file.path,
                                 destinationFolder: request.destination, initialName: file.name)
-        action.submit(name: file.name, keepBoth: keepBoth, recordUndo: request.kind == .move && recordUndo, on: worker) { result in
+        action.submit(name: file.name, keepBoth: keepBoth, recordUndo: recordUndo, on: worker) { result in
             let name = FileTransfer.display(file.path)
             switch result {
             case .success(let response):
@@ -73,6 +73,14 @@ struct FileTransferSheet: View {
 
     private var running: Bool { batch.phase == .running || batch.phase == .stopping }
 
+    private var undoDetail: String {
+        guard recordUndo else { return "PairFinder cannot undo these changes." }
+        switch request.kind {
+        case .copy: return "Manual Change History can move unchanged copies to same-volume Recovery."
+        case .move: return "Only same-volume regular-file moves can be undone."
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("\(request.kind.rawValue) \(request.files.count) \(request.files.count == 1 ? "item" : "items")").font(.headline)
@@ -95,14 +103,9 @@ struct FileTransferSheet: View {
                 Text("Keep both").tag(true)
             }
             .disabled(batch.phase != .ready)
-            if request.kind == .move {
-                Toggle("Record undo for regular files", isOn: $recordUndo)
-                    .disabled(batch.phase != .ready)
-            }
-            Text(request.kind == .move && recordUndo
-                ? "Only same-volume regular-file moves can be undone."
-                : "PairFinder cannot undo these changes.")
-                .foregroundStyle(.secondary)
+            Toggle("Record undo for regular files", isOn: $recordUndo)
+                .disabled(batch.phase != .ready)
+            Text(undoDetail).foregroundStyle(.secondary)
             if running {
                 ProgressView(value: Double(batch.messages.count), total: Double(request.files.count)) {
                     Text(batch.phase == .stopping ? "Stopping after the current item…" : "Processing item \(batch.messages.count + 1) of \(request.files.count)…")
