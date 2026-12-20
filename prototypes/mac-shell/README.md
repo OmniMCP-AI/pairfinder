@@ -76,9 +76,21 @@ and editable versions, marks draft archive candidates and leaves ambiguous
 files in place. Select a proposed file and use **Keep selected file in place**
 to remove its move from the simulation. This choice survives the supported
 offline refinements, “Keep drafts under each customer” and “Group drafts
-together”. The proposed tree is a simulation. The review
-has no apply action and content Quick Look remains available in the file panes.
-Set `PAIRFINDER_CLEANING` to use a custom review adapter path.
+together”. Content Quick Look remains available in the file panes.
+
+Choose **Review Changes…** to check the exact source, destination and required
+folders for the selected moves. **Apply Selected Moves** approves one batch of
+up to 100 regular-file moves. Changes to the review require fresh approval,
+and the apply window expires after five minutes. PairFinder skips changed
+items, protected paths and occupied destinations. A batch can create a folder
+when the recovery journal and destination are on the same volume.
+
+Open **Spring Cleaning → History…** to inspect completed, skipped, interrupted
+and unattempted steps. **Undo Completed Steps…** reverses the completed work
+after restart where recorded file and folder state still matches. Later edits
+and interrupted steps with uncertain outcomes stay in place for inspection.
+Tag edits and custom rename proposals are outside the current Spring Cleaning
+plan. Set `PAIRFINDER_CLEANING` to use a custom review adapter path.
 
 After reviewing or refining the draft grouping, choose **Export Skill…**.
 Enter a shareable name such as `customer-draft-review` for the folder containing
