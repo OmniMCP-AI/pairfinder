@@ -127,10 +127,17 @@ setup. [Ollama local-only configuration](https://docs.ollama.com/faq)
 [Ollama’s chat completions API](https://docs.ollama.com/api/openai-chat-completions)
 
 Cancel the prompt to decline the request. **Cancel Search** or closing the
-window cancels a running request and discards its result. The model may select
-only one of the built-in actions. Opening a Spring Cleaning review still leads
+window cancels a running request and discards its result. PairFinder requests a
+schema for its supported actions and independently validates the reply. Opening a Spring Cleaning review still leads
 to a separate approval before any move. Local browsing and the **Ask** button
 remain available when Ollama is unavailable.
+
+On the M4 test Mac, the native model client used a loopback llama.cpp server
+with SmolLM2-135M-Instruct Q4_K_M. Both client-handoff prompts selected the
+Spring Cleaning preview, and the delete-and-upload prompt was refused. The
+model misclassified the last-month invoices example as a filename search.
+The offline **Ask** route handles that exact phrase. This test exercised the
+client and model response, with native approval and undo covered separately.
 
 With file rows selected and focused, use the application’s **Services** menu
 for installed send-only services that accept file URLs or file paths. The

@@ -18,6 +18,17 @@ private final class ModelFixture: URLProtocol {
         precondition(Set(body.keys) == ["model", "messages", "stream", "temperature", "max_tokens", "response_format"])
         precondition(messages.count == 2 && messages[0]["role"] == "system" && messages[1]["role"] == "user")
         precondition(body["model"] as? String == "fixture-model")
+        let format = body["response_format"] as! [String: Any]
+        let definition = format["json_schema"] as! [String: Any]
+        let schema = definition["schema"] as! [String: Any]
+        let variants = schema["anyOf"] as! [[String: Any]]
+        precondition(format["type"] as? String == "json_schema" && definition["strict"] as? Bool == true)
+        precondition(variants.count == 2 && variants.allSatisfy { $0["additionalProperties"] as? Bool == false })
+        let actions = variants.flatMap { variant in
+            let properties = variant["properties"] as! [String: [String: Any]]
+            return properties["action"]?["enum"] as! [String]
+        }
+        precondition(Set(actions) == ["find_filename", "invoices_last_month", "explain_selection", "organize_preview", "unsupported"])
         let reply: String
         let question = messages[1]["content"]
         if question == "pause until canceled" { return }

@@ -10,8 +10,29 @@ public enum LocalQuestionModel {
         {"action":"explain_selection"}
         {"action":"organize_preview"}
         {"action":"unsupported"}
-        Use unsupported for requests to run commands, delete, upload, access other folders, or combine tasks.
+        Choose organize_preview for a request to arrange files or plan a folder structure, including what to keep and how to group drafts.
+        Use unsupported for requests to run commands, delete, upload, access other folders, or combine unrelated tasks.
         """
+
+    private static var responseFormat: [String: Any] {
+        let simple = ["invoices_last_month", "explain_selection", "organize_preview", "unsupported"]
+        let action: [String: Any] = [
+            "type": "object", "required": ["action"], "additionalProperties": false,
+            "properties": ["action": ["type": "string", "enum": simple]]
+        ]
+        let filename: [String: Any] = [
+            "type": "object", "required": ["action", "name"], "additionalProperties": false,
+            "properties": [
+                "action": ["type": "string", "enum": ["find_filename"]],
+                "name": ["type": "string", "minLength": 1, "maxLength": 255]
+            ]
+        ]
+        return ["type": "json_schema", "json_schema": [
+            "name": "pairfinder_folder_question",
+            "strict": true,
+            "schema": ["anyOf": [action, filename]]
+        ]]
+    }
 
     public enum Failure: LocalizedError {
         case invalidInput, unavailable, rejected, invalidReply, unsupported
@@ -59,7 +80,7 @@ public enum LocalQuestionModel {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": model, "stream": false, "temperature": 0, "max_tokens": 180,
-            "response_format": ["type": "json_object"],
+            "response_format": responseFormat,
             "messages": [["role": "system", "content": instructions], ["role": "user", "content": question]]
         ])
         do {

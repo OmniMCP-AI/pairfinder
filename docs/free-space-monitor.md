@@ -64,3 +64,9 @@ estimated logical size. After you act, return to Free Space and use **Measure Af
 The comparison uses volume readings, which include unrelated activity. Choose the same-volume
 Recovery option when applicable to show that those file contents still occupy space on the source
 volume.
+
+On a disposable APFS volume, an 8,388,608-byte logical candidate moved into
+PairFinder Recovery. The two volume readings differed by 4,096 free bytes.
+The comparison treated the candidate as retained in same-volume Recovery,
+and restoring it returned the original bytes. The observed delta includes
+filesystem activity and is separate from the candidate estimate.
