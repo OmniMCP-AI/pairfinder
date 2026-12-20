@@ -22,6 +22,21 @@ public struct PDFComparison: Sendable {
         self.right = try Input(url: right, side: "right")
     }
 
+    static func firstPagePreview(of bytes: Data) throws -> CGImage {
+        guard let document = makeDocument(from: bytes), !document.isEncrypted || document.isUnlocked,
+              let page = document.page(at: 1) else { throw Failure("The PDF could not be read.") }
+        defer { withExtendedLifetime(document) {} }
+        let size = try pageSize(page)
+        let scale = min(2, 1_600 / max(size.width, size.height))
+        let canvas = CGSize(width: (size.width * scale).rounded(.up), height: (size.height * scale).rounded(.up))
+        return try render(page, size: size, canvas: canvas, scale: scale)
+    }
+
+    private static func makeDocument(from bytes: Data) -> CGPDFDocument? {
+        guard let data = CGDataProvider(data: bytes as CFData) else { return nil }
+        return CGPDFDocument(data)
+    }
+
     public func overlay(leftPage: Int, rightPage: Int) throws -> Overlay {
         try Task.checkCancellation()
         let leftDocument = try left.document()
@@ -137,7 +152,7 @@ public struct PDFComparison: Sendable {
         }
 
         private static func document(from bytes: Data, side: String) throws -> CGPDFDocument {
-            guard let data = CGDataProvider(data: bytes as CFData), let document = CGPDFDocument(data) else {
+            guard let document = makeDocument(from: bytes) else {
                 throw Failure("Couldn’t open the \(side) PDF.")
             }
             guard !document.isEncrypted else { throw Failure("Choose an unencrypted \(side) PDF.") }

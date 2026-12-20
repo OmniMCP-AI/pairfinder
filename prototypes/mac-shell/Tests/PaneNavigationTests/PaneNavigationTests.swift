@@ -2,6 +2,13 @@ import XCTest
 import PaneNavigation
 
 final class PaneNavigationTests: XCTestCase {
+    func testUnmountedPathIncludesItsRootAndChildrenWithoutMatchingSiblingVolumes() {
+        let unmounted = MountedVolumePath("/Volumes/Team Share/")
+        XCTAssertTrue(unmounted.contains(Data("/Volumes/Team Share".utf8)))
+        XCTAssertTrue(unmounted.contains(Data("/Volumes/Team Share/Projects/Draft.pdf".utf8)))
+        XCTAssertFalse(unmounted.contains(Data("/Volumes/Team Share Archive/Draft.pdf".utf8)))
+    }
+
     func testWorkerCanStartAHelperWithoutInheritingTheEnvironment() {
         let worker = ListingWorker()
         let completed = expectation(description: "Helper exited")
