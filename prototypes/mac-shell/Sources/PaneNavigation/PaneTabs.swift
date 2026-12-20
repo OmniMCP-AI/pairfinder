@@ -5,6 +5,7 @@ public struct PaneTabs: Codable {
         public let id: UUID
         public fileprivate(set) var navigation: PaneNavigation
         public fileprivate(set) var groupID: UUID?
+        fileprivate var filenameFilter: String?
         fileprivate var pinned: Bool?
         fileprivate var manuallyGrouped: Bool?
 
@@ -90,6 +91,11 @@ public struct PaneTabs: Codable {
     public var navigation: PaneNavigation {
         get { tabs[activeIndex].navigation }
         set { tabs[activeIndex].navigation = newValue }
+    }
+
+    public var filenameFilter: String {
+        get { tabs[activeIndex].filenameFilter ?? "" }
+        set { tabs[activeIndex].filenameFilter = newValue.isEmpty ? nil : newValue }
     }
 
     public mutating func newTab() {

@@ -69,16 +69,18 @@ skips pinned tabs and tabs you have moved. Dismissing a location suggestion keep
 it dismissed when you relaunch the app.
 
 Choose **Workspaces**, enter a name, and select **Save Current** to keep the
-open tabs, their histories, order, groups, pins, active tab in each pane, and
-active pane. After relaunch, select the workspace and choose **Open**.
+open tabs, their histories and filename filters, order, groups, pins, active tab
+in each pane, and active pane. After relaunch, select the workspace and choose
+**Open**. Type in **Filter by name** to narrow the current tab's listing.
 Workspaces saved before pane tabs open as one tab in each pane. Workspaces are
 kept locally under Application Support/PairFinder/Workspaces. If a location is
 unavailable, the shell keeps the original path and reports a listing error in
-that pane. Switch tabs, use Back,
-edit the path, or refresh when the location becomes available.
+that pane. Use **Retry** when the location becomes available or choose
+**Open Home** to browse from your home folder. **Back** returns to the original
+path. The other pane and tabs remain usable.
 
-When macOS restores a window, PairFinder restores its open tabs, groups, pins,
-active pane, and manual grouping choices. Issue #8 still needs saved pane filters.
+When macOS restores a window, PairFinder restores its open tabs, filters, groups,
+pins, active pane, and manual grouping choices.
 
 Each pane's Purpose button opens the current folder's locally stored purpose.
 Save explicitly approves the text; Reset removes this folder's override and
