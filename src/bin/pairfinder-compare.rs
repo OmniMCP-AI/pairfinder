@@ -19,7 +19,7 @@ pairfinder-compare --copy EVIDENCE [--protect PATH]
 pairfinder-compare --undo-copy RECEIPT RECOVERY_FOLDER [--protect PATH]
 On macOS:
 pairfinder-compare --save-pair LEFT RIGHT DIRECTION
-pairfinder-compare --recheck-pair SAVED_PAIR [comparison options]
+pairfinder-compare --recheck-pair SAVED_PAIR [comparison options] [--scheduled-preview]
 pairfinder-compare --copy EVIDENCE --pair SAVED_PAIR [--protect PATH]";
 
 fn main() {
@@ -84,8 +84,12 @@ fn run() -> io::Result<()> {
         return undo_copy(receipt, &recovery, &protected_roots(args)?);
     }
     let mut options = CompareOptions::default();
+    #[cfg(target_os = "macos")]
+    let mut scheduled_preview = false;
     while let Some(flag) = args.next() {
         match flag.to_str() {
+            #[cfg(target_os = "macos")]
+            Some("--scheduled-preview") if left == "--recheck-pair" => scheduled_preview = true,
             Some("--recursive") => options.recursive = true,
             Some("--verify-contents") => options.verify_contents = true,
             Some("--exclude") => {
@@ -134,6 +138,8 @@ fn run() -> io::Result<()> {
             entry,
             #[cfg(target_os = "macos")]
             saved.as_ref(),
+            #[cfg(target_os = "macos")]
+            scheduled_preview,
         )).collect::<Vec<Value>>(),
         "errors": result.errors.iter().map(|error| json!({
             "path": display_path(&error.path),
@@ -141,12 +147,17 @@ fn run() -> io::Result<()> {
             "message": error.error.to_string(),
         })).collect::<Vec<Value>>(),
     });
+    #[cfg(target_os = "macos")]
+    if let Some(pair) = saved.as_ref().filter(|_| scheduled_preview) {
+        pair.check_locations()?;
+    }
     write_output(output)
 }
 
 fn entry_output(
     entry: &pairfinder_core::CompareEntry,
     #[cfg(target_os = "macos")] saved: Option<&SavedCopyPair>,
+    #[cfg(target_os = "macos")] scheduled_preview: bool,
 ) -> Value {
     let mut output = json!({
         "path": display_path(&entry.path),
@@ -169,11 +180,16 @@ fn entry_output(
             }
             let (source, destination) = copy.paths()?;
             authorize_copy(&source, &destination, &[])?;
-            Ok(json!({
+            let mut details = json!({
                 "direction": copy.direction,
                 "destination": display_absolute(&destination),
-                "evidence": serde_json::to_string(copy)?,
-            }))
+            });
+            #[cfg(target_os = "macos")]
+            if scheduled_preview {
+                return Ok(details);
+            }
+            details["evidence"] = serde_json::to_string(copy)?.into();
+            Ok(details)
         })();
         match details {
             Ok(candidate) => output["copy"] = candidate,

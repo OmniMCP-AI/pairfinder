@@ -5,11 +5,16 @@ import SwiftUI
 @MainActor
 final class ScheduledReviewsModel: ObservableObject {
     private(set) var review: ScheduledFolderReview
+    @Published private(set) var pairReview = ScheduledPairReview()
     @Published private(set) var authorizing = false
     @Published private(set) var error: String?
+    @Published private(set) var pairError: String?
 
     private static let storageKey = "PairFinder.scheduledFolderReview"
+    private static let pairKey = "PairFinder.scheduledComparisonPair"
     private let defaults = UserDefaults.standard
+    private let pairWorker = ListingWorker()
+    private var defaultsObserver: NSObjectProtocol?
     private var timer: Timer?
     private var observers: [NSObjectProtocol] = []
     private var inspection: Task<Void, Never>?
@@ -21,16 +26,29 @@ final class ScheduledReviewsModel: ObservableObject {
         } else {
             review = ScheduledFolderReview()
         }
+        if let data = defaults.data(forKey: Self.pairKey),
+           let pair = try? JSONDecoder().decode(SavedComparisonPair.self, from: data) {
+            do { try pairReview.authorize(pair, at: Date()) }
+            catch { defaults.removeObject(forKey: Self.pairKey) }
+        }
+        defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: defaults, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.inspectPair() }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.inspect() }
         }
         let notifications = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
             observers.append(notifications.addObserver(forName: name, object: nil, queue: .main) { [weak self] event in
+                let path = (event.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.standardizedFileURL.path
                 let unmounted = event.name == NSWorkspace.didUnmountNotification
-                    ? (event.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.standardizedFileURL.path : nil
                 Task { @MainActor in
-                    if let unmounted { self?.volumeUnmounted(unmounted) }
+                    if let path {
+                        if unmounted { self?.volumeUnmounted(path) }
+                        else { self?.pairReview.volumeMounted(path, at: Date()) }
+                    }
                     self?.inspect()
                 }
             })
@@ -41,6 +59,8 @@ final class ScheduledReviewsModel: ObservableObject {
     deinit {
         timer?.invalidate()
         inspection?.cancel()
+        pairWorker.cancel()
+        if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
         observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
     }
 
@@ -68,10 +88,68 @@ final class ScheduledReviewsModel: ObservableObject {
             if review.isStopped { review.enable(at: Date()) }
             else { review.stop() }
         }
+        if review.isStopped {
+            pairWorker.cancel()
+            pairReview.cancel()
+        } else {
+            pairReview.resume(at: Date())
+            inspectPair()
+        }
     }
 
     func revoke() {
         change { $0.revoke(at: Date()) }
+    }
+
+    func authorizePair(_ pair: SavedComparisonPair) {
+        guard savedPairs.contains(pair) else {
+            pairError = "The saved pair changed. Select it again to schedule a recheck."
+            return
+        }
+        do {
+            let data = try JSONEncoder().encode(pair)
+            var next = pairReview
+            try next.authorize(pair, at: Date())
+            pairWorker.cancel()
+            defaults.set(data, forKey: Self.pairKey)
+            pairReview = next
+            pairError = nil
+            inspectPair()
+        } catch {
+            pairError = error.localizedDescription
+        }
+    }
+
+    func revokePair() {
+        pairWorker.cancel()
+        defaults.removeObject(forKey: Self.pairKey)
+        pairReview.revoke()
+        pairError = nil
+    }
+
+    private var savedPairs: [SavedComparisonPair] {
+        guard let data = defaults.data(forKey: SavedComparisonPair.storageKey) else { return [] }
+        return (try? JSONDecoder().decode([SavedComparisonPair].self, from: data)) ?? []
+    }
+
+    private func inspectPair() {
+        guard pairReview.pair != nil else { return }
+        var next = pairReview
+        let request = next.start(at: Date(), savedPairs: savedPairs, isStopped: review.isStopped)
+        if next.pair == nil {
+            pairWorker.cancel()
+            defaults.removeObject(forKey: Self.pairKey)
+            pairReview = next
+        }
+        guard let request else { return }
+        pairReview = next
+        let executable = AdapterLocator.executable("pairfinder-compare")
+        pairWorker.submit(executable: executable, arguments: request.arguments, inheritEnvironment: false) { [weak self] result in
+            guard let self else { return }
+            self.pairReview.finish(request, result: result, at: Date(),
+                                   savedPairs: self.savedPairs, isStopped: self.review.isStopped)
+            if self.pairReview.pair == nil { self.defaults.removeObject(forKey: Self.pairKey) }
+        }
     }
 
     private func authorize(_ folder: URL) {
@@ -103,10 +181,11 @@ final class ScheduledReviewsModel: ObservableObject {
         edit(&next)
         inspection?.cancel()
         save(next)
-        inspect()
+        inspectFolder()
     }
 
     private func volumeUnmounted(_ path: String) {
+        if !review.isStopped, pairReview.volumeUnmounted(path, at: Date()) { pairWorker.cancel() }
         var next = review
         next.volumeUnmounted(at: path, time: Date())
         if next.history != review.history {
@@ -116,6 +195,11 @@ final class ScheduledReviewsModel: ObservableObject {
     }
 
     private func inspect() {
+        inspectFolder()
+        inspectPair()
+    }
+
+    private func inspectFolder() {
         guard review.isActive else { return }
         guard inspection == nil else {
             inspectAgain = true
@@ -144,7 +228,7 @@ final class ScheduledReviewsModel: ObservableObject {
                     self.review = next
                 }
             }
-            if self.inspectAgain { self.inspect() }
+            if self.inspectAgain { self.inspectFolder() }
         }
     }
 
@@ -171,6 +255,24 @@ struct ScheduledReviewsWindow: View {
     @ObservedObject var model: ScheduledReviewsModel
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            TabView {
+                folderReview.tabItem { Text("Folder Review") }
+                ScheduledPairReviewView(model: model).tabItem { Text("Saved Pair") }
+            }
+            HStack {
+                if model.review.isStopped {
+                    Text("All scheduled reviews stopped").foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(model.review.isStopped ? "Allow Scheduled Reviews" : "Stop All Scheduled Reviews", action: model.toggleStop)
+            }
+        }
+        .padding()
+        .frame(minWidth: 610, minHeight: 430)
+    }
+
+    private var folderReview: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Scheduled Folder Review").font(.title2)
             Text("While PairFinder is open, one selected local folder can be reviewed hourly, when new files appear, and when the folder comes back online. Reviews count top-level files and folders without reading file contents or changing files.")
@@ -183,7 +285,6 @@ struct ScheduledReviewsWindow: View {
                 }
                 if model.review.isPaused { Text("Schedule paused").foregroundStyle(.secondary) }
             }
-            if model.review.isStopped { Text("All scheduled reviews stopped").foregroundStyle(.secondary) }
             if let error = model.error { Text(error).foregroundStyle(.red) }
 
             HStack {
@@ -194,7 +295,6 @@ struct ScheduledReviewsWindow: View {
                     Button("Revoke Access", role: .destructive, action: model.revoke)
                 }
                 Spacer()
-                Button(model.review.isStopped ? "Allow Scheduled Reviews" : "Stop All Scheduled Reviews", action: model.toggleStop)
             }
 
             Text("Review History").font(.headline)
@@ -215,7 +315,6 @@ struct ScheduledReviewsWindow: View {
             }
         }
         .padding()
-        .frame(minWidth: 540, minHeight: 370)
     }
 
     private func summary(_ outcome: ScheduledFolderReview.Outcome) -> String {

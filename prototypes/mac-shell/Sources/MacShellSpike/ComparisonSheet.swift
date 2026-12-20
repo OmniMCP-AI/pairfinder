@@ -3,13 +3,6 @@ import Foundation
 import PaneNavigation
 import SwiftUI
 
-private enum CopyDirection: String, Codable, CaseIterable {
-    case leftToRight = "left_to_right"
-    case rightToLeft = "right_to_left"
-
-    var label: String { self == .leftToRight ? "Left to right" : "Right to left" }
-}
-
 private struct ComparisonCopy: Decodable {
     let direction: CopyDirection
     let destination: String
@@ -39,18 +32,6 @@ private struct ComparisonCopyOutcome: Codable, Identifiable {
             + (recoveryID.map { "\nRecovery ID \($0)" } ?? "")
             + (message.map { "\n\($0)" } ?? "")
     }
-}
-
-private struct SavedComparisonPair: Identifiable, Codable, Equatable {
-    let id: UUID
-    let left: Data
-    let right: Data
-    let direction: CopyDirection
-    let recursive: Bool
-    let verifyContents: Bool
-    let tolerance: String
-    let exclusions: String
-    let scope: Data?
 }
 
 private struct SavedComparisonLocations: Decodable {
@@ -90,7 +71,7 @@ struct ComparisonSheet: View {
     @ObservedObject var imageOverlay: ImageOverlayModel
     var runOnAppear = false
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("savedComparisonPairs") private var savedPairData = Data()
+    @AppStorage(SavedComparisonPair.storageKey) private var savedPairData = Data()
     @AppStorage(Self.outcomeKey) private var outcomeData = Data()
     @State private var openedPair: SavedComparisonPair?
     @State private var direction = CopyDirection.leftToRight
@@ -557,14 +538,10 @@ struct ComparisonSheet: View {
         selected.removeAll()
         showCopyResults = false
         error = nil
-        var arguments = openedPair?.scope.map { [Data("--recheck-pair".utf8), $0] } ?? [currentLeft, currentRight]
-        arguments += [Data("--tolerance-seconds".utf8), Data(String(seconds).utf8)]
-        if recursive { arguments.append(Data("--recursive".utf8)) }
-        if verifyContents { arguments.append(Data("--verify-contents".utf8)) }
-        for path in exclusions.split(separator: "\n") {
-            arguments.append(Data("--exclude".utf8))
-            arguments.append(Data(path.utf8))
-        }
+        let locations = openedPair?.scope.map { [Data("--recheck-pair".utf8), $0] } ?? [currentLeft, currentRight]
+        let arguments = locations + SavedComparisonPair.comparisonOptions(
+            seconds: seconds, recursive: recursive, verifyContents: verifyContents, exclusions: exclusions
+        )
         worker.submit(executable: executable, arguments: arguments) { result in
             guard generation == request else { return }
             loading = false

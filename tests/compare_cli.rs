@@ -46,6 +46,26 @@ fn saved_pair_rechecks_direction_and_rejects_a_disconnected_or_replaced_root() -
     assert_eq!(entries[0]["copy"]["direction"], "right_to_left");
     assert!(entries[1]["copy"].is_null());
     assert!(!left.join("arrived").exists());
+    let scheduled = || {
+        Command::new(command)
+            .args(["--recheck-pair", saved.trim(), "--scheduled-preview"])
+            .output()
+    };
+    let triggered = scheduled()?;
+    assert!(
+        triggered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&triggered.stderr)
+    );
+    let triggered: Value = serde_json::from_slice(&triggered.stdout)?;
+    assert_eq!(
+        triggered["entries"][0]["copy"]["direction"],
+        "right_to_left"
+    );
+    assert!(triggered["entries"][0]["copy"]["destination"].is_string());
+    assert!(triggered["entries"][0]["copy"].get("evidence").is_none());
+    assert!(triggered["entries"][1]["copy"].is_null());
+    assert!(!left.join("arrived").exists());
     let evidence = entries[0]["copy"]["evidence"].as_str().unwrap();
     let copy = |evidence: &str| {
         Command::new(command)
@@ -63,9 +83,11 @@ fn saved_pair_rechecks_direction_and_rejects_a_disconnected_or_replaced_root() -
 
     let away = fixture.path().join("away");
     fs::rename(&left, &away)?;
-    let disconnected = recheck()?;
-    assert!(!disconnected.status.success());
-    assert!(disconnected.stdout.is_empty());
+    for disconnected in [recheck()?, scheduled()?] {
+        assert!(!disconnected.status.success());
+        assert!(disconnected.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&disconnected.stderr).contains("Left saved folder"));
+    }
     let stopped = copy(evidence)?;
     assert_eq!(
         serde_json::from_slice::<Value>(&stopped.stdout)?["status"],
@@ -73,9 +95,11 @@ fn saved_pair_rechecks_direction_and_rejects_a_disconnected_or_replaced_root() -
     );
     fs::create_dir(&left)?;
     fs::write(left.join("private"), "unapproved root")?;
-    let replaced = recheck()?;
-    assert!(!replaced.status.success());
-    assert!(replaced.stdout.is_empty());
+    for replaced in [recheck()?, scheduled()?] {
+        assert!(!replaced.status.success());
+        assert!(replaced.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&replaced.stderr).contains("the original folder changed"));
+    }
     assert!(!left.join("arrived").exists());
     assert!(!away.join("arrived").exists());
     assert_eq!(fs::read(right.join("arrived"))?, b"edited after preview");
