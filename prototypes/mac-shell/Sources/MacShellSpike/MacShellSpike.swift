@@ -145,6 +145,8 @@ private struct ShellView: View {
     @State private var previewWorker = PreviewWorker()
     @State private var purposeFolder: String?
     @State private var compareOpen = false
+    @State private var textDiffRequest: TextDiffRequest?
+    @State private var textDiffWorker = ListingWorker()
     @State private var openWithItem: Item?
     @State private var recoveryRequest: RecoveryRequest?
     @State private var fileAction: FileAction?
@@ -152,6 +154,14 @@ private struct ShellView: View {
     private var previewPath: Data? {
         let model = lastActive.active == .right ? right : left
         return model.items.first(where: { $0.id == model.selection })?.path
+    }
+
+    private var selectedFiles: (left: Item, right: Item)? {
+        guard let leftID = left.selection, let rightID = right.selection,
+              let leftFile = left.items.first(where: { $0.id == leftID && !$0.directory }),
+              let rightFile = right.items.first(where: { $0.id == rightID && !$0.directory })
+        else { return nil }
+        return (leftFile, rightFile)
     }
 
     var body: some View {
@@ -179,6 +189,18 @@ private struct ShellView: View {
                                         destinationFolder: active.navigation.rawPath,
                                         initialName: Data("Untitled".utf8))
             }
+            Button("Text Diff…") {
+                guard let files = selectedFiles else { return }
+                textDiffRequest = TextDiffRequest(
+                    leftPath: files.left.path, leftName: files.left.name,
+                    rightPath: files.right.path, rightName: files.right.name
+                )
+            }
+            .disabled(selectedFiles == nil)
+            .help("Select a file in each pane to compare their text")
+        }
+        .sheet(item: $textDiffRequest) { request in
+            TextDiffSheet(request: request, worker: textDiffWorker)
         }
         .sheet(isPresented: $compareOpen) {
             ComparisonSheet(leftPath: left.navigation.rawPath, rightPath: right.navigation.rawPath)
@@ -236,6 +258,7 @@ private struct ShellView: View {
             left.stop()
             right.stop()
             previewWorker.cancel()
+            textDiffWorker.cancel()
         }
     }
 

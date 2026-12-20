@@ -61,6 +61,14 @@ file already at the destination. Set `PAIRFINDER_RECOVERY` to use a custom adapt
 [Safe Delete and Recovery](../../docs/recovery.md) for setup and filesystem
 requirements.
 
+Select one file in each pane and choose **Text Diff…** to read aligned lines with
+their original line numbers and line endings. The diff accepts UTF-8 regular
+files with LF or CRLF on trusted paths, up to 512 KiB and 2,000 lines per file
+and 8 KiB per line. The sheet reports which inputs exceeded a limit or could not
+be read as text. It skips the whole diff in those cases or when alignment
+exceeds 250 ms. Closing the sheet cancels the diff worker. The CLI takes two paths
+and returns JSON. Set `PAIRFINDER_DIFF` to use a custom adapter path.
+
 Space in a file pane toggles the preview beside the two panes. It follows the
 active pane's selection, shows file size and modification time, and uses the
 macOS Quick Look view for text, images, PDFs and audiovisual files. Other types
@@ -125,7 +133,7 @@ finish in the initial attempt and was stopped; the direct compiler build complet
 SwiftUI is the provisional first choice for this macOS-only spike: it keeps
 the shell small and gives access to AppKit where necessary. The spike has not
 demonstrated sufficient behavior to make the decision final. Apple SDK and
-toolchain terms apply; this prototype adds no third-party library. No legal
+toolchain terms apply. The Rust text diff uses the `similar` crate. No legal
 conclusion is implied. iced, Slint and custom rendering were not benchmarked;
 evaluate them if native list behavior, performance, or future platform needs
 cannot be met. Their licensing and distribution implications would need review.

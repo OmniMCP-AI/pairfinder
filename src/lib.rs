@@ -8,6 +8,7 @@ pub mod mcp;
 mod mcp_server;
 #[cfg(unix)]
 pub mod recovery;
+pub mod text_diff;
 
 use std::fs;
 use std::io;
