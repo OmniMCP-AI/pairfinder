@@ -56,6 +56,26 @@ fn run(review: &Value) -> Value {
 }
 
 #[test]
+fn preview_shows_the_rtf_that_will_be_saved_for_short_text() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("source.txt");
+    let output = fixture.path().join("copy.rtf");
+    let text = "\u{feff}First\r\nSecond\rThird\tEnd\n";
+    fs::write(&source, text).unwrap();
+
+    let review = preview(&source, &output);
+    assert!(!output.exists());
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 1);
+    let sample = review["sampleRtf"].as_str().expect("converted RTF preview");
+    assert!(sample.starts_with("{\\rtf"));
+    assert!(sample.contains("\\fs38"));
+
+    assert_eq!(run(&review)["status"], "copied");
+    assert_eq!(fs::read_to_string(&output).unwrap(), sample);
+    assert_eq!(fs::read_to_string(&source).unwrap(), text);
+}
+
+#[test]
 fn approves_literal_text_conversion_and_undoes_through_recovery() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = tempfile::tempdir().unwrap();

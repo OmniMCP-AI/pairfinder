@@ -486,9 +486,10 @@ leave a private `.pairfinder-copy-…` staging folder beside its reviewed destin
 Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 
 Right-click a single local UTF-8 `.txt` file and choose **Convert Text to RTF…**.
-Choose an output folder, name and font size, then click **Preview** to review the
-text sample, destination and literal `textutil` arguments. Changes require a new
-preview. **Approve and Save RTF** runs Apple's `/usr/bin/textutil` on a private
+Choose an output folder, name and font size, then click **Preview** to review a
+converted RTF sample, the destination and the literal `textutil` arguments for
+the saved copy. Changes require a new preview. **Approve and Save RTF** runs
+Apple's `/usr/bin/textutil` on a private
 staged copy and publishes to an unoccupied path. The original stays in place.
 The utility can read the staged input and macOS libraries and fonts, and it
 writes to PairFinder's inherited output descriptor. The macOS sandbox denies

@@ -81,6 +81,7 @@ mod macos {
                     "destination": destination,
                     "evidence": serde_json::to_string(&conversion)?,
                     "sample": sample,
+                    "sampleRtf": conversion.preview_rtf(&sample)?,
                 })
             }
             Some("apply") => {
