@@ -1,5 +1,6 @@
 //! Portable filesystem operations for PairFinder.
 
+pub mod exact_duplicates;
 pub mod folder_purpose;
 pub mod free_space;
 #[cfg(feature = "experimental-mcp")]
