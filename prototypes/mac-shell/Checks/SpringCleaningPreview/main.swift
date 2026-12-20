@@ -266,28 +266,51 @@ func editedHandoff() throws {
     var draft = CleaningDraft()
     try check(initialScan.status == .uncertain, "The handoff scan should need review.")
     try check(initialDraft.proposed == ["Drafts", "Acme", draftName], "The original suggestion should put the draft elsewhere.")
-    try draft.addFolder(newFolder, root: rootBytes, report: initial)
+    let originalFolder = ["Drafts", "Acme"]
+    try draft.addFolder(originalFolder, root: rootBytes, report: initial)
     let emptyFolder = ["Reference", "Templates"]
     try draft.addFolder(emptyFolder, root: rootBytes, report: initial)
     try draft.addFolder(["Acme signed.pdf", "Conflict"], root: rootBytes, report: initial)
     let proposedFolders = draft.project(root: rootBytes, report: initial)
-    try check(proposedFolders.creatableFolders == [newFolder, emptyFolder] && proposedFolders.hasConflicts,
+    try check(proposedFolders.creatableFolders == [originalFolder, emptyFolder] && proposedFolders.hasConflicts,
               "Standalone folders should be eligible for review while an occupied parent blocks its subtree.")
     draft.undo()
-    let unselectedFolder = ["Unselected"]
-    try draft.addFolder(unselectedFolder, root: rootBytes, report: initial)
-    try draft.change(.destination(newFolder + [draftName]), entry: initialDraft, root: rootBytes, report: initial)
+    try draft.relocateFolder(originalFolder, to: newFolder, root: rootBytes, report: initial)
+    try check(draft.project(root: rootBytes, report: initial).destination(for: initialDraft) == newFolder + [draftName],
+              "A suggested move into the folder should follow the folder edit.")
+    draft.undo()
+
+    let unselectedFolder = newFolder + ["Keep for later"]
+    let originalUnselectedFolder = originalFolder + ["Keep for later"]
+    try draft.addFolder(originalUnselectedFolder, root: rootBytes, report: initial)
+    try draft.change(.destination(originalFolder + [draftName]), entry: initialDraft, root: rootBytes, report: initial)
     try draft.change(.exclude, entry: initialScan, root: rootBytes, report: initial)
+    try draft.change(.destination(originalFolder + ["Working draft.docx"]), entry: initialDraft, root: rootBytes, report: initial)
+    draft.undo()
+    try check(draft.project(root: rootBytes, report: initial).destination(for: initialDraft) == originalFolder + [draftName],
+              "Undo should restore the preceding proposed destination.")
+    try draft.change(.destination(originalFolder + ["Working draft.docx"]), entry: initialDraft, root: rootBytes, report: initial)
+
+    for invalidDestination in [originalUnselectedFolder, emptyFolder] {
+        if case .success = Result(catching: {
+            try draft.relocateFolder(originalFolder, to: invalidDestination, root: rootBytes, report: initial)
+        }) {
+            try check(false, "A proposed folder cannot merge into another proposed folder or move inside itself.")
+        }
+    }
+    try draft.relocateFolder(originalFolder, to: newFolder, root: rootBytes, report: initial)
     let rehomed = draft.project(root: rootBytes, report: initial)
     try check(rehomed.folders == [newFolder, emptyFolder, unselectedFolder]
-              && rehomed.destination(for: initialDraft) == newFolder + [draftName]
+              && rehomed.destination(for: initialDraft) == editedPath
               && rehomed.kept.contains(initialScan.pathBytes),
-              "The simulated tree should rehome the draft and keep the scan in place.")
-    try draft.change(.destination(editedPath), entry: initialDraft, root: rootBytes, report: initial)
+              "Moving and renaming a proposed folder should carry the nested folder and edited draft with it.")
     draft.undo()
-    try check(draft.project(root: rootBytes, report: initial).destination(for: initialDraft) == newFolder + [draftName],
-              "Undo should restore the preceding proposed destination.")
-    try draft.change(.destination(editedPath), entry: initialDraft, root: rootBytes, report: initial)
+    let restored = draft.project(root: rootBytes, report: initial)
+    try check(restored.folders == [originalFolder, emptyFolder, originalUnselectedFolder]
+              && restored.destination(for: initialDraft) == originalFolder + ["Working draft.docx"]
+              && restored.kept.contains(initialScan.pathBytes),
+              "One Undo Edit should restore the entire proposed subtree.")
+    try draft.relocateFolder(originalFolder, to: newFolder, root: rootBytes, report: initial)
     try draft.change(.destination(["Acme signed.pdf"]), entry: initialDraft, root: rootBytes, report: initial)
     let collision = draft.project(root: rootBytes, report: initial)
     try check(collision.conflictedSources.contains(initialDraft.pathBytes)

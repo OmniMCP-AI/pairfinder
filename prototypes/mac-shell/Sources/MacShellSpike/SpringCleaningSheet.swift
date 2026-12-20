@@ -355,6 +355,7 @@ struct SpringCleaningSheet: View {
 
     private func simulation(_ report: CleaningReport) -> some View {
         let projection = draft.project(root: request.root, report: report)
+        let canEdit = request.skill == nil && approvalPipe != nil
         return VStack(alignment: .leading, spacing: 8) {
             Text(summary(report, projection)).foregroundStyle(.secondary)
             if !projection.messages.isEmpty {
@@ -372,8 +373,9 @@ struct SpringCleaningSheet: View {
             HSplitView {
                 CleaningTree(title: "Original", entries: report.entries, projection: nil, selected: $selected, folder: nil)
                 CleaningTree(title: "Proposed", entries: report.entries, projection: projection, selected: $selected,
-                             folder: $proposedFolder, dragToken: request.skill == nil && approvalPipe != nil ? dragToken : nil,
-                             onMove: request.skill == nil && approvalPipe != nil ? { token, folder in drop(token, into: folder, report: report) } : nil)
+                             folder: $proposedFolder, dragToken: canEdit ? dragToken : nil,
+                             onMove: canEdit ? { token, folder in drop(token, into: folder, report: report) } : nil,
+                             onEditFolder: canEdit ? { path in editProposedFolder(path, report: report) } : nil)
                 if previewOpen, let selected, let entry = selectedEntry {
                     VStack(alignment: .leading, spacing: 8) {
                         preview(entry, projection)
@@ -422,19 +424,58 @@ struct SpringCleaningSheet: View {
 
     private func drop(_ token: String, into folder: [String], report: CleaningReport) -> Bool {
         let prefix = dragToken + "/"
-        guard request.skill == nil, approvalPipe != nil, token.hasPrefix(prefix),
-              let index = Int(token.dropFirst(prefix.count)), report.entries.indices.contains(index) else { return false }
-        let entry = report.entries[index]
-        guard let filename = draft.project(root: request.root, report: report).destination(for: entry)?.last else { return false }
-        updateDraft { try draft.change(.destination(folder + [filename]), entry: entry, root: request.root, report: report) }
+        guard request.skill == nil, approvalPipe != nil, token.hasPrefix(prefix) else { return false }
+        let payload = token.dropFirst(prefix.count)
+        let projection = draft.project(root: request.root, report: report)
+        let folderPrefix = "folder/"
+        if payload.hasPrefix(folderPrefix) {
+            guard let index = Int(payload.dropFirst(folderPrefix.count)), projection.folders.indices.contains(index) else { return false }
+            let path = projection.folders[index]
+            guard let name = path.last else { return false }
+            relocateProposedFolder(path, to: folder + [name], report: report)
+        } else {
+            guard let index = Int(payload), report.entries.indices.contains(index) else { return false }
+            let entry = report.entries[index]
+            guard let filename = projection.destination(for: entry)?.last else { return false }
+            updateDraft { try draft.change(.destination(folder + [filename]), entry: entry, root: request.root, report: report) }
+        }
         return draftError == nil
+    }
+
+    private func editProposedFolder(_ path: [String], report: CleaningReport) {
+        guard let name = path.last else { return }
+        cancelModelRefinement()
+        let revision = draftRevision
+        let id = reviewID
+        draftEditor = CleaningDraftEditor.Request(title: "Edit Proposed Folder", folder: path.dropLast().joined(separator: "/"),
+                                                   name: name, isFolder: true) { folder, name in
+            guard id == reviewID, revision == draftRevision else { return }
+            relocateProposedFolder(path, to: folder + [name], report: report)
+        }
+    }
+
+    private func relocateProposedFolder(_ path: [String], to destination: [String], report: CleaningReport) {
+        updateDraft {
+            try draft.relocateFolder(path, to: destination, root: request.root, report: report)
+            if CleaningDraft.pathID(proposedFolder).starts(with: CleaningDraft.pathID(path)) {
+                proposedFolder = destination + proposedFolder.dropFirst(path.count)
+            }
+        }
     }
 
     private func editFolder(_ report: CleaningReport) {
         cancelModelRefinement()
         let revision = draftRevision
         let id = reviewID
-        let prefix = proposedFolder
+        let projection = draft.project(root: request.root, report: report)
+        let folderID = CleaningDraft.pathID(proposedFolder)
+        let shown = report.entries.contains { $0.directory && $0.pathBytes == folderID }
+            || projection.folders.contains { CleaningDraft.pathID($0).starts(with: folderID) }
+            || report.entries.contains { entry in
+                guard let destination = projection.destination(for: entry) else { return false }
+                return CleaningDraft.pathID(Array(destination.dropLast())).starts(with: folderID)
+            }
+        let prefix = shown ? proposedFolder : []
         draftEditor = CleaningDraftEditor.Request(title: "Propose Folder", folder: prefix.joined(separator: "/"),
                                                    name: "", isFolder: true) { folder, name in
             guard id == reviewID, revision == draftRevision else { return }
@@ -474,7 +515,7 @@ struct SpringCleaningSheet: View {
         let limit = report.limited ? " Scan limit reached. Some paths remained unchecked." : ""
         let creates = Set((projection.moves.flatMap(\.creates) + projection.folders).map(CleaningDraft.pathID)).count
         let available = report.plan == nil ? projection.locationCount : projection.moves.count
-        let conflicts = projection.conflictedSources.count
+        let conflicts = projection.conflictedSources.count + projection.folders.count - projection.creatableFolders.count
         return "\(available) proposed moves · \(creates) proposed folders · \(projection.kept.count) kept in place · \(conflicts) need review · \(unresolved) unresolved · \(skipped) skipped. \(drafts)\(limit)"
     }
 
@@ -915,10 +956,8 @@ private struct CleaningDraftEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(request.title).font(.headline)
             TextField("Parent folders", text: $folder)
-            TextField(request.isFolder ? "New folder name" : "Filename", text: $name)
-            Text(request.isFolder
-                 ? "Use / between parent folders. Proposed folders are created when an approved move needs them."
-                 : "Use / between parent folders. Leave the field empty to use the review folder.")
+            TextField(request.isFolder ? "Folder name" : "Filename", text: $name)
+            Text("Use / between parent folders. Leave the field empty to use the review folder.")
                 .foregroundStyle(.secondary)
             HStack {
                 Spacer()
@@ -953,6 +992,7 @@ private struct CleaningTree: View {
     let folder: Binding<[String]>?
     var dragToken: String? = nil
     var onMove: ((String, [String]) -> Bool)? = nil
+    var onEditFolder: (([String]) -> Void)? = nil
     @State private var originalFolder: [String] = []
     @State private var expanded = Set<[Data]>()
 
@@ -997,6 +1037,9 @@ private struct CleaningTree: View {
     }
 
     var body: some View {
+        let editableFolders = Dictionary(uniqueKeysWithValues: (projection?.folders ?? []).enumerated().map {
+            (CleaningDraft.pathID($0.element), $0.offset)
+        })
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.headline)
             if projection == nil {
@@ -1019,7 +1062,13 @@ private struct CleaningTree: View {
             }
             List(rows, selection: $selected) { row in
                 Group {
-                    if row.directory, row.canDrop {
+                    if let index = editableFolders[CleaningDraft.pathID(row.path)], row.directory,
+                       let dragToken, let onEditFolder {
+                        dropTarget(path: row.path, allowed: row.canDrop) {
+                            label(row, editFolder: { onEditFolder(row.path) })
+                                .draggable(dragToken + "/folder/\(index)")
+                        }
+                    } else if row.directory, row.canDrop {
                         dropTarget(path: row.path) { label(row) }
                     } else if let index = row.entry, let dragToken, projection?.destination(for: entries[index]) != nil {
                         label(row).draggable(dragToken + "/\(index)")
@@ -1031,8 +1080,8 @@ private struct CleaningTree: View {
             .accessibilityLabel("\(title) tree")
         }
         .onChange(of: projection?.folders ?? []) { paths in
-            for path in paths where path.count > 1 {
-                for depth in 1..<path.count {
+            for path in paths where !path.isEmpty {
+                for depth in 1...path.count {
                     expanded.insert(CleaningDraft.pathID(Array(path.prefix(depth))))
                 }
             }
@@ -1041,8 +1090,8 @@ private struct CleaningTree: View {
     }
 
     @ViewBuilder
-    private func dropTarget<Content: View>(path: [String], @ViewBuilder content: () -> Content) -> some View {
-        if let onMove {
+    private func dropTarget<Content: View>(path: [String], allowed: Bool = true, @ViewBuilder content: () -> Content) -> some View {
+        if allowed, let onMove {
             content().dropDestination(for: String.self) { items, _ in
                 guard items.count == 1, let item = items.first else { return false }
                 return onMove(item, path)
@@ -1052,7 +1101,7 @@ private struct CleaningTree: View {
         }
     }
 
-    private func label(_ row: Row) -> some View {
+    private func label(_ row: Row, editFolder: (() -> Void)? = nil) -> some View {
         let key = CleaningDraft.pathID(row.path)
         let isExpanded = expanded.contains(key)
         return HStack {
@@ -1094,6 +1143,15 @@ private struct CleaningTree: View {
                 }
             }
             Spacer(minLength: 4)
+            if let editFolder {
+                Button(action: editFolder) {
+                    Label("Edit Proposed Folder", systemImage: "pencil")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .help("Rename or move \(row.name)")
+                .accessibilityLabel("Edit proposed folder \(row.name)")
+            }
         }
         .padding(.leading, projection == nil ? 0 : CGFloat(max(0, row.path.count - 1)) * 12)
         .contentShape(Rectangle())
