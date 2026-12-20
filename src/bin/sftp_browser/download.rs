@@ -1,4 +1,6 @@
-use super::{same_remote_file, valid_leaf, Listing, Transfer, TIMELIMIT};
+use super::{
+    same_remote_file, valid_leaf, Listing, ProgressReporter, Transfer, TransferProgress, TIMELIMIT,
+};
 use crate::download_stage::{LocalStage, DIRECTORY_FLAGS};
 use crate::local_destination::mutable_path;
 use openssh_sftp_client::{Error, Sftp};
@@ -20,6 +22,7 @@ pub(super) async fn download(
     folder: &Path,
     protected: &[&Path],
     start: impl FnOnce() -> io::Result<()>,
+    report: impl Fn(TransferProgress) -> io::Result<()>,
 ) -> Result<Transfer, &'static str> {
     let row = listing
         .entries
@@ -74,6 +77,7 @@ pub(super) async fn download(
         .map_err(|_| LOCAL_UNAVAILABLE)?;
     let mut file = stage.create_file().map_err(|_| LOCAL_UNAVAILABLE)?;
     start().map_err(|_| "The SSH browser closed.")?;
+    let mut progress = ProgressReporter::new(expected_bytes, report);
     let mut received = 0_u64;
     loop {
         // The SFTP File API advances by the requested count even on a short read.
@@ -92,8 +96,13 @@ pub(super) async fn download(
             return Err(SOURCE_CHANGED);
         }
         file.write_all(&data).map_err(|_| LOCAL_UNAVAILABLE)?;
+        progress.copied(received)?;
     }
-    if received != expected_bytes || !same_remote_file(before, request(handle.metadata()).await?) {
+    if received != expected_bytes {
+        return Err(SOURCE_CHANGED);
+    }
+    progress.finished_copy()?;
+    if !same_remote_file(before, request(handle.metadata()).await?) {
         return Err(SOURCE_CHANGED);
     }
     request(handle.close()).await?;
