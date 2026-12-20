@@ -55,6 +55,10 @@ app, and the default handler before and after installation.
 
 ## Browse and organize
 
+The primary browser remembers its window frame and file-pane divider between
+launches. Other open browser windows keep independent layouts. AppKit restores
+the saved geometry when the primary browser opens again.
+
 Open **PairFinder → Settings** to set the browser's row spacing with **Air**,
 **Standard**, **Pro** or **Max**. Standard is the default. Choose **Finder** under
 **Keyboard familiarity** to add Command-[ and Command-] for Back and Forward.
@@ -1142,10 +1146,11 @@ measured selection and layout through accessibility controls.
   100,000-entry panes in use together and check failure, retry, and reconnect
   against a production SMB share. The benchmark records the local and
   loopback results.
-- Verify VoiceOver navigation, input methods, Quick Look rendering fidelity,
-  and pane widths after reopening a window. The cold and warm desktop
-  fixture verified independent folder windows and the order of a two-folder
-  comparison.
+- Verify VoiceOver navigation, input methods, and Quick Look rendering fidelity.
+  The native hidden-window fixture verified the primary frame and divider
+  after reopening in the same process and after relaunch. A second open window
+  kept its own layout. The cold and warm desktop fixture verified independent
+  folder windows and the order of a two-folder comparison.
 - The `Checks/Finder` fixture uses a private native pasteboard and AppKit drag
   URL representations. It verifies conflict handling, rejected input, and
   journaled Undo. Live drag fixtures covered Finder in both directions, folder

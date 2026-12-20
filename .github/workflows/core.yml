@@ -89,6 +89,16 @@ jobs:
             prototypes/mac-shell/Sources/MacShellSpike/OpenWithSheet.swift \
             prototypes/mac-shell/Checks/DesktopFolders/main.swift -o "$check_dir/desktop-folder-check"
           TMPDIR="$check_dir" "$check_dir/desktop-folder-check"
+          layout_bundle="$check_dir/LayoutCheck.app/Contents"
+          mkdir -p "$layout_bundle/MacOS" "$check_dir/layout-home"
+          /usr/libexec/PlistBuddy -c 'Add :CFBundleIdentifier string ai.omnimcp.pairfinder.layout-check' "$layout_bundle/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string LayoutCheck' "$layout_bundle/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Add :CFBundlePackageType string APPL' "$layout_bundle/Info.plist"
+          swiftc -target "$target" -parse-as-library \
+            prototypes/mac-shell/Sources/MacShellSpike/BrowserLayoutAnchor.swift \
+            prototypes/mac-shell/Checks/BrowserLayout/main.swift -o "$layout_bundle/MacOS/LayoutCheck"
+          CFFIXED_USER_HOME="$check_dir/layout-home" "$layout_bundle/MacOS/LayoutCheck" save
+          CFFIXED_USER_HOME="$check_dir/layout-home" "$layout_bundle/MacOS/LayoutCheck" restore
           swiftc -target "$target" -parse-as-library \
             prototypes/mac-shell/Sources/MacShellSpike/{ContextualTerminal,DesktopFolderOpen,SendToDestination}.swift \
             prototypes/mac-shell/Checks/ContextualCommands/main.swift -o "$check_dir/contextual-commands-check"

@@ -289,6 +289,7 @@ private struct DesktopComparisonScene: View {
 
 private struct ShellView: View {
     let launchFolder: Data?
+    private let restoresBrowserLayout: Bool
     @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var space: SpaceModel
     @EnvironmentObject private var browserPreferences: BrowserPreferences
@@ -361,6 +362,7 @@ private struct ShellView: View {
 
     init(request: DesktopFolderRequest?, launchFolder: Data?) {
         self.launchFolder = launchFolder
+        restoresBrowserLayout = request == nil
         let home = Data(NSHomeDirectory().utf8)
         _left = StateObject(wrappedValue: PaneModel(path: request?.left ?? home))
         _right = StateObject(wrappedValue: PaneModel(path: request?.right ?? home))
@@ -398,6 +400,9 @@ private struct ShellView: View {
         HSplitView {
             HSplitView {
                 pane("Left", model: left, pane: .left)
+                    .background {
+                        if restoresBrowserLayout { BrowserLayoutAnchor() }
+                    }
                 pane("Right", model: right, pane: .right)
             }
             if previewOpen {
