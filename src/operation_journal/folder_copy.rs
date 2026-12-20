@@ -1,6 +1,6 @@
 use super::{
-    check_directory, entry_state, publish_copy, split_open, CopyState, FileState, Identity,
-    OperationJournal,
+    check_directory, entry_state, publish_copy, split_open, FileState, Identity, OperationJournal,
+    StagedCopy,
 };
 use crate::recovery::{mounts::reject_mounts_in, open_dir, private_directory_metadata};
 use crate::{finish_staged_file, stage_file_data, CollisionPolicy, CopyOutcome};
@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use std::ffi::CStr;
 use std::fs::{File, Permissions};
 use std::io;
+use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -79,19 +80,12 @@ fn copy(
     reject_mounts_in(&source.canonicalize()?)?;
     check_directory(parent_path, &parent_identity)?;
     check_parent(&parent, &before.identity)?;
-    let state = CopyState {
+    let staged = StagedCopy {
+        directory: stage_dir.as_fd(),
         entry: FileState::metadata(&fstat(&data)?),
         tree: journal.map(|_| tree_state(&data)).transpose()?,
     };
-    publish_copy(
-        journal,
-        source,
-        destination,
-        policy,
-        &parent,
-        &stage_dir,
-        state,
-    )
+    publish_copy(journal, source, destination, policy, &parent, staged, None)
 }
 
 fn entry_state_at_path(path: &Path) -> io::Result<FileState> {

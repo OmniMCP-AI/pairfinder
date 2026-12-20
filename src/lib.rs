@@ -161,6 +161,26 @@ pub enum CopyOutcome {
     Skipped(PathBuf),
 }
 
+/// A copy was cancelled before publishing its destination.
+#[derive(Debug)]
+pub struct CopyCancelled;
+
+impl std::fmt::Display for CopyCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Copy cancelled.")
+    }
+}
+
+impl std::error::Error for CopyCancelled {}
+
+#[cfg(unix)]
+fn check_copy_cancelled(cancelled: Option<&dyn Fn() -> bool>) -> io::Result<()> {
+    if cancelled.is_some_and(|check| check()) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, CopyCancelled));
+    }
+    Ok(())
+}
+
 /// Copy a regular file into a new entry, without replacing existing entries.
 /// The caller must authorize and protect both paths. This function does not record undo.
 /// macOS uses the system copy API to copy extended attributes along with the data.
@@ -177,7 +197,20 @@ pub fn copy_file(
     destination: impl AsRef<Path>,
     policy: CollisionPolicy,
 ) -> io::Result<CopyOutcome> {
+    copy_file_with_cancellation(source, destination, policy, None)
+}
+
+/// Like [`copy_file`], with an optional cancellation check during private staging and
+/// immediately before publication. A blocked filesystem call can delay a check.
+#[cfg(unix)]
+pub fn copy_file_with_cancellation(
+    source: impl AsRef<Path>,
+    destination: impl AsRef<Path>,
+    policy: CollisionPolicy,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> io::Result<CopyOutcome> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    check_copy_cancelled(cancelled)?;
     let input = open_copy_input(source.as_ref())?;
     let before = input.metadata()?;
     if !before.is_file() {
@@ -202,7 +235,7 @@ pub fn copy_file(
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
     let mut staged = tempfile::NamedTempFile::new_in(staging_dir.path())?;
-    stage_file_data(&input, staged.as_file())?;
+    stage_file_data_with_cancellation(&input, staged.as_file(), cancelled)?;
     let after = input.metadata()?;
     if (
         before.dev(),
@@ -229,6 +262,7 @@ pub fn copy_file(
     finish_staged_file(staged.as_file(), before.mode())?;
     for number in 1..=10_000 {
         let candidate = candidate_path(destination, number)?;
+        check_copy_cancelled(cancelled)?;
         match staged.persist_noclobber(&candidate) {
             Ok(_) => return Ok(CopyOutcome::Copied(candidate)),
             Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
@@ -257,26 +291,41 @@ fn open_copy_input(source: &Path) -> io::Result<fs::File> {
 
 #[cfg(unix)]
 fn stage_file_data(input: &fs::File, staged: &fs::File) -> io::Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::fd::AsRawFd;
+    stage_file_data_with_cancellation(input, staged, None)
+}
 
-        let copied = unsafe {
-            libc::fcopyfile(
-                input.as_raw_fd(),
-                staged.as_raw_fd(),
-                std::ptr::null_mut(),
-                libc::COPYFILE_DATA | libc::COPYFILE_XATTR,
-            )
-        };
-        if copied < 0 {
-            return Err(io::Error::last_os_error());
+#[cfg(unix)]
+fn stage_file_data_with_cancellation(
+    input: &fs::File,
+    staged: &fs::File,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> io::Result<()> {
+    check_copy_cancelled(cancelled)?;
+    #[cfg(target_os = "macos")]
+    macos_file_data::copy(input, staged, cancelled)?;
+    #[cfg(not(target_os = "macos"))]
+    if cancelled.is_none() {
+        io::copy(&mut &*input, &mut &*staged)?;
+    } else {
+        use std::io::{Read, Write};
+        let mut buffer = vec![0; 128 * 1024];
+        let mut input = input;
+        let mut staged = staged;
+        loop {
+            check_copy_cancelled(cancelled)?;
+            match input.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => staged.write_all(&buffer[..count])?,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
         }
     }
-    #[cfg(not(target_os = "macos"))]
-    io::copy(&mut &*input, &mut &*staged)?;
-    Ok(())
+    check_copy_cancelled(cancelled)
 }
+
+#[cfg(target_os = "macos")]
+mod macos_file_data;
 
 #[cfg(unix)]
 fn finish_staged_file(staged: &fs::File, mode: u32) -> io::Result<()> {
