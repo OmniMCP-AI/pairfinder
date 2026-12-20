@@ -1010,6 +1010,11 @@ within each object. Compare leaves both files intact. See the format limits and
 remaining evaluation for Word and spreadsheets in the
 [specialized comparison guide](../../docs/research/specialized-comparison.md).
 
+Select a CSV file in each pane and choose **Compare → CSV Cells…**. PairFinder
+compares values by record and column, including quoted and multiline cells.
+Empty cells and missing cells appear separately. The comparison treats formulas
+as text and keeps both originals intact.
+
 Select a local DOCX file in each pane and choose **Compare → Word Body Text Diff…**
 to compare extracted body text from those two originals. The files can have
 different names and live in different folders. The preview reports omissions

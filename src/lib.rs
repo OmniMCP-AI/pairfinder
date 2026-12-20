@@ -5,12 +5,16 @@ pub mod archive;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod cleaning_plan;
 #[cfg(unix)]
+pub mod csv;
+#[cfg(unix)]
 mod disk_scan;
 #[cfg(unix)]
 pub mod disk_usage;
 #[cfg(unix)]
 pub mod document_revisions;
 pub mod exact_duplicates;
+#[cfg(unix)]
+mod field_comparison;
 pub mod folder_purpose;
 #[cfg(unix)]
 pub mod folder_query;
