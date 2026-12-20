@@ -126,6 +126,9 @@ final class SpaceModel: ObservableObject {
 
 struct FreeSpaceView: View {
     @ObservedObject var model: SpaceModel
+    @AppStorage("PairFinder.rememberFreeSpaceReview") private var rememberReview = false
+    @AppStorage("PairFinder.lastFreeSpaceReview") private var lastReview = ""
+    @AppStorage("PairFinder.dismissedFreeSpaceReview") private var dismissedReview = ""
     @State private var baseline: FreeSpaceReading?
     @State private var savingBaseline = false
     @State private var selectingFolder = false
@@ -149,9 +152,21 @@ struct FreeSpaceView: View {
                 Button("Enable") { model.action("enable") }
                 Button("Clear history") {
                     baseline = nil
+                    clearReviewHistory()
                     model.action("clear")
                 }
             }.disabled(model.busy)
+            Toggle("Remember the last folder reviewed here", isOn: $rememberReview)
+            if model.warning && rememberReview && !lastReview.isEmpty && lastReview != dismissedReview {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Folder from your last review")
+                        Text(verbatim: lastReview).lineLimit(2).textSelection(.enabled)
+                    }
+                    Spacer()
+                    Button("Dismiss Suggestion") { dismissedReview = lastReview }
+                }
+            }
             if let baseline, let reading = model.reading, !model.busy {
                 Text(reading.change(from: baseline)).textSelection(.enabled)
                 Text("Moving files into Recovery on the same volume keeps them on that volume.")
@@ -186,7 +201,17 @@ struct FreeSpaceView: View {
             }
         }
         .sheet(item: $reviewFolder) { request in
-            SpringCleaningSheet(request: request, worker: cleaningWorker)
+            SpringCleaningSheet(request: request, worker: cleaningWorker) {
+                if rememberReview, let folder = request.folder { lastReview = folder }
+            }
         }
+        .onChange(of: rememberReview) { enabled in
+            if !enabled { clearReviewHistory() }
+        }
+    }
+
+    private func clearReviewHistory() {
+        lastReview = ""
+        dismissedReview = ""
     }
 }

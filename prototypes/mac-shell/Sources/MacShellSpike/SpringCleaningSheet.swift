@@ -55,6 +55,7 @@ private struct CleaningReport: Decodable {
 struct SpringCleaningSheet: View {
     let request: SpringCleaningRequest
     let worker: ListingWorker
+    var onReview: () -> Void = {}
 
     private enum Input { case exclusions, refinement }
     @Environment(\.dismiss) private var dismiss
@@ -237,6 +238,7 @@ struct SpringCleaningSheet: View {
                 let decoder = JSONDecoder()
                 decoder.keyDecodingStrategy = .convertFromSnakeCase
                 report = try decoder.decode(CleaningReport.self, from: result.get())
+                onReview()
             } catch {
                 self.error = "Unable to review this folder. \(error.localizedDescription)"
             }

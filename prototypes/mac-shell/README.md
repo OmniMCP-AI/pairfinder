@@ -226,6 +226,16 @@ be read as text. It skips the whole diff in those cases or when alignment
 exceeds 250 ms. Closing the sheet cancels the diff worker. The CLI takes two paths
 and returns JSON. Set `PAIRFINDER_DIFF` to use a custom adapter path.
 
+From **Text Diff…**, choose **Choose Base for Three-Way Merge…** and pick
+the common original. PairFinder combines independent line changes and shows
+the base, left and right text for each conflict. Use one version or apply an
+edited resolution, then review **Merged Preview**. Enter a new filename and
+choose **Save New File…** to pick a folder. Saving requires a private staging
+directory and a volume that supports exclusive rename. A name collision leaves
+the existing file in place and lets you choose another name. Cancelling
+discards the draft. The same text limits apply to all three inputs. The CLI
+form is `pairfinder-diff --three-way base-file left-file right-file`.
+
 To compare images, select one file in each pane, open **Compare**, and choose
 **Image Overlay…**. The viewer centers the images, reports their original pixel
 dimensions, and lets you adjust the right image's opacity and position. It reads

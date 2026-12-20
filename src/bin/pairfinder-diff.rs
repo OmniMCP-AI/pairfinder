@@ -1,4 +1,4 @@
-use pairfinder_core::text_diff::diff_files;
+use pairfinder_core::{text_diff::diff_files, text_merge::merge_files};
 use std::env;
 use std::io::{self, Write};
 use std::sync::atomic::AtomicBool;
@@ -12,14 +12,20 @@ fn main() {
 
 fn run() -> io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let [left, right] = args.as_slice() else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected: pairfinder-diff left-file right-file",
-        ));
-    };
-    let result = diff_files(left, right, &AtomicBool::new(false));
+    let cancel = AtomicBool::new(false);
     let mut output = io::stdout().lock();
-    serde_json::to_writer(&mut output, &result).map_err(io::Error::other)?;
+    match args.as_slice() {
+        [left, right] => serde_json::to_writer(&mut output, &diff_files(left, right, &cancel)),
+        [mode, base, left, right] if mode == "--three-way" => {
+            serde_json::to_writer(&mut output, &merge_files(base, left, right, &cancel))
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected: pairfinder-diff left-file right-file or pairfinder-diff --three-way base-file left-file right-file",
+            ));
+        }
+    }
+    .map_err(io::Error::other)?;
     writeln!(output)
 }

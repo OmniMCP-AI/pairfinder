@@ -299,7 +299,11 @@ private struct ShellView: View {
             SpringCleaningSheet(request: request, worker: cleaningWorker)
         }
         .sheet(item: $textDiffRequest) { request in
-            TextDiffSheet(request: request, worker: textDiffWorker)
+            TextDiffSheet(request: request, worker: textDiffWorker) {
+                left.reload()
+                right.reload()
+                space.sample()
+            }
         }
         .sheet(item: $duplicateRequest) { request in
             ExactDuplicatesSheet(request: request)

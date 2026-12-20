@@ -32,5 +32,9 @@ Both readings must refer to the same startup volume and capacity. The delta incl
 volume activity. A same-volume move into Recovery leaves the file on that volume and is credited
 with no reclaimed space. The baseline is held in the open monitor window and clears with its history.
 
-Other volumes, system notifications, and folder suggestions based on authorized review history
-remain open.
+Enable **Remember the last folder reviewed here** to see that folder suggested alongside a
+warning. The monitor remembers the most recent completed review launched from its window.
+**Dismiss Suggestion** persists across relaunch. Review always asks you to choose a folder and
+uses that selection for the scan. Turn the setting off or clear history to forget the suggestion.
+
+Other volumes and system notifications remain open.

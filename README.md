@@ -1,13 +1,16 @@
 # PairFinder
 
 **A dual-pane file manager you can teach.** PairFinder is a macOS-first project with a portable Rust core.
-The pre-alpha macOS shell includes dual panes, preview, folder and text comparison, and manual file actions.
+The pre-alpha macOS shell includes dual panes, native preview, folder and text comparison, Recovery,
+disk usage and duplicate scans, SSH browsing and downloads, and native SMB connections.
 
 > Keep signed contracts and editable originals together. Group deliveries by client.
 > Show me old drafts before moving anything.
 
-The planned **Spring Cleaning** skill will turn that request into a proposed folder tree.
-You can try the two-pane browser today. Build it from the [macOS prototype guide](prototypes/mac-shell/README.md). The [experimental MCP guide](docs/mcp-experimental.md) covers the opt-in developer host.
+The local **Spring Cleaning** preview can propose a client handoff layout from folder purpose,
+filenames, and metadata. Model-backed planning remains on the roadmap.
+Build the shell from the [macOS prototype guide](prototypes/mac-shell/README.md).
+The [experimental MCP guide](docs/mcp-experimental.md) covers the opt-in developer host.
 
 ## First release goals
 

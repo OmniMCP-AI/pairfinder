@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import PaneNavigation
 import SwiftUI
@@ -8,6 +9,12 @@ struct TextDiffRequest: Identifiable {
     let leftName: String
     let rightPath: Data
     let rightName: String
+
+    static var executable: String {
+        ProcessInfo.processInfo.environment["PAIRFINDER_DIFF"]
+            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("target/debug/pairfinder-diff").path
+    }
 }
 
 private struct TextDiffReport: Decodable {
@@ -49,13 +56,31 @@ private struct TextDiffReport: Decodable {
 struct TextDiffSheet: View {
     let request: TextDiffRequest
     let worker: ListingWorker
+    let saved: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var report: TextDiffReport?
     @State private var error: String?
     @State private var waiting = false
+    @State private var base: URL?
+    @State private var visible = false
 
     var body: some View {
+        Group {
+            if let base {
+                TextMergeSheet(request: request, base: base, worker: worker, saved: saved)
+            } else {
+                diffContent
+            }
+        }
+        .onAppear { visible = true }
+        .onDisappear {
+            visible = false
+            worker.cancel()
+        }
+    }
+
+    private var diffContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Text Diff").font(.headline)
             HStack(spacing: 12) {
@@ -71,6 +96,7 @@ struct TextDiffSheet: View {
             }
             Spacer(minLength: 0)
             HStack {
+                Button("Choose Base for Three-Way Merge…", action: chooseBase)
                 Spacer()
                 Button(report == nil && error == nil ? "Cancel" : "Close") {
                     worker.cancel()
@@ -82,7 +108,6 @@ struct TextDiffSheet: View {
         .padding(16)
         .frame(minWidth: 740, minHeight: 440)
         .onAppear(perform: load)
-        .onDisappear { worker.cancel() }
     }
 
     private func fileHeader(_ title: String, name: String) -> some View {
@@ -165,11 +190,21 @@ struct TextDiffSheet: View {
         .background(line == nil || marker.isEmpty ? Color.clear : color.opacity(0.13))
     }
 
+    private func chooseBase() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose the common base file"
+        panel.prompt = "Compare"
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.resolvesAliases = false
+        panel.begin { response in
+            guard visible, response == .OK, let url = panel.url else { return }
+            base = url
+        }
+    }
+
     private func load() {
-        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_DIFF"]
-            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-diff").path
-        waiting = worker.submit(executable: executable, arguments: [request.leftPath, request.rightPath], onStart: {
+        waiting = worker.submit(executable: TextDiffRequest.executable, arguments: [request.leftPath, request.rightPath], onStart: {
             waiting = false
         }) { result in
             do { report = try JSONDecoder().decode(TextDiffReport.self, from: result.get()) }
