@@ -25,8 +25,8 @@ fn run() -> std::io::Result<()> {
   pairfinder-wiki preview TOPIC SOURCE [SOURCE ...]
   pairfinder-wiki [--expect-preview SHA256] publish VAULT NOTE.md TOPIC SOURCE [SOURCE ...]
   pairfinder-wiki [--expect-preview SHA256] refresh VAULT NOTE.md [--save-as REVISION.md] TOPIC SOURCE [SOURCE ...]
-  pairfinder-wiki refresh-scope VAULT NOTE.md
-  pairfinder-wiki refresh-saved VAULT NOTE.md SOURCE_SCOPE TOPIC";
+  pairfinder-wiki refresh-scope VAULT NOTE.md [--resolved-vault]
+  pairfinder-wiki refresh-saved VAULT NOTE.md [--resolved-vault] SOURCE_SCOPE TOPIC";
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
     let mut args = std::env::args_os().skip(1).peekable();
     let expected_preview = if args.peek().is_some_and(|arg| arg == "--expect-preview") {
@@ -42,7 +42,17 @@ fn run() -> std::io::Result<()> {
         Some("publish" | "refresh" | "refresh-scope" | "refresh-saved") => {
             let vault = PathBuf::from(args.next().ok_or_else(invalid)?);
             let name = note_name(args.next().ok_or_else(invalid)?)?;
-            let destination = local_destination::mutable_path(&vault.join(name))?;
+            let requested = vault.join(name);
+            let destination = local_destination::mutable_path(&requested)?;
+            if matches!(command.to_str(), Some("refresh-scope" | "refresh-saved"))
+                && args.next_if_eq("--resolved-vault").is_some()
+                && destination != requested
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "The resolved vault path changed. Choose the vault again.",
+                ));
+            }
             if command == "refresh-scope" {
                 if expected_preview.is_some() || args.next().is_some() {
                     return Err(invalid());

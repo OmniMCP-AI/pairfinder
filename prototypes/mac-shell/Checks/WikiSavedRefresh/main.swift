@@ -8,7 +8,9 @@ struct WikiSavedRefreshChecks {
             throw failure("Pass the pairfinder-wiki executable and an existing scratch folder.")
         }
         let adapter = CommandLine.arguments[1]
-        let scratch = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+        guard let scratch = resolvedWikiVault(URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)) else {
+            throw failure("The scratch folder could not be resolved.")
+        }
         let worker = ListingWorker()
         defer { worker.cancel() }
 
@@ -75,6 +77,75 @@ struct WikiSavedRefreshChecks {
                    "A redirected source is reported without reading its target.")
         try expect(files.contentsOfDirectory(atPath: vault.path) == ["Pilot.md"], "No revision is written.")
         print("Saved wiki review, repeat previews, handwritten conflict, scope refusal and link warning passed.")
+
+        try files.removeItem(at: source)
+        try Data("# Field notes\nThe pilot starts in July.\n".utf8).write(to: source)
+        let now = Date(timeIntervalSince1970: 1000)
+        var scheduled = ScheduledWikiReview()
+        try expect(scheduled.start(at: now, isStopped: false) == nil, "Checks require opt-in.")
+        scheduled.authorize(scope, topic: topic, at: now)
+        try expect(scheduled.start(at: now, isStopped: true) == nil, "Global stop blocks checks.")
+        guard let first = scheduled.start(at: now, isStopped: false) else {
+            throw failure("The authorized check runs immediately.")
+        }
+        try expect(scheduled.start(at: now, isStopped: false) == nil, "Only one check runs at a time.")
+        let latest = try await run(first.arguments)
+        scheduled.finish(first, result: .success(latest), at: now, isStopped: false)
+        try expect(scheduled.preview?.contains("+> The pilot starts in July") == true &&
+                   scheduled.preview?.contains("Conflict:") == true, "The check reports changed evidence and handwritten edits.")
+        try expect(scheduled.nextRun == now.addingTimeInterval(3600), "The next check is hourly.")
+        try expect(scheduled.start(at: now.addingTimeInterval(3599), isStopped: false) == nil, "A check cannot run early.")
+        try expect(Data(contentsOf: note) == Data(edited.utf8), "The check preserves the handwritten note.")
+        try expect(files.contentsOfDirectory(atPath: vault.path) == ["Pilot.md"], "The check creates no revision.")
+
+        let later = now.addingTimeInterval(3600)
+        guard let pending = scheduled.start(at: later, isStopped: false) else {
+            throw failure("The next check runs when due.")
+        }
+        scheduled.pause()
+        scheduled.finish(pending, result: .success(latest), at: later, isStopped: false)
+        try expect(scheduled.preview == nil && scheduled.start(at: later, isStopped: false) == nil,
+                   "Pause discards a pending result and blocks future checks.")
+
+        scheduled.resume(at: later)
+        guard let resumed = scheduled.start(at: later, isStopped: false) else {
+            throw failure("Resume restarts the check.")
+        }
+        scheduled.cancel()
+        scheduled.finish(resumed, result: .success(latest), at: later, isStopped: true)
+        try expect(scheduled.preview == nil, "Global stop discards a pending result.")
+
+        scheduled.resume(at: later)
+        guard let restarting = scheduled.start(at: later, isStopped: false) else {
+            throw failure("Allowing reviews restarts the check.")
+        }
+        scheduled.revoke()
+        scheduled.finish(restarting, result: .success(latest), at: later, isStopped: false)
+        try expect(scheduled.scope == nil && scheduled.preview == nil &&
+                   scheduled.start(at: later, isStopped: false) == nil, "Revocation discards access and pending results.")
+
+        scheduled.authorize(scope, topic: topic, at: later)
+        guard let refused = scheduled.start(at: later, isStopped: false) else {
+            throw failure("The reviewed paths can be explicitly authorized again.")
+        }
+        try Data(changedScope.utf8).write(to: note)
+        let changedResult: Result<Data, Error>
+        do { changedResult = .success(try await run(refused.arguments)) }
+        catch { changedResult = .failure(error) }
+        scheduled.finish(refused, result: changedResult, at: later, isStopped: false)
+        try expect(scheduled.preview == nil && scheduled.error?.contains("The recorded source scope changed.") == true,
+                   "A scheduled check refuses new source paths and publishes no preview.")
+        try Data(edited.utf8).write(to: note)
+
+        let movedVault = fixture.appendingPathComponent("Moved vault", isDirectory: true)
+        try files.moveItem(at: vault, to: movedVault)
+        try files.createSymbolicLink(at: vault, withDestinationURL: movedVault)
+        var redirectError = ""
+        do { _ = try await run(refused.arguments) }
+        catch { redirectError = error.localizedDescription }
+        try expect(redirectError.contains("resolved vault"), "A scheduled check refuses a redirected vault.")
+        try expect(files.contentsOfDirectory(atPath: movedVault.path) == ["Pilot.md"], "The redirected vault remains intact.")
+        print("Scheduled wiki opt-in, hourly checks, stale results, scope refusal and vault pinning passed.")
     }
 
     static func expect(_ condition: @autoclosure () throws -> Bool, _ description: String) throws {

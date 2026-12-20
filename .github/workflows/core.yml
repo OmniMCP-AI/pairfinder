@@ -132,6 +132,6 @@ jobs:
           TMPDIR="$check_dir" "$check_dir/local-model-check"
           swiftc -target "$target" -parse-as-library -I "$check_dir" -L "$check_dir" -lPaneNavigation \
             -Xlinker -rpath -Xlinker "$check_dir" \
-            prototypes/mac-shell/Sources/MacShellSpike/WikiSavedSourceScope.swift \
+            prototypes/mac-shell/Sources/MacShellSpike/{WikiSavedSourceScope,ScheduledWikiReview}.swift \
             prototypes/mac-shell/Checks/WikiSavedRefresh/main.swift -o "$check_dir/wiki-refresh-check"
           TMPDIR="$check_dir" "$check_dir/wiki-refresh-check" "$PWD/target/debug/pairfinder-wiki" "$check_dir"

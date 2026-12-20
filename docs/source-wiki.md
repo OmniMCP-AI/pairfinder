@@ -21,6 +21,14 @@ recorded paths change, PairFinder refuses the preview until you explicitly revie
 again. The review lasts while the window is open and the selection stays the same. Use
 **Refresh Topic** with explicitly selected files to save a separate revision.
 
+After reviewing paths, choose **Schedule Hourly Check** to check one topic now
+and hourly while PairFinder is open. Open **Scheduled Reviews → Manage
+Schedule… → Wiki Topic** to see the latest read-only report, pause or revoke the
+schedule. **Stop All Scheduled Reviews** also stops wiki checks. The schedule
+expires when PairFinder quits. If the recorded paths change, revoke the
+schedule and review the updated paths before scheduling again. Use **Refresh
+Topic** to review and save any revision yourself.
+
 ## Use the CLI
 
 Build it with `cargo build --bin pairfinder-wiki` on macOS or Linux. Preview the topic
