@@ -79,7 +79,8 @@ jobs:
             prototypes/mac-shell/Checks/ContextualCommands/main.swift -o "$check_dir/contextual-commands-check"
           TMPDIR="$check_dir" "$check_dir/contextual-commands-check"
           swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
-            -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/SMB/main.swift -o "$check_dir/smb-check"
+            -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Sources/MacShellSpike/LocalSpaceVolume.swift \
+            prototypes/mac-shell/Checks/SMB/main.swift -o "$check_dir/smb-check"
           TMPDIR="$check_dir" "$check_dir/smb-check"
           swiftc -target "$target" prototypes/mac-shell/Sources/MacShellSpike/TextMergeDraft.swift \
             prototypes/mac-shell/Checks/TextMerge/main.swift -o "$check_dir/text-merge-check"

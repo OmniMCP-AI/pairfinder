@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct LocalSpaceVolume: Identifiable {
@@ -22,10 +23,30 @@ struct LocalSpaceVolume: Identifiable {
 
     static func mounted() -> (startup: Self?, additional: [Self]) {
         let startup = Self(url: URL(fileURLWithPath: "/", isDirectory: true))
-        let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: [.skipHiddenVolumes]) ?? []
+        // The free-space monitor runs automatically. Filter cached mount flags before
+        // requesting any filesystem metadata, which can prompt for access to a share.
+        let count = Int(getfsstat(nil, 0, MNT_NOWAIT))
+        let stride = MemoryLayout<statfs>.stride
+        guard count > 0, count < Int(Int32.max) / stride - 8 else { return (startup, []) }
+        var mounts: [statfs] = Array(repeating: .init(), count: count + 8)
+        let filled = mounts.withUnsafeMutableBufferPointer {
+            Int(getfsstat($0.baseAddress, Int32($0.count * stride), MNT_NOWAIT))
+        }
+        guard filled > 0 else { return (startup, []) }
         var seen = Set(startup.map { [$0.id] } ?? [])
-        let additional = urls.compactMap(Self.init(url:)).filter { seen.insert($0.id).inserted }
+        let additional = mounts.prefix(filled).compactMap(visibleLocalMount)
+            .compactMap(Self.init(url:)).filter { seen.insert($0.id).inserted }
         return (startup, additional.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
+    }
+
+    static func visibleLocalMount(_ mount: statfs) -> URL? {
+        guard mount.f_flags & UInt32(MNT_LOCAL) != 0,
+              mount.f_flags & UInt32(MNT_DONTBROWSE) == 0 else { return nil }
+        return withUnsafeBytes(of: mount.f_mntonname) { bytes in
+            guard bytes.first == 47, bytes.contains(0),
+                  let path = bytes.bindMemory(to: CChar.self).baseAddress else { return nil }
+            return URL(fileURLWithFileSystemRepresentation: path, isDirectory: true, relativeTo: nil)
+        }
     }
 
     static func contains(_ folder: String, id: String) -> Bool {

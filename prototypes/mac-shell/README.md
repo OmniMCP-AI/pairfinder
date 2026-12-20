@@ -557,6 +557,10 @@ available, remembered review folder on the selected volume. **Review…** opens
 the folder chooser there for explicit confirmation. A dismissed or unavailable
 suggestion leaves the general **Review a Folder…** action available.
 
+Free Space discovers local volumes from the macOS cached mount table. It
+filters out network mounts before requesting volume metadata, so passive
+monitoring can run while a share is slow or waiting for permission.
+
 The packaged Mac app showed one reserve notice while browsing. **Review Free
 Space** opened the affected volume with its live reading. Selecting a test
 folder opened the read-only Spring Cleaning preview and, with opt-in enabled,

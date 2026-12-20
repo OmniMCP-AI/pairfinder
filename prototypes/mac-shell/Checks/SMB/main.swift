@@ -47,4 +47,18 @@ connection = SMBPaneConnection(address: connection.address, mountPath: "/Volumes
 precondition(!connection.contains(folder))
 precondition(connection.contains(Data("/Volumes/Project Files-1".utf8)))
 
-print("SMB address, mount outcome, and reconnect checks passed")
+var mount: statfs = .init()
+let mountPath = "/Volumes/Working Disk"
+withUnsafeMutableBytes(of: &mount.f_mntonname) { $0.copyBytes(from: mountPath.utf8) }
+precondition(LocalSpaceVolume.visibleLocalMount(mount) == nil)
+mount.f_flags = UInt32(MNT_LOCAL | MNT_DONTBROWSE)
+precondition(LocalSpaceVolume.visibleLocalMount(mount) == nil)
+mount.f_flags = UInt32(MNT_LOCAL)
+precondition(LocalSpaceVolume.visibleLocalMount(mount)?.path == mountPath)
+mount.f_mntonname.0 = 0
+precondition(LocalSpaceVolume.visibleLocalMount(mount) == nil)
+
+let startup = LocalSpaceVolume.mounted().startup
+precondition(startup?.url.path == "/")
+precondition(startup?.counters() != nil)
+print("SMB address, mount outcome, reconnect, and local free-space discovery checks passed")
