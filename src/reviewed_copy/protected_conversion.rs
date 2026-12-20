@@ -5,7 +5,7 @@ use super::{
     FileState, Stage,
 };
 use rustix::fd::{AsRawFd, OwnedFd};
-use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RenameFlags};
+use rustix::fs::{self, Access, AtFlags, FileType, Mode, OFlags, RenameFlags};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::fs::File;
@@ -63,6 +63,7 @@ impl ProtectedConversion {
         let (source, from) = capture_parent(source.parent().unwrap())?;
         let (destination, to) = capture_parent(output.parent().unwrap())?;
         require_missing(&to, output_name.as_ref())?;
+        require_writable(&to)?;
         let (input, file) = open_source(&from, source_name.as_ref())?;
         let text = read_source(input, &file)?;
         let mut characters = text.chars();
@@ -142,7 +143,10 @@ impl ProtectedConversion {
         let output_name = Path::new(&self.output_name);
         let from = self.source.open_parent(source_name)?;
         let to = self.destination.open_parent(output_name)?;
+        require_local(&from)?;
+        require_local(&to)?;
         require_missing(&to, output_name.as_os_str())?;
+        require_writable(&to)?;
         let (input, observed) = open_source(&from, source_name.as_os_str())?;
         if observed != self.file {
             return Err(io::Error::other(
@@ -157,7 +161,13 @@ impl ProtectedConversion {
             dir: stage,
             input: source_name.as_os_str(),
         };
-        crate::recovery::private_directory_metadata(&File::from(stage.dir.directory.try_clone()?))?;
+        crate::recovery::private_directory_metadata(&File::from(stage.dir.directory.try_clone()?))
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    "Cannot verify a private conversion staging folder.",
+                )
+            })?;
         let mut staged = create_file(&stage.dir.directory, stage.input)?;
         staged.write_all(text.as_bytes())?;
         let mut output = create_file(&stage.dir.directory, OsStr::new("data"))?;
@@ -230,7 +240,7 @@ fn require_utility(path: &Path) -> io::Result<()> {
     std::fs::metadata(path)
         .and_then(|info| {
             if info.is_file() {
-                Ok(())
+                Ok(fs::access(path, Access::EXEC_OK)?)
             } else {
                 Err(io::Error::new(
                     io::ErrorKind::NotFound,
@@ -285,6 +295,19 @@ fn validate_name(name: &str, extension: &str) -> io::Result<()> {
 
 fn capture_parent(path: &Path) -> io::Result<(DirectoryPath, OwnedFd)> {
     let folder = open_directory(path)?;
+    require_local(&folder)?;
+    let id = identity(&folder)?;
+    Ok((
+        DirectoryPath {
+            root: path.as_os_str().as_bytes().to_vec(),
+            root_identity: id,
+            parent_identity: id,
+        },
+        folder,
+    ))
+}
+
+fn require_local(folder: &OwnedFd) -> io::Result<()> {
     let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
     let flags = unsafe {
         if libc::fstatfs(folder.as_raw_fd(), info.as_mut_ptr()) != 0 {
@@ -297,15 +320,17 @@ fn capture_parent(path: &Path) -> io::Result<(DirectoryPath, OwnedFd)> {
             "Protected conversion requires local folders.",
         ));
     }
-    let id = identity(&folder)?;
-    Ok((
-        DirectoryPath {
-            root: path.as_os_str().as_bytes().to_vec(),
-            root_identity: id,
-            parent_identity: id,
-        },
+    Ok(())
+}
+
+fn require_writable(folder: &OwnedFd) -> io::Result<()> {
+    fs::accessat(
         folder,
-    ))
+        ".",
+        Access::WRITE_OK | Access::EXEC_OK,
+        AtFlags::EACCESS,
+    )?;
+    Ok(())
 }
 
 fn open_source(parent: &OwnedFd, name: &OsStr) -> io::Result<(File, FileState)> {
@@ -387,6 +412,7 @@ fn check_cancelled(cancelled: impl Fn() -> bool) -> io::Result<()> {
 }
 
 fn execute(argv: &[String], output: File, cancelled: impl Fn() -> bool) -> io::Result<()> {
+    check_cancelled(&cancelled)?;
     let input = argv.last().unwrap();
     let mut command = Command::new(SANDBOX);
     command
@@ -454,19 +480,19 @@ mod tests {
         let output = folder.join("output.rtf");
         std::fs::write(&input, "copy me").unwrap();
         let (plan, _) = ProtectedConversion::preview(&input, &output, 12).unwrap();
-        let started = Cell::new(false);
+        let stage_checks = Cell::new(0);
         let result = plan.apply(|| {
             let staged = folder.join(plan.stage_name());
             if staged.is_dir() {
-                started.set(true);
+                stage_checks.set(stage_checks.get() + 1);
                 assert!(staged.join("data").exists());
-                true
+                stage_checks.get() > 1
             } else {
                 false
             }
         });
         assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::Interrupted));
-        assert!(started.get());
+        assert_eq!(stage_checks.get(), 2);
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
         assert_eq!(std::fs::read_to_string(&input).unwrap(), "copy me");
     }

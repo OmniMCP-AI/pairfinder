@@ -25,10 +25,15 @@ fn preview(source: &Path, output: &Path) -> Value {
     response(command)
 }
 
-fn run(review: &Value) -> Value {
-    let child = Command::new(CLI)
+fn run_protected(review: &Value, protected: Option<&Path>) -> Value {
+    let mut command = Command::new(CLI);
+    command
         .arg("apply")
-        .arg(review["evidence"].as_str().unwrap())
+        .arg(review["evidence"].as_str().unwrap());
+    if let Some(path) = protected {
+        command.arg("--protect").arg(path);
+    }
+    let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -46,11 +51,15 @@ fn run(review: &Value) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn run(review: &Value) -> Value {
+    run_protected(review, None)
+}
+
 #[test]
 fn approves_literal_text_conversion_and_undoes_through_recovery() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = tempfile::tempdir().unwrap();
-    let source = fixture.path().join("-name 'with spaces'; 日本語.txt");
+    let source = fixture.path().join("-name = 'with spaces'; 日本語.txt");
     let output = fixture.path().join("copy.rtf");
     let recovery = fixture.path().join("Recovery");
     fs::create_dir(&recovery).unwrap();
@@ -71,6 +80,10 @@ fn approves_literal_text_conversion_and_undoes_through_recovery() {
         .unwrap()
         .ends_with(source.file_name().unwrap().to_str().unwrap()));
     assert_eq!(review["sample"], "Hello local conversion\n日本語");
+    assert!(!review["evidence"]
+        .as_str()
+        .unwrap()
+        .contains("Hello local conversion"));
 
     let result = run(&review);
     assert_eq!(result["status"], "copied", "{result}");
@@ -177,4 +190,46 @@ fn changed_source_and_changed_output_are_refused() {
         .arg(&recovery);
     assert_eq!(response(undo)["status"], "undo_blocked");
     assert_eq!(fs::read_to_string(&output).unwrap(), "replacement output");
+}
+
+#[test]
+fn write_permission_is_required_for_preview_and_apply() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("source.txt");
+    let destination = fixture.path().join("destination");
+    let output = destination.join("copy.rtf");
+    fs::create_dir(&destination).unwrap();
+    fs::write(&source, "source text").unwrap();
+    let approved = preview(&source, &output);
+    fs::set_permissions(&destination, fs::Permissions::from_mode(0o500)).unwrap();
+
+    let denied = Command::new(CLI)
+        .arg("preview")
+        .arg(&source)
+        .arg(&output)
+        .arg("19")
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+    assert_eq!(run(&approved)["status"], "blocked");
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+    assert_eq!(fs::read_to_string(&source).unwrap(), "source text");
+}
+
+#[test]
+fn rechecks_protected_destination_at_approval() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("source.txt");
+    let storage = fixture.path().join("Recovery");
+    let output = storage.join("copy.rtf");
+    fs::create_dir(&storage).unwrap();
+    fs::write(&source, "source text").unwrap();
+
+    let approved = preview(&source, &output);
+    let result = run_protected(&approved, Some(&storage));
+    assert_eq!(result["status"], "blocked");
+    assert!(!output.exists());
+    assert_eq!(fs::read_dir(&storage).unwrap().count(), 0);
+    assert_eq!(fs::read_to_string(&source).unwrap(), "source text");
 }

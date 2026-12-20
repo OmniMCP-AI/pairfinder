@@ -185,10 +185,10 @@ struct ProtectedConversionSheet: View {
         return destinationFolder.appendingPathComponent(outputName)
     }
 
-    private var executable: String {
-        ProcessInfo.processInfo.environment["PAIRFINDER_CONVERT"]
-            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-convert").path
+    private func helper(_ name: String) -> String {
+        URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("target/debug", isDirectory: true)
+            .appendingPathComponent(name).path
     }
 
     private var previewArguments: [Data]? {
@@ -217,7 +217,7 @@ struct ProtectedConversionSheet: View {
         do {
             let arguments = requested + (try protection())
             progress = "Checking the source and destination…"
-            worker.submit(executable: executable, arguments: arguments) { result in
+            worker.submit(executable: helper("pairfinder-convert"), arguments: arguments, inheritEnvironment: false) { result in
                 progress = nil
                 guard visible, requested == previewArguments else { return }
                 do {
@@ -241,7 +241,7 @@ struct ProtectedConversionSheet: View {
             self.preview = nil
             error = nil
             progress = "Converting a private copy…"
-            worker.submit(executable: executable, arguments: arguments, input: pipe, onStart: {
+            worker.submit(executable: helper("pairfinder-convert"), arguments: arguments, input: pipe, inheritEnvironment: false, onStart: {
                 utilityStarted = true
             }) { result in
                 try? pipe.fileHandleForWriting.close()
@@ -299,11 +299,8 @@ struct ProtectedConversionSheet: View {
         do {
             let arguments = [Data("--undo-copy".utf8), Data(undoReceipt.utf8), undoRoot]
                 + (try protection(includeRecovery: false))
-            let compare = ProcessInfo.processInfo.environment["PAIRFINDER_COMPARE"]
-                ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                    .appendingPathComponent("target/debug/pairfinder-compare").path
             progress = "Moving the copy to Recovery…"
-            worker.submit(executable: compare, arguments: arguments) { result in
+            worker.submit(executable: helper("pairfinder-compare"), arguments: arguments, inheritEnvironment: false) { result in
                 finish(result, destination: outcome.destination)
             }
         } catch {

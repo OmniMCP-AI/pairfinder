@@ -237,8 +237,8 @@ preview. **Approve and Save RTF** runs Apple's `/usr/bin/textutil` on a private
 staged copy and publishes to an unoccupied path. The original stays in place.
 The utility can read the staged input and macOS libraries and fonts, and it
 writes to PairFinder's inherited output descriptor. The macOS sandbox denies
-direct network access and path-based writes. PairFinder reports a failure if the
-utility or sandbox is unavailable.
+direct network access and path-based writes. This prototype uses macOS's
+deprecated `sandbox-exec` and reports a failure if confinement is unavailable.
 
 **Stop Conversion** terminates and reaps the utility before removing its staging
 files. A forced kill of the helper itself can leave a private
