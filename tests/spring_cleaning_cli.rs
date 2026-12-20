@@ -515,6 +515,20 @@ fn restores_a_conflicted_move_under_another_name_without_replacing_files() {
     assert_eq!(conflicted["steps"][index]["restore_conflict"], true);
     assert!(!restore("../outside.docx").status.success());
 
+    let moved_folder = root.join("Acme");
+    let parked_folder = root.join("Acme temporarily relocated");
+    fs::rename(&moved_folder, &parked_folder).unwrap();
+    fs::create_dir(&moved_folder).unwrap();
+    fs::write(&moved, b"replacement in a different folder").unwrap();
+    assert!(!restore(alternate).status.success());
+    assert_eq!(
+        fs::read(&moved).unwrap(),
+        b"replacement in a different folder"
+    );
+    assert!(!root.join(alternate).exists());
+    fs::rename(&moved_folder, root.join("Preserved replacement folder")).unwrap();
+    fs::rename(&parked_folder, &moved_folder).unwrap();
+
     fs::write(root.join(alternate), b"another human file").unwrap();
     assert!(!restore(alternate).status.success());
     assert_eq!(
@@ -544,7 +558,10 @@ fn restores_a_conflicted_move_under_another_name_without_replacing_files() {
     cleaning_history(&journal, Some(id));
     assert_eq!(fs::read(root.join(alternate)).unwrap(), b"proposal");
     assert_eq!(fs::read(&original).unwrap(), b"newer human file");
-    assert!(!root.join("Acme").exists());
+    assert_eq!(
+        fs::read(root.join("Preserved replacement folder/Acme proposal.docx")).unwrap(),
+        b"replacement in a different folder"
+    );
 }
 
 #[cfg(target_os = "macos")]
