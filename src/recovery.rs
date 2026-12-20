@@ -126,17 +126,14 @@ pub struct RecoveryIdentity {
 
 impl RecoveryIdentity {
     fn verify(&self, file: &File) -> io::Result<()> {
-        let meta = file.metadata()?;
+        let stat = rustix::fs::fstat(file)?;
         #[cfg(target_os = "macos")]
-        let birth = {
-            let stat = rustix::fs::fstat(file)?;
-            Some([stat.st_birthtime, stat.st_birthtime_nsec])
-        };
+        let birth = Some([stat.st_birthtime, stat.st_birthtime_nsec]);
         #[cfg(not(target_os = "macos"))]
         let birth = None;
-        if self.device != meta.dev()
-            || self.inode != meta.ino()
-            || self.kind != meta.mode() & u32::from(libc::S_IFMT)
+        if self.device != stat.st_dev as u64
+            || self.inode != stat.st_ino as u64
+            || self.kind != u32::from(stat.st_mode) & u32::from(libc::S_IFMT)
             || self.birth != birth
         {
             return Err(io::Error::other(
