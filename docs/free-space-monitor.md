@@ -26,6 +26,11 @@ launches. An unavailable volume stays in the picker so you can reconnect or remo
 observed detach, a failed counter read, a capacity change or removal from the picker clears that
 volume's previous readings.
 
+To measure growth in one folder, open Disk Usage and choose **Scan & Remember**.
+A later complete scan of that folder compares allocated and logical bytes with
+the saved baseline. Use **Clear Scan History** in Disk Usage to forget those
+folder baselines.
+
 The **Free Space** toolbar icon signals a warning on any monitored volume. The window shows
 each volume's available space, warning and forecast evidence. Reserve, snooze, alert enablement
 and clear history apply to all monitored volumes. The app stores history locally under
