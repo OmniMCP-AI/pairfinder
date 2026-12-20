@@ -11,22 +11,23 @@ async fn cancellation_reaches_an_in_flight_reader() {
     use std::{
         io,
         path::Path,
-        sync::Mutex,
+        sync::{mpsc, Mutex},
         time::{Duration, Instant},
     };
     struct WaitingReader {
         entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
         cancelled: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        release: Mutex<Option<mpsc::Receiver<()>>>,
     }
     impl ReadAccess for WaitingReader {
         fn list(&self, _: &Path, _: usize, cancelled: &dyn Fn() -> bool) -> io::Result<ListResult> {
-            self.entered
-                .lock()
-                .unwrap()
-                .take()
-                .unwrap()
-                .send(())
-                .unwrap();
+            let Some(entered) = self.entered.lock().unwrap().take() else {
+                return Ok(ListResult {
+                    entries: Vec::new(),
+                    truncated: false,
+                });
+            };
+            entered.send(()).unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
             while !cancelled() && Instant::now() < deadline {
                 std::thread::park_timeout(Duration::from_millis(1));
@@ -39,6 +40,13 @@ async fn cancellation_reaches_an_in_flight_reader() {
                     .unwrap()
                     .send(())
                     .unwrap();
+                let _ = self
+                    .release
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
                 Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
             } else {
                 Err(io::Error::new(
@@ -62,10 +70,12 @@ async fn cancellation_reaches_an_in_flight_reader() {
     }
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let (cancelled_tx, cancelled_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = mpsc::channel();
     let tree = tempfile::tempdir().unwrap();
     let reader = Arc::new(WaitingReader {
         entered: Mutex::new(Some(entered_tx)),
         cancelled: Mutex::new(Some(cancelled_tx)),
+        release: Mutex::new(Some(release_rx)),
     });
     let (server_io, client_io) = tokio::io::duplex(8192);
     let server = tokio::spawn(async move {
@@ -77,11 +87,13 @@ async fn cancellation_reaches_an_in_flight_reader() {
     let client = ().serve(client_io).await.unwrap();
     let running = server.await.unwrap();
     let args = serde_json::json!({"path": tree.path(), "limit": 1});
-    let request = CallToolRequest::new(
-        CallToolRequestParams::new("list").with_arguments(args.as_object().unwrap().clone()),
-    );
+    let list =
+        || CallToolRequestParams::new("list").with_arguments(args.as_object().unwrap().clone());
     let handle = client
-        .send_cancellable_request(request.into(), PeerRequestOptions::no_options())
+        .send_cancellable_request(
+            CallToolRequest::new(list()).into(),
+            PeerRequestOptions::no_options(),
+        )
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), entered_rx)
@@ -96,6 +108,21 @@ async fn cancellation_reaches_an_in_flight_reader() {
         .await
         .unwrap()
         .unwrap();
+    let busy = client.call_tool(list()).await.unwrap();
+    assert_eq!(busy.is_error, Some(true));
+    assert!(busy.content[0].as_text().unwrap().text.contains("busy"));
+    release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let result = client.call_tool(list()).await.unwrap();
+            if result.is_error != Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
     client.cancel().await.unwrap();
     running.cancel().await.unwrap();
 }

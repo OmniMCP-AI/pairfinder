@@ -135,16 +135,22 @@ impl Server {
         ctx: RequestContext<RoleServer>,
         operation: impl FnOnce(&ReadRequest<'_>, &dyn Fn() -> bool) -> io::Result<T> + Send + 'static,
     ) -> CallToolResult {
+        if ctx.ct.is_cancelled() {
+            return render(Err("cancelled".into()));
+        }
         let permit = match self.slots.clone().try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => return render(Err("server busy".into())),
         };
         let access = self.access.clone();
         let token = ctx.ct.clone();
-        let result = tokio::task::spawn_blocking(move || {
+        let worker = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let path = Path::new(&path);
             let cancelled = || token.is_cancelled();
+            if cancelled() {
+                return Err("cancelled".into());
+            }
             let request = match &access {
                 Reader::Granted(access) => {
                     ReadRequest::Granted(access.authorize(path).map_err(|e| e.to_string())?)
@@ -161,8 +167,12 @@ impl Server {
                 ReadRequest::Trusted(..) => None,
             };
             Ok::<_, String>((grant, payload))
-        })
-        .await;
+        });
+        let result = tokio::select! {
+            biased;
+            _ = ctx.ct.cancelled() => return render(Err("cancelled".into())),
+            result = worker => result,
+        };
         render(
             result
                 .map_err(|e| e.to_string())
