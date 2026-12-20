@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::ffi::CString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -69,6 +69,96 @@ fn safe_delete_and_restore_across_cli_invocations() {
     assert_eq!(fs::read(restored).unwrap(), b"old contents");
     let items = json_output(recovery_command(&root).arg("list").output().unwrap());
     assert!(items.as_array().unwrap().is_empty());
+}
+
+#[test]
+fn unavailable_recovery_leaves_sources_in_place_and_allows_a_protected_alternative() {
+    let fixture = tempfile::tempdir().unwrap();
+    let missing = fixture.path().join("missing");
+    let open = fixture.path().join("unprotected");
+    fs::create_dir(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
+    let first = fixture.path().join("first");
+    let second = fixture.path().join("second");
+    fs::write(&first, b"first").unwrap();
+    fs::write(&second, b"second").unwrap();
+    for root in [missing, open] {
+        assert!(!recovery_command(&root)
+            .arg("move")
+            .arg(&first)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert_eq!(fs::read(&first).unwrap(), b"first");
+    }
+
+    let protected = fixture.path().join("private");
+    fs::create_dir(&protected).unwrap();
+    fs::set_permissions(&protected, fs::Permissions::from_mode(0o700)).unwrap();
+    let moved = [&first, &second].map(|path| {
+        json_output(
+            recovery_command(&protected)
+                .arg("move")
+                .arg(path)
+                .output()
+                .unwrap(),
+        )
+    });
+    fs::write(&first, b"new first").unwrap();
+    let conflict = recovery_command(&protected)
+        .args(["restore", moved[0]["id"].as_str().unwrap()])
+        .arg(&first)
+        .output()
+        .unwrap();
+    assert!(!conflict.status.success());
+    let _ = json_output(
+        recovery_command(&protected)
+            .args(["restore", moved[1]["id"].as_str().unwrap()])
+            .arg(&second)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fs::read(&first).unwrap(), b"new first");
+    assert_eq!(fs::read(&second).unwrap(), b"second");
+    let retained = json_output(recovery_command(&protected).arg("list").output().unwrap());
+    assert_eq!(retained.as_array().unwrap().len(), 1);
+    assert_eq!(retained[0]["id"], moved[0]["id"]);
+}
+
+#[test]
+fn failed_journal_write_keeps_the_original() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("recovery");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let source = fixture.path().join("source");
+    fs::write(&source, b"preserve me").unwrap();
+    let mut command = recovery_command(&root);
+    command.arg("move").arg(&source);
+    unsafe {
+        command.pre_exec(|| {
+            let limit = libc::rlimit {
+                rlim_cur: 1,
+                rlim_max: 1,
+            };
+            if libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
+                || libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let failed = command.output().unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(fs::read(source).unwrap(), b"preserve me");
+    let items = json_output(recovery_command(&root).arg("list").output().unwrap());
+    assert!(items
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|item| item["status"] != "ready"));
 }
 
 #[test]

@@ -25,7 +25,7 @@ private struct Item: Identifiable, Hashable, Sendable {
 
 private struct RecoveryRequest: Identifiable {
     let id = UUID()
-    let selectedFile: Data?
+    let selectedFiles: [Data]
 }
 
 private final class PaneModel: ObservableObject {
@@ -215,8 +215,7 @@ private struct ShellView: View {
             .help("Review the active folder using local filenames and metadata")
             Button("Compare") { compareOpen = true }
             Button("Recovery") {
-                let item = activeModel.selection.count == 1 ? activeModel.selectedItem : nil
-                recoveryRequest = RecoveryRequest(selectedFile: item.flatMap { $0.directory ? nil : $0.path })
+                recoveryRequest = RecoveryRequest(selectedFiles: activeModel.selectedItems.filter { !$0.directory }.map(\.path))
             }
             Button("New File") {
                 fileAction = FileAction(kind: .create, source: nil,
@@ -263,7 +262,7 @@ private struct ShellView: View {
             ZIPBrowserSheet(path: item.path, name: item.name)
         }
         .sheet(item: $recoveryRequest) { request in
-            RecoverySheet(selectedFile: request.selectedFile) {
+            RecoverySheet(selectedFiles: request.selectedFiles) {
                 left.reload()
                 right.reload()
                 space.sample()

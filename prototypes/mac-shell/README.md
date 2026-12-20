@@ -115,8 +115,10 @@ Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 Choose **Recovery** in the toolbar, then select an existing private folder on
 the same volume as the file with no extended ACL. **Move File to Recovery…**
 confirms the active pane's selected regular file and shows the recovery ID after
-moving it. Reopen the same Recovery folder to restore a saved file to its
-original location or enter an alternate absolute path. Restore preserves any
+moving it. With multiple files selected, review the paths and move the selection.
+Reopen the same Recovery folder to restore one or more saved files to their
+original locations. Select one record to enter an alternate absolute path. Stop
+a batch after the active item and check each result in the sheet. Restore preserves any
 file already at the destination. Set `PAIRFINDER_RECOVERY` to use a custom adapter path. See
 [Safe Delete and Recovery](../../docs/recovery.md) for setup and filesystem
 requirements.
