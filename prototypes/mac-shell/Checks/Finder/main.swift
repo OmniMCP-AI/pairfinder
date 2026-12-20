@@ -100,8 +100,52 @@ struct FinderChecks {
         try await checkBatch(in: root, files: folders + files)
         try await checkCreateBatch(in: root)
         try await checkRenameBatch(in: root)
+        try await checkMenuMove(in: root)
         try await checkDropMove(in: root, source: file, bytes: sourceData)
         print("Finder transfer fixtures passed")
+    }
+
+    @MainActor
+    private static func checkMenuMove(in root: URL) async throws {
+        let manager = FileManager.default
+        let receiving = root.appendingPathComponent("Menu Move Destination", isDirectory: true)
+        let file = root.appendingPathComponent("Menu file.txt")
+        let alias = root.appendingPathComponent("Menu link.txt")
+        let displaced = root.appendingPathComponent("Original Menu file.txt")
+        let folder = root.appendingPathComponent("Menu folder", isDirectory: true)
+        let nestedName = "inside.txt"
+        try manager.createDirectory(at: receiving, withIntermediateDirectories: false)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data("original".utf8).write(to: file)
+        try Data("nested".utf8).write(to: folder.appendingPathComponent(nestedName))
+        try manager.createSymbolicLink(at: alias, withDestinationURL: displaced)
+        let selection = [file, folder, alias].map {
+            FinderTransfer.File(path: path($0), name: Data($0.lastPathComponent.utf8))
+        }
+        let reviewed = try FinderTransfer.reviewMove(selection)
+        try manager.moveItem(at: file, to: displaced)
+        try Data("different item".utf8).write(to: file)
+
+        let journal = root.appendingPathComponent("Menu Move Journal", isDirectory: true)
+        let batch = FileActionBatch(journal: journal)
+        await withCheckedContinuation { continuation in
+            batch.start(FileTransfer(files: reviewed, destination: path(receiving), kind: .move).actions,
+                        keepBoth: false, recordUndo: true) { continuation.resume() }
+        }
+        precondition(batch.messages.count == 3)
+        precondition(batch.messages[0].contains("was replaced"))
+        precondition(batch.messages.dropFirst().allSatisfy { $0.hasPrefix("Moved ") })
+        let current = try Data(contentsOf: file)
+        let original = try Data(contentsOf: displaced)
+        precondition(current == Data("different item".utf8) && original == Data("original".utf8))
+        precondition(!manager.fileExists(atPath: receiving.appendingPathComponent(file.lastPathComponent).path))
+        let nested = receiving.appendingPathComponent(folder.lastPathComponent).appendingPathComponent(nestedName)
+        let nestedContents = try Data(contentsOf: nested)
+        precondition(nestedContents == Data("nested".utf8) && !manager.fileExists(atPath: folder.path))
+        let target = try manager.destinationOfSymbolicLink(atPath: receiving.appendingPathComponent(alias.lastPathComponent).path)
+        precondition(target == displaced.path && !manager.fileExists(atPath: alias.path))
+        let history = try JSONDecoder().decode([ManualChange].self, from: await operation(["history"], journal: journal))
+        precondition(history.count == 1 && history[0].status == "ready" && history[0].batch?.step == 1)
     }
 
     @MainActor

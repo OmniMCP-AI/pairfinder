@@ -408,6 +408,9 @@ From a row, choose **Rename**, **Copy to Other Pane**, or **Move to Other Pane**
 Select multiple regular files or folders to edit their names with **Rename Items**.
 Leave a name alone to omit that item from the batch. You can also select multiple rows to
 copy or move them to the other pane. Choose **Skip** or **Keep Both** for collisions.
+Moves and renames check the reviewed item's identity before submitting the change.
+If the item has disappeared or been replaced, that step reports the change and
+leaves the current occupant in place.
 Use separate operations when a rename needs the original name of another item
 in the batch.
 The app runs the batch in order and lists each result, including failures.

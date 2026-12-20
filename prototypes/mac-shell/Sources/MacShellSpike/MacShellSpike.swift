@@ -1065,7 +1065,8 @@ private struct ShellView: View {
     private func itemMenu(_ selected: [Item], in model: PaneModel, pane: Pane,
                           menu: NSMenu, share: @escaping ([URL]) -> Void) {
         guard let item = selected.first else { return }
-        let destination = (pane == .left ? right : left).navigation.rawPath
+        let receivingPane = pane == .left ? right : left
+        let destination = receivingPane.navigation.rawPath
         if selected.count == 1 {
             menu.addAction("Open") { model.activate(item) }
             if item.isZIP { menu.addAction("Browse ZIP Contents…") { zipItem = item } }
@@ -1128,28 +1129,26 @@ private struct ShellView: View {
         if selected.count > 1 {
             menu.addAction("Rename \(selected.count) Items…") { renameItems(selected, in: model) }
             menu.addAction("Copy \(selected.count) Items to Other Pane…") {
-                transfer(selected, to: destination, kind: .copy)
+                copyToPane(selected, destination: destination)
             }
             menu.addAction("Move \(selected.count) Items to Other Pane…", enabled: model.navigation.rawPath != destination) {
-                transfer(selected, to: destination, kind: .move)
+                reviewMove(selected, from: model, to: receivingPane, kind: .move)
             }
             return
         }
         menu.addAction("Rename…") {
-            fileAction = FileAction(kind: .rename, source: item.path,
-                                    destinationFolder: model.navigation.rawPath, initialName: item.rawName)
+            reviewMove(selected, from: model, to: model, kind: .rename)
         }
         menu.addAction("Copy to Other Pane…") {
             if item.directory {
-                transfer(selected, to: destination, kind: .copy)
+                copyToPane(selected, destination: destination)
             } else {
                 fileAction = FileAction(kind: .copy, source: item.path,
                                         destinationFolder: destination, initialName: item.rawName)
             }
         }
         menu.addAction("Move to Other Pane…") {
-            fileAction = FileAction(kind: .move, source: item.path,
-                                    destinationFolder: destination, initialName: item.rawName)
+            reviewMove(selected, from: model, to: receivingPane, kind: .move)
         }
     }
 
@@ -1194,9 +1193,34 @@ private struct ShellView: View {
         }
     }
 
-    private func transfer(_ items: [Item], to destination: Data, kind: FileTransfer.Kind) {
+    private func copyToPane(_ items: [Item], destination: Data) {
         let files = items.map { FinderTransfer.File(path: $0.path, name: $0.rawName) }
-        fileTransfer = FileTransfer(files: files, destination: destination, kind: kind)
+        fileTransfer = FileTransfer(files: files, destination: destination)
+    }
+
+    private func reviewMove(_ items: [Item], from source: PaneModel, to target: PaneModel, kind: FileAction.Kind) {
+        let sourceGeneration = source.generation
+        let targetGeneration = target.generation
+        let destination = target.navigation.rawPath
+        let files = items.map { FinderTransfer.File(path: $0.path, name: $0.rawName) }
+        Task {
+            let review = await Task.detached(priority: .userInitiated) {
+                Result { try FinderTransfer.reviewMove(files) }
+            }.value
+            guard source.generation == sourceGeneration, target.generation == targetGeneration,
+                  window?.attachedSheet == nil, fileAction == nil, fileTransfer == nil else { return }
+            switch review {
+            case .success(let reviewed):
+                if let file = reviewed.first, reviewed.count == 1 {
+                    fileAction = FileAction(kind: kind, source: file.path, destinationFolder: destination,
+                                            initialName: file.name, sourceIdentity: file.moveIdentity)
+                } else if !reviewed.isEmpty {
+                    fileTransfer = FileTransfer(files: reviewed, destination: destination, kind: .move)
+                }
+            case .failure(let error):
+                source.error = error.localizedDescription
+            }
+        }
     }
 }
 
