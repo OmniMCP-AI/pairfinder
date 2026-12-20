@@ -168,6 +168,12 @@ fn previews_and_verifies_a_reviewed_file_without_overwriting() {
     let args = ["Team Work", "Reports", "Status.txt", "team", DIGEST];
     let (_, preview) = fixture.run(&[&["preview"][..], &args].concat(), "");
     assert_eq!(preview["preview"], "hello");
+    let (_, other_account) = fixture.run(
+        &["preview", "Personal", "", "Status.txt", "team", DIGEST],
+        "",
+    );
+    assert!(other_account.get("preview").is_none());
+    assert!(other_account["error"].as_str().unwrap().contains("changed"));
     let download = [&["download"][..], &args, &[destination.to_str().unwrap()]].concat();
     for mode in [
         "interrupted",
@@ -262,40 +268,42 @@ fn cloud_preview_returns_only_a_verified_sample_of_the_reviewed_revision() {
 }
 
 #[test]
-fn cancelling_a_download_stops_the_bridge_and_removes_its_stage() {
+fn cancelling_preview_or_download_reaps_the_bridge_and_removes_any_stage() {
     let fixture = Fixture::new();
-    let pid_file = fixture.0.path().join("bridge.pid");
     let destination = fixture.0.path().join("destination");
     fs::create_dir(&destination).unwrap();
-    let child = fixture
-        .command(
-            &[
-                "download",
-                "Team Work",
-                "Reports",
-                "Status.txt",
-                "team",
-                DIGEST,
-                destination.to_str().unwrap(),
-            ],
-            "waiting",
-        )
-        .env("MOCK_PID_FILE", &pid_file)
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let bridge = (0..200).find_map(|_| {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        fs::read_to_string(&pid_file).ok()?.parse::<i32>().ok()
-    });
-    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
-    let output = child.wait_with_output().unwrap();
-    let bridge = bridge.expect("the fixture entered the transfer");
-    assert_eq!(unsafe { libc::kill(bridge, 0) }, -1, "bridge still exists");
-    assert!(output.stdout.is_empty());
-    assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
-    let (_, team) = fixture.run(&["list", "Personal", ""], "");
-    assert_eq!(team["entries"][0]["name"], "Personal.txt");
+    for operation in ["preview", "download"] {
+        let pid_file = fixture.0.path().join(format!("{operation}.pid"));
+        let mut args = vec![
+            operation,
+            "Team Work",
+            "Reports",
+            "Status.txt",
+            "team",
+            DIGEST,
+        ];
+        if operation == "download" {
+            args.push(destination.to_str().unwrap());
+        }
+        let child = fixture
+            .command(&args, "waiting")
+            .env("MOCK_PID_FILE", &pid_file)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let bridge = (0..200).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            fs::read_to_string(&pid_file).ok()?.parse::<i32>().ok()
+        });
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        let output = child.wait_with_output().unwrap();
+        let bridge = bridge.expect("the fixture entered the transfer");
+        assert_eq!(unsafe { libc::kill(bridge, 0) }, -1, "bridge still exists");
+        assert!(output.stdout.is_empty());
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+        let (_, personal) = fixture.run(&["list", "Personal", ""], "");
+        assert_eq!(personal["entries"][0]["name"], "Personal.txt");
+    }
 }
 
 #[test]
