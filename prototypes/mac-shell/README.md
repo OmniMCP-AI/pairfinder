@@ -405,6 +405,12 @@ the first frame of supported images up to 32 MiB and 80 megapixels and renders
 downsampled previews. Compare trusted files. An unreadable or unsupported input
 shows guidance without changing the source.
 
+Choose **Assess Visual Similarity** to compare the two loaded previews with
+[Apple Vision feature prints](https://developer.apple.com/documentation/vision/analyzing-image-similarity-with-feature-print).
+A smaller distance indicates closer visual features. Inspect differences in
+crop, edits and resolution before choosing which versions to keep. A distance
+does not establish file equality, identify an original, or trigger file changes.
+
 PDF comparisons could reuse the overlay and alignment controls after evaluating
 page navigation, rendering limits and scanned pages. Word and spreadsheet files
 need a separate evaluation of local parsers that preserve document sections,

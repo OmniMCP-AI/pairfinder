@@ -36,6 +36,9 @@ struct ImageOverlaySheet: View {
     @State private var opacity = 0.5
     @State private var horizontalOffset = 0.0
     @State private var verticalOffset = 0.0
+    @State private var distance: Float?
+    @State private var assessing = false
+    @State private var assessmentUnavailable = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -60,6 +63,29 @@ struct ImageOverlaySheet: View {
                 Slider(value: $horizontalOffset, in: -120...120) { Text("Horizontal alignment") }
                 Slider(value: $verticalOffset, in: -120...120) { Text("Vertical alignment") }
                 Button("Reset Alignment") { horizontalOffset = 0; verticalOffset = 0 }
+                if let distance {
+                    Text("Visual distance \(distance, specifier: "%.2f"). Lower values indicate closer visual features.")
+                    Text("Use the overlay to check crops and edits. Resolution and similarity alone cannot identify the original.")
+                        .foregroundStyle(.secondary)
+                } else if assessmentUnavailable {
+                    Text("Visual similarity is unavailable. You can still compare the images in the overlay.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Button(assessing ? "Assessing…" : "Assess Visual Similarity") {
+                        assessing = true
+                    }
+                    .disabled(assessing)
+                    .task(id: assessing) {
+                        guard assessing else { return }
+                        let result = await Task.detached(priority: .userInitiated) {
+                            try? pair.left.visualDistance(to: pair.right)
+                        }.value
+                        guard !Task.isCancelled else { return }
+                        assessing = false
+                        distance = result
+                        assessmentUnavailable = result == nil
+                    }
+                }
             } else {
                 Text(model.error ?? "Select an image in each pane and try again.")
                     .textSelection(.enabled)

@@ -2,11 +2,35 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import Vision
 
 public struct ComparisonImage: Sendable {
     public let image: CGImage
     public let width: Int
     public let height: Int
+
+    /// Compare only the decoded previews. Smaller distances mean more similar visual features.
+    public func visualDistance(to other: Self) throws -> Float {
+        let left = try featurePrint()
+        let right = try other.featurePrint()
+        var distance: Float = 0
+        try left.computeDistance(&distance, to: right)
+        guard distance.isFinite, distance >= 0 else {
+            throw ImageLoadError.reason("Visual similarity is unavailable for these images.")
+        }
+        return distance
+    }
+
+    private func featurePrint() throws -> VNFeaturePrintObservation {
+        let request = VNGenerateImageFeaturePrintRequest()
+        request.revision = VNGenerateImageFeaturePrintRequestRevision1
+        request.imageCropAndScaleOption = .scaleFit
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        guard let observation = request.results?.first else {
+            throw ImageLoadError.reason("Visual similarity is unavailable for this image.")
+        }
+        return observation
+    }
 
     public static func load(_ url: URL) throws -> Self {
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
