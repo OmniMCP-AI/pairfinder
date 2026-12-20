@@ -5,14 +5,27 @@ import SwiftUI
 
 enum ProtectedConversionRecipe {
     case textToRTF
+    case textToHTML
     case gzip
 
-    var title: String { self == .gzip ? "Compress to Gzip" : "Convert Text to RTF" }
-    var format: String { self == .gzip ? "Gzip" : "RTF" }
-    var outputExtension: String { self == .gzip ? "gz" : "rtf" }
+    var title: String { self == .gzip ? "Compress to Gzip" : "Convert Text to \(format)" }
+    var format: String {
+        switch self {
+        case .textToRTF: return "RTF"
+        case .textToHTML: return "HTML"
+        case .gzip: return "Gzip"
+        }
+    }
+    var outputExtension: String { self == .gzip ? "gz" : format.lowercased() }
     var settingLabel: String { self == .gzip ? "Level (1–9)" : "Font size (pt)" }
     var defaultSetting: String { self == .gzip ? "6" : "12" }
-    var previewCommand: String { self == .gzip ? "preview-gzip" : "preview" }
+    var previewCommand: String {
+        switch self {
+        case .textToRTF: return "preview"
+        case .textToHTML: return "preview-html"
+        case .gzip: return "preview-gzip"
+        }
+    }
 }
 
 struct ProtectedConversionRequest: Identifiable {
@@ -24,6 +37,7 @@ struct ProtectedConversionRequest: Identifiable {
 private struct ConversionPreview: Decodable {
     enum Content {
         case text(String, Font)
+        case html(String)
         case gzip(original: UInt64, compressed: UInt64)
     }
 
@@ -33,7 +47,7 @@ private struct ConversionPreview: Decodable {
     let content: Content
 
     private enum CodingKeys: String, CodingKey {
-        case argv, destination, evidence, sampleRtf, originalBytes, compressedBytes
+        case argv, destination, evidence, sampleRtf, sampleHtml, originalBytes, compressedBytes
     }
 
     init(from decoder: Decoder) throws {
@@ -49,6 +63,8 @@ private struct ConversionPreview: Decodable {
             }
             let font = rendered.length > 0 ? rendered.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil
             content = .text(rendered.string, font.map { .custom($0.fontName, size: $0.pointSize) } ?? .body)
+        } else if let html = try values.decodeIfPresent(String.self, forKey: .sampleHtml) {
+            content = .html(html)
         } else {
             content = .gzip(
                 original: try values.decode(UInt64.self, forKey: .originalBytes),
@@ -115,7 +131,9 @@ struct ProtectedConversionSheet: View {
         self.refresh = refresh
         _destinationFolder = State(initialValue: source.deletingLastPathComponent())
         let stem = source.deletingPathExtension().lastPathComponent
-        _outputName = State(initialValue: recipe == .gzip ? source.lastPathComponent + ".gz" : stem + " Copy.rtf")
+        _outputName = State(initialValue: recipe == .gzip
+            ? source.lastPathComponent + ".gz"
+            : stem + " Copy." + recipe.outputExtension)
         _setting = State(initialValue: recipe.defaultSetting)
     }
 
@@ -130,7 +148,7 @@ struct ProtectedConversionSheet: View {
             Text(verbatim: source.path).textSelection(.enabled)
             Text(recipe == .gzip
                  ? "PairFinder will save a compressed copy. The original stays in place."
-                 : "PairFinder will save an RTF copy in Helvetica. The original stays in place.")
+                 : "The \(recipe.format) copy will use Helvetica. The original stays in place.")
                 .foregroundStyle(.secondary)
             settings.disabled(progress != nil || finished)
             if let preview { previewContent(preview) }
@@ -214,6 +232,15 @@ struct ProtectedConversionSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(height: 88)
+            case let .html(sample):
+                Text("HTML source preview").font(.subheadline.weight(.semibold))
+                ScrollView {
+                    Text(verbatim: sample)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: 140)
             case let .gzip(original, compressed):
                 LabeledContent("Original size", value: "\(original.formatted()) bytes")
                 LabeledContent("Compressed size", value: "\(compressed.formatted()) bytes")

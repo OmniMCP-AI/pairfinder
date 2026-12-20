@@ -1143,6 +1143,11 @@ private struct ShellView: View {
                         }
                     }
                     if model.smbShare == nil {
+                        if item.fileURL.pathExtension.lowercased() == "txt" {
+                            menu.addAction("Convert Text to HTML…") {
+                                conversionRequest = ProtectedConversionRequest(source: item.fileURL, recipe: .textToHTML)
+                            }
+                        }
                         menu.addAction("Compress to Gzip…") {
                             conversionRequest = ProtectedConversionRequest(source: item.fileURL, recipe: .gzip)
                         }

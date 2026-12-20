@@ -144,6 +144,67 @@ fn gzip_revalidates_the_reviewed_compression_level() {
 }
 
 #[test]
+fn previews_saves_and_undoes_an_escaped_html_copy() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("-literal; 日本語.txt");
+    let output = fixture.path().join("copy.html");
+    let recovery = fixture.path().join("Recovery");
+    fs::create_dir(&recovery).unwrap();
+    fs::set_permissions(&recovery, fs::Permissions::from_mode(0o700)).unwrap();
+    let text = "<script>alert(1)</script> & goodbye\n";
+    fs::write(&source, text).unwrap();
+
+    let mut command = Command::new(CLI);
+    command
+        .arg("preview-html")
+        .arg(&source)
+        .arg(&output)
+        .arg("19");
+    let review = response(command);
+    let argv = review["argv"].as_array().unwrap();
+    assert_eq!(&argv[..3], ["/usr/bin/textutil", "-convert", "html"]);
+    assert_eq!(argv[argv.len() - 2], "--");
+    assert!(argv
+        .last()
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .ends_with("-literal; 日本語.txt"));
+    let sample = review["sampleHtml"].as_str().unwrap();
+    assert!(sample.starts_with("<!DOCTYPE html"));
+    assert!(sample.trim_end().ends_with("</html>"));
+    assert!(sample.contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp; goodbye"));
+    assert!(!sample.contains("<script>"));
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 2);
+
+    let mut edited: Value = serde_json::from_str(review["evidence"].as_str().unwrap()).unwrap();
+    edited["html_points"] = Value::from(49);
+    let denied = Command::new(CLI)
+        .arg("apply")
+        .arg(edited.to_string())
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("between 8 and 48"));
+    assert!(!output.exists());
+
+    let result = run(&review);
+    assert_eq!(result["status"], "copied", "{result}");
+    assert_eq!(fs::read_to_string(&output).unwrap(), sample);
+    assert_eq!(fs::read_to_string(&source).unwrap(), text);
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 3);
+
+    let mut undo = Command::new(RECOVERY);
+    undo.arg("--undo-copy")
+        .arg(result["undo"].as_str().unwrap())
+        .arg(&recovery);
+    assert_eq!(response(undo)["status"], "undone");
+    assert!(!output.exists());
+    assert_eq!(fs::read_to_string(&source).unwrap(), text);
+}
+
+#[test]
 fn preview_shows_the_rtf_that_will_be_saved_for_short_text() {
     let fixture = tempfile::tempdir().unwrap();
     let source = fixture.path().join("source.txt");
