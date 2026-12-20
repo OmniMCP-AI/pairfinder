@@ -42,6 +42,7 @@ private final class PaneModel: ObservableObject {
     init(path: String) { navigation = PaneNavigation(path: path); reload() }
     func open(_ path: String) { navigation.open(path); reload() }
     func open(rawPath: Data) { navigation.open(rawPath: rawPath); reload() }
+    func restore(_ navigation: PaneNavigation) { self.navigation = navigation; reload() }
     func back() { guard navigation.canGoBack else { return }; navigation.back(); reload() }
     func forward() { guard navigation.canGoForward else { return }; navigation.forward(); reload() }
     func up() {
@@ -158,6 +159,8 @@ private struct ShellView: View {
     @State private var fileAction: FileAction?
     @State private var finderCopy: FinderCopy?
     @State private var incomingTransfer: UUID?
+    @State private var workspacesOpen = false
+    @State private var workspaceToOpen: NamedWorkspace?
 
     private var activeModel: PaneModel { lastActive.active == .right ? right : left }
     private var previewPath: Data? { activeModel.selectedItem?.path }
@@ -183,6 +186,7 @@ private struct ShellView: View {
         }
         .background(WindowReader { window = $0 })
         .toolbar {
+            Button("Workspaces") { workspacesOpen = true }
             Button("Compare") { compareOpen = true }
             Button("Recovery") {
                 let item = activeModel.selection.count == 1 ? activeModel.selectedItem : nil
@@ -215,6 +219,11 @@ private struct ShellView: View {
                 imageOverlay: imageOverlay
             )
         }
+        .sheet(isPresented: $workspacesOpen, onDismiss: restoreSelectedWorkspace) {
+            WorkspaceSheet(left: left.navigation, right: right.navigation, focus: lastActive.active) {
+                workspaceToOpen = $0
+            }
+        }
         .sheet(item: $openWithItem) { item in
             OpenWithSheet(file: item.fileURL, name: item.name)
         }
@@ -241,7 +250,7 @@ private struct ShellView: View {
         }
         .onChange(of: focus) { lastActive.record($0) }
         .onAppear {
-            focus = .left
+            focus = lastActive.active
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 guard let window, NSApp.keyWindow === window, event.window === window,
                       Self.isPaneResponder(window.firstResponder), let active = focus else { return event }
@@ -329,6 +338,16 @@ private struct ShellView: View {
             }
         }
         return true
+    }
+
+    private func restoreSelectedWorkspace() {
+        guard let workspace = workspaceToOpen else { return }
+        workspaceToOpen = nil
+        incomingTransfer = nil
+        left.restore(workspace.left)
+        right.restore(workspace.right)
+        lastActive.record(workspace.focus)
+        focus = workspace.focus
     }
 
     private static func isPaneResponder(_ responder: NSResponder?) -> Bool {
