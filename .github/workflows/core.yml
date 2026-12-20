@@ -60,7 +60,9 @@ jobs:
           swiftc -target "$target" -parse-as-library -I "$check_dir" -L "$check_dir" -lPaneNavigation \
             -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/Workspaces/main.swift -o "$check_dir/workspaces-check"
           TMPDIR="$check_dir" "$check_dir/workspaces-check" "$PWD/target/debug/pairfinder-list"
-          swiftc -target "$target" -parse-as-library +            prototypes/mac-shell/Sources/MacShellSpike/DesktopFolderOpen.swift +            prototypes/mac-shell/Checks/DesktopFolders/main.swift -o "$check_dir/desktop-folder-check"
+          swiftc -target "$target" -parse-as-library \
+            prototypes/mac-shell/Sources/MacShellSpike/DesktopFolderOpen.swift \
+            prototypes/mac-shell/Checks/DesktopFolders/main.swift -o "$check_dir/desktop-folder-check"
           TMPDIR="$check_dir" "$check_dir/desktop-folder-check"
           swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
             -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/SMB/main.swift -o "$check_dir/smb-check"
