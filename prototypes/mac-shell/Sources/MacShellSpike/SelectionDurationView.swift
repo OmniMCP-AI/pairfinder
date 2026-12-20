@@ -41,6 +41,7 @@ struct SelectionDurationReadout: View {
             }
         }
         .task(id: request) {
+            guard !Task.isCancelled else { return }
             result = nil
             guard showsSampleDetails || selection.count > 0 else { return }
             do {

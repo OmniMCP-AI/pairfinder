@@ -46,6 +46,7 @@ public enum SelectionVideoDuration {
         _ samples: [Sample], preferred: LocalVideoInspector.Tool?, unixOnly: Bool,
         with inspector: LocalVideoInspector = LocalVideoInspector()
     ) throws -> Report {
+        try Task.checkCancellation()
         let selection = inspector.resolve(preferred: preferred, unixOnly: unixOnly)
         let entries = try samples.prefix(limit).map { sample -> Entry in
             try Task.checkCancellation()
@@ -65,6 +66,7 @@ public enum SelectionVideoDuration {
                 return Entry(name: sample.name, result: .unavailable(error.localizedDescription))
             }
         }
+        try Task.checkCancellation()
         return Report(tool: selection, entries: entries)
     }
 }

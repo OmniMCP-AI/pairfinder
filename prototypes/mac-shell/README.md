@@ -231,6 +231,22 @@ be used, select an available alternative in the sheet. Inspection requires a
 downloaded file on a local volume and times out after five seconds.
 Installation is managed outside PairFinder.
 
+Use **Teach Interface…** to add a status field for the total duration of selected
+videos. Select a mix of files in the active pane, then describe the field or paste
+a reference excerpt, such as “Show the total duration of selected videos.” Choose
+**Generate Preview** to see which tool PairFinder will use, each sample's result,
+and any unsupported files or missing tool capabilities. **Export Request…** saves
+the request as a plain-text file for sharing, including requests for other features.
+
+Choose **Enable Field** to show the readout beneath the panes. It updates with the
+active selection and checks up to 20 rows in pane order. The readout distinguishes
+measured, unsupported, unavailable, and unchecked files. It uses the same local
+MP4, M4V, and MOV support, tool preferences, and five-second per-file timeout as
+**Inspect Video Details…**. Changing the selection cancels its in-progress reading.
+Reopen **Teach Interface…** to preview and save a different display name, roll back
+the last name edit, disable or re-enable the field, or remove it. These actions
+preserve the browser's existing preferences and access grants.
+
 Choose **Browse ZIP Contents…** from a ZIP file's row menu to see member
 paths, sizes and modification times. Select a member and choose **Preview Text**
 to read an unencrypted UTF-8 text file up to 128 KiB using stored or Deflate

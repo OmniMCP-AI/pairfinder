@@ -10,7 +10,7 @@ func require(_ condition: @autoclosure () -> Bool, _ message: String) throws {
     if !condition() { throw CheckFailure(message: message) }
 }
 
-func run() throws {
+func run() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -59,6 +59,12 @@ func run() throws {
                 "Report the missing chosen capability without silently substituting a tool.")
     try require(blocked.tool.explanation == "Unix tools only excludes Spotlight." && blocked.unsupportedCount == 1,
                 "Show the policy reason and distinguish unsupported files even without a usable tool.")
+    let largeSelection: [SelectionVideoDuration.Sample] = (0...SelectionVideoDuration.limit).map {
+        .init(name: "File \($0)", file: nil)
+    }
+    let capped = try SelectionVideoDuration.inspect(largeSelection, preferred: nil, unixOnly: false, with: inspector)
+    try require(capped.entries.map(\.name) == largeSelection.prefix(SelectionVideoDuration.limit).map(\.name),
+                "Inspect only the first samples up to the selection limit.")
 
     let link = folder.appendingPathComponent("linked clip.mov")
     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: video)
@@ -83,6 +89,22 @@ func run() throws {
     let pidFile = folder.appendingPathComponent("inspector.pid")
     let pid = try pid_t(String(contentsOf: pidFile, encoding: .utf8))
     try require(pid.map { kill($0, 0) == -1 && errno == ESRCH } == true, "Timed-out CLI process survived")
+    try FileManager.default.removeItem(at: pidFile)
+    let work = Task.detached {
+        try SelectionVideoDuration.inspect(samples, preferred: nil, unixOnly: false, with: inspector)
+    }
+    defer { work.cancel() }
+    let startDeadline = ContinuousClock.now + .seconds(3)
+    while !FileManager.default.fileExists(atPath: pidFile.path) && ContinuousClock.now < startDeadline {
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    work.cancel()
+    do {
+        _ = try await work.value
+        throw CheckFailure(message: "Cancelled selection returned a report")
+    } catch is CancellationError {}
+    let cancelledPID = try pid_t(String(contentsOf: pidFile, encoding: .utf8))
+    try require(cancelledPID.map { kill($0, 0) == -1 && errno == ESRCH } == true, "Cancelled CLI process survived")
 
     try FileManager.default.removeItem(at: executable)
     try Data("nonexecutable".utf8).write(to: executable)
@@ -134,6 +156,6 @@ func runFixture() throws {
 if CommandLine.arguments.count > 1 {
     try runFixture()
 } else {
-    try run()
+    try await run()
     print("Local video inspection checks passed")
 }

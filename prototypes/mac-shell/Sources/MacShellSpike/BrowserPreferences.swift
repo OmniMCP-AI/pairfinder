@@ -125,7 +125,7 @@ final class BrowserPreferences: ObservableObject {
     }
 
     static func suggestSelectionDuration(_ description: String) -> String? {
-        let words = Set(description.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init))
+        let words = Set(description.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
         guard !words.isDisjoint(with: ["duration", "runtime", "length"]),
               !words.isDisjoint(with: ["video", "videos", "clip", "clips", "footage", "mp4", "m4v", "mov"]),
               !words.isDisjoint(with: ["selection", "selected", "total", "status"])

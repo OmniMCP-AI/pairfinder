@@ -94,6 +94,8 @@ func checkLearnedField(defaults: UserDefaults) throws {
     try expect(preferences.selectionDurationField == nil, "A new browser has no learned field.")
     try expect(BrowserPreferences.suggestSelectionDuration("Show the resolution of every file") == nil,
                "Unsupported requests do not generate a field.")
+    try expect(BrowserPreferences.suggestSelectionDuration("Total MP4 duration") == "Video Duration",
+               "Requests can identify the supported video format by its extension.")
     guard let suggestion = BrowserPreferences.suggestSelectionDuration("Show the total runtime of the selected clips.") else {
         throw CocoaError(.featureUnsupported)
     }
