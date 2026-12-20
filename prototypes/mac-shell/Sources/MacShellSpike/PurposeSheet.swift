@@ -13,6 +13,7 @@ private struct PurposeRecord: Decodable {
 
 struct PurposeSheet: View {
     let folder: String
+    var suggestedPurpose: String?
     @Environment(\.dismiss) private var dismiss
     @State private var purpose = ""
     @State private var source: String?
@@ -53,7 +54,11 @@ struct PurposeSheet: View {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
-                let data = try preparePurposeStorage(folder: URL(fileURLWithPath: folder), storage: base.appendingPathComponent("PairFinder", isDirectory: true))
+                let data = try preparePurposeStorage(folder: URL(fileURLWithPath: folder), storage: base.appendingPathComponent("PairFinder", isDirectory: true), create: action != "get")
+                if action == "get" && !FileManager.default.fileExists(atPath: data.path) {
+                    DispatchQueue.main.async { busy = false; purpose = suggestedPurpose ?? ""; source = nil }
+                    return
+                }
                 let executable = ProcessInfo.processInfo.environment["PAIRFINDER_PURPOSE"] ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("target/debug/pairfinder-purpose").path
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: executable)
@@ -74,7 +79,7 @@ struct PurposeSheet: View {
                 let record = action == "get" ? try JSONDecoder().decode(PurposeRecord?.self, from: result) : nil
                 DispatchQueue.main.async {
                     busy = false
-                    if action == "get" { purpose = record?.purpose ?? ""; source = record?.source }
+                    if action == "get" { purpose = record?.purpose ?? suggestedPurpose ?? ""; source = record?.source }
                     else { run("get") }
                 }
             } catch {

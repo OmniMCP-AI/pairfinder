@@ -40,6 +40,23 @@ creating storage; the prototype does not yet offer another storage location.
 When the current path is not UTF-8, the path field displays its bytes in
 hexadecimal; type a normal path there to navigate to another location.
 
+Choose **Spring Cleaning…** to open a read-only review of the active folder.
+It checks filenames and metadata for up to 1,000 entries and six levels on the
+selected local volume. Set exclusions as relative paths, one per line, then
+choose **Review Folder**. Links, other volumes, excluded and unreadable entries,
+and scan limits remain visible in the review. Choose **Preview** or press Space
+from the review lists for the selected entry's metadata and explanation.
+
+The preview uses a saved or inherited purpose when available. Filenames for
+signed records and editable files can suggest a client-handoff purpose.
+**Review and Remember…** opens the purpose editor for explicit approval.
+Browse the original and proposed trees independently. The review keeps signed
+and editable versions, marks draft archive candidates and leaves ambiguous
+files in place. It supports “Keep drafts under each customer” and “Group drafts
+together” as offline refinements. The proposed tree is a simulation. The review
+has no apply action and content Quick Look remains available in the file panes.
+Set `PAIRFINDER_CLEANING` to use a custom review adapter path.
+
 Right-click a row to open it, choose a compatible macOS application for a file,
 reveal the item in Finder, or open the system share menu. The app chooser
 queries Launch Services and leaves the system default unchanged.
