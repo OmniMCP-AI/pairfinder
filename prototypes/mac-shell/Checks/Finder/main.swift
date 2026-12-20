@@ -251,6 +251,7 @@ struct FinderChecks {
         await withCheckedContinuation { continuation in
             batch.start(FileTransfer(files: files, destination: path(receiving)).actions,
                         keepBoth: true, recordUndo: true) { continuation.resume() }
+            batch.stopAfterCurrent()
             batch.cancelBatch()
         }
         precondition(batch.phase == .finished)

@@ -53,7 +53,7 @@ final class FileActionBatch: ObservableObject {
     }
 
     func cancelBatch() {
-        guard phase == .running else { return }
+        guard phase == .running || phase == .stopping else { return }
         guard let cancelInput else {
             stopAfterCurrent()
             return
@@ -172,7 +172,7 @@ struct FileTransferSheet: View {
                 if batch.isRunning {
                     if request.kind == .copy {
                         Button("Cancel Batch", action: batch.cancelBatch)
-                            .disabled(batch.phase != .running)
+                            .disabled(batch.phase == .cancelling)
                     }
                     Button("Stop After Current", action: batch.stopAfterCurrent)
                         .keyboardShortcut(.cancelAction)
