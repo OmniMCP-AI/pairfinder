@@ -58,11 +58,19 @@ public struct LocalVideoInspector: Sendable {
     public enum Installation: Equatable, Sendable {
         case blockedOffline
         case available
+        case homebrew(HomebrewReview)
 
         public func guide(confirmed: Bool) -> URL? {
-            guard confirmed, self == .available else { return nil }
+            guard confirmed, self != .blockedOffline else { return nil }
             return URL(string: "https://ffmpeg.org/download.html")
         }
+    }
+
+    public struct HomebrewReview: Equatable, Sendable {
+        public let path: String
+        fileprivate let executable: Executable
+
+        public var arguments: [String] { [path, "install", "ffmpeg"] }
     }
 
     public struct Details: Sendable {
@@ -92,16 +100,19 @@ public struct LocalVideoInspector: Sendable {
 
     private let ffprobeDirectories: [String]
     private let spotlightPath: String
+    private let homebrewExecutables: [String]
     private let timeLimit: TimeInterval
 
     public init(
         searchPath: String = ProcessInfo.processInfo.environment["PATH"] ?? "",
         standardDirectories: [String] = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin"],
         spotlightDirectory: String = "/usr/bin",
+        homebrewExecutables: [String] = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"],
         timeLimit: TimeInterval = 5
     ) {
         self.ffprobeDirectories = searchPath.split(separator: ":").map(String.init) + standardDirectories
         self.spotlightPath = spotlightDirectory + "/mdls"
+        self.homebrewExecutables = homebrewExecutables
         self.timeLimit = timeLimit
     }
 
@@ -140,10 +151,26 @@ public struct LocalVideoInspector: Sendable {
         } else {
             explanation = "No compatible video metadata command was found."
         }
-        let installation: Installation? = installed.contains { $0.tool == .ffprobe }
-            ? nil : (offlineOnly ? .blockedOffline : .available)
+        let installation = installed.contains { $0.tool == .ffprobe } ? nil : installationOption(offlineOnly: offlineOnly)
         return Selection(command: chosen, alternatives: installed.filter { $0 != chosen },
                          explanation: explanation, installation: installation)
+    }
+
+    private func installationOption(offlineOnly: Bool) -> Installation {
+        if offlineOnly { return .blockedOffline }
+        for path in homebrewExecutables {
+            if let executable = Executable(path: path) {
+                return .homebrew(HomebrewReview(path: path, executable: executable))
+            }
+        }
+        return .available
+    }
+
+    public func approvedHomebrewArguments(reviewing review: HomebrewReview, confirmed: Bool, offlineOnly: Bool) -> [String]? {
+        guard confirmed,
+              resolve(preferred: .ffprobe, unixOnly: true, offlineOnly: offlineOnly).installation == .homebrew(review)
+        else { return nil }
+        return review.arguments
     }
 
     public func inspect(_ file: URL, using command: Command) throws -> Details {

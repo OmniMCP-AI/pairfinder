@@ -91,9 +91,17 @@ enum ContextualTerminal {
     }
 
     @MainActor
-    static func open(remote: Remote, handoff: (String) async throws -> Void = openSSHInTerminal) async throws {
-        let arguments = remote.arguments.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        try await handoff("exec \(ssh) \(arguments.joined(separator: " "))")
+    static func open(remote: Remote, handoff: (String) async throws -> Void = openCommandInTerminal) async throws {
+        try await handoff("exec \(ssh) \(shellCommand(remote.arguments))")
+    }
+
+    @MainActor
+    static func open(approvedCommand: [String], handoff: (String) async throws -> Void = openCommandInTerminal) async throws {
+        try await handoff(shellCommand(approvedCommand))
+    }
+
+    private static func shellCommand(_ arguments: [String]) -> String {
+        arguments.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")
     }
 
     @MainActor
@@ -117,7 +125,7 @@ enum ContextualTerminal {
         _ = try await NSWorkspace.shared.open([folder], withApplicationAt: terminal, configuration: .init())
     }
 
-    private static func openSSHInTerminal(_ command: String) async throws {
+    private static func openCommandInTerminal(_ command: String) async throws {
         try await Task.detached(priority: .userInitiated) {
             let script = """
             on run argv

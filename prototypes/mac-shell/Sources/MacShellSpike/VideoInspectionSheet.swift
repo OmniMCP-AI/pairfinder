@@ -10,6 +10,9 @@ struct VideoInspectionSheet: View {
     @AppStorage("videoInspectorOfflineOnly") private var offlineOnly = true
     @State private var lastSelection: LocalVideoInspector.Selection?
     @State private var confirmsInstallation = false
+    @State private var installationReview: LocalVideoInspector.Installation?
+    @State private var openingTerminal = false
+    @State private var installationStatus: String?
     @State private var request: LocalVideoInspector.Command?
     @State private var attempted: LocalVideoInspector.Command?
     @State private var details: LocalVideoInspector.Details?
@@ -78,11 +81,17 @@ struct VideoInspectionSheet: View {
             case .blockedOffline:
                 Text("ffprobe is unavailable. Turn off Offline only to open installation options.")
                     .foregroundStyle(.secondary)
-            case .available:
-                Button("Get ffprobe…") { confirmsInstallation = true }
-                    .disabled(request != nil)
+            case .available, .homebrew:
+                Button("Get ffprobe…") {
+                    installationReview = resolve().installation
+                    confirmsInstallation = installationReview != nil && installationReview != .blockedOffline
+                }
+                .disabled(request != nil || openingTerminal)
             case nil:
                 EmptyView()
+            }
+            if let installationStatus {
+                Text(installationStatus).foregroundStyle(.secondary)
             }
 
             HStack {
@@ -107,16 +116,23 @@ struct VideoInspectionSheet: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             lastSelection = resolve()
         }
-        .alert("Open ffprobe installation options?", isPresented: $confirmsInstallation) {
+        .alert("Get ffprobe?", isPresented: $confirmsInstallation, presenting: installationReview) { review in
             Button("Cancel", role: .cancel) {}
+            if case .homebrew(let homebrew) = review {
+                Button("Install in Terminal") { install(homebrew) }
+            }
             Button("Open FFmpeg Website") {
                 guard let guide = resolve().installation?.guide(confirmed: true) else { return }
                 openURL(guide) { accepted in
                     if !accepted { failure = "Could not open the FFmpeg website." }
                 }
             }
-        } message: {
-            Text("Your browser will open the FFmpeg download page. Choose how to install ffprobe there.")
+        } message: { review in
+            if case .homebrew(let homebrew) = review {
+                Text("Homebrew will run in Terminal and may download or update packages.\n\n\(homebrew.path) install ffmpeg")
+            } else {
+                Text("Your browser will open the FFmpeg download page. Choose how to install ffprobe there.")
+            }
         }
         .task(id: request?.path) {
             guard let request else { return }
@@ -140,6 +156,28 @@ struct VideoInspectionSheet: View {
         }
     }
 
+    private func install(_ review: LocalVideoInspector.HomebrewReview) {
+        guard !openingTerminal else { return }
+        guard let arguments = inspector.approvedHomebrewArguments(
+            reviewing: review, confirmed: true, offlineOnly: offlineOnly
+        ) else {
+            lastSelection = resolve()
+            installationStatus = "Installation options changed. Review them again."
+            return
+        }
+        openingTerminal = true
+        installationStatus = nil
+        Task {
+            defer { openingTerminal = false }
+            do {
+                try await ContextualTerminal.open(approvedCommand: arguments)
+                installationStatus = "Follow installation in Terminal. Return here to check for ffprobe."
+            } catch {
+                installationStatus = error.localizedDescription
+            }
+        }
+    }
+
     private func resolve() -> LocalVideoInspector.Selection {
         inspector.resolve(preferred: LocalVideoInspector.Tool(rawValue: preferredTool),
                           unixOnly: unixOnly, offlineOnly: offlineOnly)
@@ -147,6 +185,7 @@ struct VideoInspectionSheet: View {
 
     private func refreshPreferences() {
         lastSelection = resolve()
+        installationStatus = nil
         if request == nil { clearResult() }
     }
 
