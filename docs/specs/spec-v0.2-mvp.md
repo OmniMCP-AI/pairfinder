@@ -54,7 +54,7 @@ verify the journal against actual outcomes. Undo restores the completed steps an
 | Compare | A read-only folder comparison, explicit recursion and optional content verification. Show pending, unreadable and unchecked states. |
 | Stay ahead of a full disk | A local free-space trend and one dismissible recommendation that opens the same review flow. |
 | Work with macOS | Default apps, Open With, Share, Services, Reveal in Finder, Finder tags and colors, clipboard and drag and drop. |
-| Connect | Browse one configured SSH host over SFTP and copy regular files both ways. Opt-in MCP provides bounded local list, search, metadata preview, disk usage and exact duplicate results. |
+| Connect | Browse one configured SSH host over SFTP and copy regular files both ways. Opt-in MCP provides bounded local list, search and preview. |
 
 Keep automated organization within one authorized local tree on one volume. A mounted path may
 support fewer operations. Advertise only verified capabilities. Basic navigation, manual operations,
