@@ -34,11 +34,26 @@ struct SpringCleaningPreferences {
         var confirmed: DraftGrouping?
         var correction: Correction?
         var dismissed: Set<DraftGrouping> = []
+        var dismissedWorkflows: Set<DraftGrouping>?
+
+        var isEmpty: Bool {
+            confirmed == nil && correction == nil && dismissed.isEmpty && dismissedWorkflows?.isEmpty != false
+        }
     }
 
     private struct State: Codable {
         var offersEnabled = true
+        var workflowOffersEnabled: Bool?
         var folders: [Data: Folder] = [:]
+
+        mutating func clearUnusedCorrections() {
+            guard !offersEnabled, workflowOffersEnabled != true else { return }
+            folders = folders.compactMapValues { folder in
+                var folder = folder
+                folder.correction = nil
+                return folder.isEmpty ? nil : folder
+            }
+        }
     }
 
     private static let key = "PairFinder.springCleaningPreferences"
@@ -63,13 +78,17 @@ struct SpringCleaningPreferences {
         nonmutating set {
             var updated = state
             updated.offersEnabled = newValue
-            if !newValue {
-                updated.folders = updated.folders.compactMapValues { folder in
-                    var folder = folder
-                    folder.correction = nil
-                    return folder.confirmed != nil || !folder.dismissed.isEmpty ? folder : nil
-                }
-            }
+            updated.clearUnusedCorrections()
+            state = updated
+        }
+    }
+
+    var workflowOffersEnabled: Bool {
+        get { state.workflowOffersEnabled == true }
+        nonmutating set {
+            var updated = state
+            updated.workflowOffersEnabled = newValue
+            updated.clearUnusedCorrections()
             state = updated
         }
     }
@@ -109,15 +128,17 @@ struct SpringCleaningPreferences {
         var current = state
         var folder = current.folders[path] ?? Folder()
         let currentGrouping = preference(for: path, in: current)?.grouping ?? .together
-        guard current.offersEnabled else { return }
+        let offerGrouping = current.offersEnabled && !folder.dismissed.contains(grouping)
+        let offerWorkflow = current.workflowOffersEnabled == true && folder.dismissedWorkflows?.contains(grouping) != true
         if grouping == currentGrouping {
             guard folder.correction?.visit == visit else { return }
             folder.correction = nil
-            current.folders[path] = folder.confirmed == nil && folder.dismissed.isEmpty ? nil : folder
+            current.folders[path] = folder.isEmpty ? nil : folder
             state = current
             return
         }
-        guard !folder.dismissed.contains(grouping), folder.correction?.visit != visit else { return }
+        guard offerGrouping || offerWorkflow else { return }
+        if folder.correction?.visit == visit, folder.correction?.grouping == grouping { return }
         folder.correction = Correction(grouping: grouping, visit: visit, repeated: folder.correction?.grouping == grouping)
         current.folders[path] = folder
         state = current
@@ -125,10 +146,27 @@ struct SpringCleaningPreferences {
 
     func suggestion(in path: Data, visit: UUID) -> DraftGrouping? {
         let current = state
-        guard current.offersEnabled, let correction = current.folders[path]?.correction,
-              correction.visit == visit, correction.repeated,
+        guard current.offersEnabled, let folder = current.folders[path], let correction = folder.correction,
+              correction.visit == visit, correction.repeated, !folder.dismissed.contains(correction.grouping),
               (preference(for: path, in: current)?.grouping ?? .together) != correction.grouping else { return nil }
         return correction.grouping
+    }
+
+    func workflowSuggestion(in path: Data, visit: UUID) -> DraftGrouping? {
+        let current = state
+        guard current.workflowOffersEnabled == true, let folder = current.folders[path], let correction = folder.correction,
+              correction.visit == visit, correction.repeated,
+              folder.dismissedWorkflows?.contains(correction.grouping) != true else { return nil }
+        return correction.grouping
+    }
+
+    func dismissWorkflowSuggestion(_ grouping: DraftGrouping, in path: Data, visit: UUID) {
+        guard workflowSuggestion(in: path, visit: visit) == grouping else { return }
+        var current = state
+        var folder = current.folders[path] ?? Folder()
+        folder.dismissedWorkflows = (folder.dismissedWorkflows ?? []).union([grouping])
+        current.folders[path] = folder
+        state = current
     }
 
     func remember(_ grouping: DraftGrouping, in path: Data, visit: UUID) {
@@ -136,7 +174,7 @@ struct SpringCleaningPreferences {
         var current = state
         var folder = current.folders[path] ?? Folder()
         folder.confirmed = grouping
-        folder.correction = nil
+        if current.workflowOffersEnabled != true { folder.correction = nil }
         current.folders[path] = folder
         state = current
     }
@@ -146,7 +184,7 @@ struct SpringCleaningPreferences {
         var current = state
         var folder = current.folders[path] ?? Folder()
         folder.dismissed.insert(grouping)
-        folder.correction = nil
+        if current.workflowOffersEnabled != true { folder.correction = nil }
         current.folders[path] = folder
         state = current
     }
@@ -165,7 +203,15 @@ struct SpringCleaningPreferences {
         guard var folder = current.folders[path], folder.confirmed != nil else { return }
         folder.confirmed = nil
         folder.correction = nil
-        current.folders[path] = folder.dismissed.isEmpty ? nil : folder
+        current.folders[path] = folder.isEmpty ? nil : folder
+        state = current
+    }
+
+    func resetSuggestions() {
+        var current = state
+        current.folders = current.folders.compactMapValues { folder in
+            folder.confirmed.map { Folder(confirmed: $0) }
+        }
         state = current
     }
 }
