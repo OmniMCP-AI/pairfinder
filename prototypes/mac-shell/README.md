@@ -23,21 +23,31 @@ shown in hexadecimal; their original bytes are retained for opening and history.
 
 Use **+** in either pane to start a tab at its current location with a fresh
 history. Select a tab to return to its location and independent Back and Forward
-history. Use **×** to close a tab, and the **Reopen Closed Tab** button to restore
-the last tab closed in that pane. Each pane keeps one tab open and remembers up
-to ten recently closed tabs until a workspace is opened or the window closes.
+history. Use **×** to close a tab. The curved arrow reopens the last tab or group
+closed in that pane. Each pane keeps one tab open and remembers up to ten recent
+closures until a workspace is opened or the window closes.
+
+Use the magnifying glass to find tabs by location or group name, including tabs
+in collapsed groups. Control-click a tab to pin it or move it into a named group.
+Click a group name to collapse or expand it. Its context menu lets you rename,
+recolor, ungroup, or close its tabs together. Pinned tabs stay visible when their
+group is collapsed and must be unpinned before closing.
+
+The tab groups menu offers to group open tabs with the same parent folder. It
+skips pinned tabs and tabs you have moved. Dismissing a location suggestion keeps
+it dismissed when you relaunch the app.
 
 Choose **Workspaces**, enter a name, and select **Save Current** to keep the
-open tabs and their histories, order, active tab in each pane, and active pane.
-After relaunch, select the workspace and choose **Open**. Earlier workspace saves
-open as one tab in each pane. Workspaces are kept locally under Application
-Support/PairFinder/Workspaces. If a location is unavailable, the shell keeps the
-original path and reports a listing error in that pane. Switch tabs, use Back,
+open tabs, their histories, order, groups, pins, active tab in each pane, and
+active pane. After relaunch, select the workspace and choose **Open**.
+Workspaces saved before pane tabs open as one tab in each pane. Workspaces are
+kept locally under Application Support/PairFinder/Workspaces. If a location is
+unavailable, the shell keeps the original path and reports a listing error in
+that pane. Switch tabs, use Back,
 edit the path, or refresh when the location becomes available.
 
-Issue #8 still needs saved pane filters. Issue #44 still needs tab search and
-pinning, named and colored groups with collapse and reopen, and grouping by
-purpose or location that remembers manual moves and dismissed suggestions.
+When macOS restores a window, PairFinder restores its open tabs, groups, pins,
+active pane, and manual grouping choices. Issue #8 still needs saved pane filters.
 
 Each pane's Purpose button opens the current folder's locally stored purpose.
 Save explicitly approves the text; Reset removes this folder's override and

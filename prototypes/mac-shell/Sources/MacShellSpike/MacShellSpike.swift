@@ -63,21 +63,10 @@ private final class PaneModel: ObservableObject {
     func restore(_ tabs: PaneTabs) { tabState = tabs; reload() }
     func back() { guard navigation.canGoBack else { return }; tabState.navigation.back(); reload() }
     func forward() { guard navigation.canGoForward else { return }; tabState.navigation.forward(); reload() }
-    func newTab() { tabState.newTab(); reload() }
-    func selectTab(_ id: UUID) {
-        let previous = tabState.activeTabID
-        tabState.select(id)
-        if tabState.activeTabID != previous { reload() }
-    }
-    func closeTab(_ id: UUID) {
-        let previous = tabState.activeTabID
-        tabState.close(id)
-        if tabState.activeTabID != previous { reload() }
-    }
-    func reopenClosedTab() {
-        guard tabState.canReopenClosedTab else { return }
-        tabState.reopenClosedTab()
-        reload()
+    func updateTabs(_ tabs: PaneTabs) {
+        let changedTab = tabs.activeTabID != tabState.activeTabID
+        tabState = tabs
+        if changedTab { reload() }
     }
     func up() {
         var path = navigation.rawPath
@@ -196,6 +185,10 @@ private struct ShellView: View {
     }
     @StateObject private var left = PaneModel(path: NSHomeDirectory())
     @StateObject private var right = PaneModel(path: NSHomeDirectory())
+    @SceneStorage("PairFinder.leftTabs") private var storedLeftTabs: Data?
+    @SceneStorage("PairFinder.rightTabs") private var storedRightTabs: Data?
+    @SceneStorage("PairFinder.activePane") private var storedActivePane: Pane = .left
+    @State private var restoredTabs = false
     @FocusState private var focus: Pane?
     @FocusState private var pathFocus: Pane?
     @State private var keyMonitor: Any?
@@ -400,6 +393,17 @@ private struct ShellView: View {
         }
         .onChange(of: focus) { lastActive.record($0) }
         .onChange(of: pathFocus) { lastActive.record($0) }
+        .onChange(of: lastActive.active) { storedActivePane = $0 }
+        .onReceive(left.$tabState) { tabs in
+            if restoredTabs, let data = try? JSONEncoder().encode(tabs.anchoringRelativePaths()), data != storedLeftTabs {
+                storedLeftTabs = data
+            }
+        }
+        .onReceive(right.$tabState) { tabs in
+            if restoredTabs, let data = try? JSONEncoder().encode(tabs.anchoringRelativePaths()), data != storedRightTabs {
+                storedRightTabs = data
+            }
+        }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)
             .receive(on: DispatchQueue.main)) { notification in
             guard let url = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
@@ -407,6 +411,7 @@ private struct ShellView: View {
             right.clearSMBMount(url)
         }
         .onAppear {
+            restoreTabSession()
             focus = lastActive.active
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 guard let window, NSApp.keyWindow === window, event.window === window else { return event }
@@ -455,6 +460,15 @@ private struct ShellView: View {
             textDiffWorker.cancel()
             cleaningWorker.cancel()
         }
+    }
+
+    private func restoreTabSession() {
+        guard !restoredTabs else { return }
+        let decoder = JSONDecoder()
+        if let storedLeftTabs, let tabs = try? decoder.decode(PaneTabs.self, from: storedLeftTabs) { left.restore(tabs) }
+        if let storedRightTabs, let tabs = try? decoder.decode(PaneTabs.self, from: storedRightTabs) { right.restore(tabs) }
+        lastActive.record(storedActivePane)
+        restoredTabs = true
     }
 
     private func copy(_ items: [Item], from model: PaneModel) {
@@ -567,19 +581,9 @@ private struct ShellView: View {
                 Button("Purpose") { purposeFolder = String(data: model.navigation.rawPath, encoding: .utf8) }
                     .disabled(String(data: model.navigation.rawPath, encoding: .utf8) == nil)
             }.padding(.horizontal, 8)
-            PaneTabBar(tabs: model.tabState, select: { id in
-                model.selectTab(id)
+            PaneTabBar(tabs: Binding(get: { model.tabState }, set: model.updateTabs)) {
                 focusPane(pane)
-            }, close: { id in
-                model.closeTab(id)
-                focusPane(pane)
-            }, add: {
-                model.newTab()
-                focusPane(pane)
-            }, reopen: {
-                model.reopenClosedTab()
-                focusPane(pane)
-            })
+            }
             .padding(.horizontal, 8)
             PathField(path: model.navigation.path,
                       editablePath: String(data: model.navigation.rawPath, encoding: .utf8),
