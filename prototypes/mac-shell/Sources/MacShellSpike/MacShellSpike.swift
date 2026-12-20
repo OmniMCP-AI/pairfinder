@@ -168,6 +168,7 @@ private struct ShellView: View {
     @State private var cleaningWorker = ListingWorker()
     @State private var compareOpen = false
     @State private var sshBrowserOpen = false
+    @State private var duplicateRequest: ExactDuplicatesRequest?
     @State private var textDiffRequest: TextDiffRequest?
     @State private var textDiffWorker = ListingWorker()
     @StateObject private var imageOverlay = ImageOverlayModel()
@@ -225,6 +226,10 @@ private struct ShellView: View {
             .help("Review the active folder using local filenames and metadata")
             Button("Compare") { compareOpen = true }
             Button("SSH…") { sshBrowserOpen = true }
+            Button("Exact Duplicates…") {
+                duplicateRequest = ExactDuplicatesRequest(root: activeModel.navigation.rawPath)
+            }
+            .help("Find byte-identical files in the active folder and its subfolders")
             Button("Recovery") {
                 recoveryRequest = RecoveryRequest(selectedFiles: activeModel.selectedItems.filter { !$0.directory }.map(\.path))
             }
@@ -249,6 +254,9 @@ private struct ShellView: View {
         }
         .sheet(item: $textDiffRequest) { request in
             TextDiffSheet(request: request, worker: textDiffWorker)
+        }
+        .sheet(item: $duplicateRequest) { request in
+            ExactDuplicatesSheet(request: request)
         }
         .sheet(isPresented: $compareOpen) {
             ComparisonSheet(
