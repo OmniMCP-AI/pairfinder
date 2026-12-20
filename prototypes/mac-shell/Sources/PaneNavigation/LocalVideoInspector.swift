@@ -13,12 +13,56 @@ public struct LocalVideoInspector: Sendable {
     public struct Command: Equatable, Sendable {
         public let tool: Tool
         public let path: String
+        fileprivate let executable: Executable
+
+        public var executablePath: String { executable.url.path }
+
+        public func arguments(for file: URL) -> [String] {
+            switch tool {
+            case .ffprobe:
+                // Restrict input to the selected container and disable external QuickTime tracks.
+                return ["-v", "error", "-protocol_whitelist", "file", "-f", "mov",
+                        "-enable_drefs", "0", "-use_absolute_path", "0",
+                        "-select_streams", "V:0", "-show_entries", "stream=width,height:format=duration",
+                        "-of", "json", "-i", file.path]
+            case .spotlight:
+                return ["-name", "kMDItemDurationSeconds", "-name", "kMDItemPixelWidth",
+                        "-name", "kMDItemPixelHeight", file.path]
+            }
+        }
+    }
+
+    fileprivate struct Executable: Equatable, Sendable {
+        let url: URL
+        let device: dev_t
+        let inode: ino_t
+
+        init?(path: String) {
+            guard path.hasPrefix("/") else { return nil }
+            url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            guard let info = LocalVideoInspector.localRegularFileInfo(url),
+                  FileManager.default.isExecutableFile(atPath: url.path)
+            else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+        }
     }
 
     public struct Selection: Sendable {
         public let command: Command?
         public let alternatives: [Command]
         public let explanation: String
+        public let installation: Installation?
+    }
+
+    public enum Installation: Equatable, Sendable {
+        case blockedOffline
+        case available
+
+        public func guide(confirmed: Bool) -> URL? {
+            guard confirmed, self == .available else { return nil }
+            return URL(string: "https://ffmpeg.org/download.html")
+        }
     }
 
     public struct Details: Sendable {
@@ -29,6 +73,7 @@ public struct LocalVideoInspector: Sendable {
 
     public enum Failure: LocalizedError {
         case invalidInput
+        case unavailableExecutable(Tool)
         case timedOut
         case excessOutput
         case noMetadata(Tool)
@@ -36,6 +81,7 @@ public struct LocalVideoInspector: Sendable {
         public var errorDescription: String? {
             switch self {
             case .invalidInput: return "Choose a downloaded MP4, M4V, or MOV regular file on a local volume."
+            case .unavailableExecutable(let tool): return "\(tool.name) changed or is no longer executable. Choose the tool again."
             case .timedOut: return "The video inspection timed out."
             case .excessOutput: return "The inspector returned more than 64 KiB of metadata."
             case .noMetadata(.ffprobe): return "ffprobe could not read a video duration and resolution from this file."
@@ -65,19 +111,20 @@ public struct LocalVideoInspector: Sendable {
 
     static func supports(file: URL) -> Bool {
         file.isFileURL && !file.hasDirectoryPath && file.path.hasPrefix("/")
-            && supports(filename: file.lastPathComponent) && isLocalRegularFile(file)
+            && supports(filename: file.lastPathComponent) && localRegularFileInfo(file) != nil
     }
 
-    public func resolve(preferred: Tool?, unixOnly: Bool) -> Selection {
+    public func resolve(preferred: Tool?, unixOnly: Bool, offlineOnly: Bool = true) -> Selection {
+        // Both tools operate on local files. The offline rule also covers the installation handoff.
         let installed = Tool.allCases.compactMap { tool -> Command? in
             guard !unixOnly || tool == .ffprobe else { return nil }
             let candidates = tool == .spotlight ? [spotlightPath] : ffprobeDirectories.map { $0 + "/ffprobe" }
-            let path = candidates.first { path in
-                guard path.hasPrefix("/") else { return false }
-                let binary = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-                return Self.isLocalRegularFile(binary) && FileManager.default.isExecutableFile(atPath: path)
+            for path in candidates {
+                if let executable = Executable(path: path) {
+                    return Command(tool: tool, path: path, executable: executable)
+                }
             }
-            return path.map { Command(tool: tool, path: $0) }
+            return nil
         }
 
         let chosen = if let preferred { installed.first { $0.tool == preferred } } else { installed.first }
@@ -93,35 +140,30 @@ public struct LocalVideoInspector: Sendable {
         } else {
             explanation = "No compatible video metadata command was found."
         }
-        return Selection(command: chosen, alternatives: installed.filter { $0 != chosen }, explanation: explanation)
+        let installation: Installation? = installed.contains { $0.tool == .ffprobe }
+            ? nil : (offlineOnly ? .blockedOffline : .available)
+        return Selection(command: chosen, alternatives: installed.filter { $0 != chosen },
+                         explanation: explanation, installation: installation)
     }
 
     public func inspect(_ file: URL, using command: Command) throws -> Details {
         guard Self.supports(file: file) else { throw Failure.invalidInput }
 
-        let arguments: [String]
-        switch command.tool {
-        case .ffprobe:
-            // Restrict input to the selected container and disable external QuickTime tracks.
-            arguments = ["-v", "error", "-protocol_whitelist", "file", "-f", "mov",
-                         "-enable_drefs", "0", "-use_absolute_path", "0",
-                         "-select_streams", "V:0", "-show_entries", "stream=width,height:format=duration",
-                         "-of", "json", "-i", file.path]
-        case .spotlight:
-            arguments = ["-name", "kMDItemDurationSeconds", "-name", "kMDItemPixelWidth",
-                         "-name", "kMDItemPixelHeight", file.path]
+        guard Executable(path: command.path) == command.executable else {
+            throw Failure.unavailableExecutable(command.tool)
         }
-        let result = try run(command, arguments: arguments)
+        let result = try run(command, arguments: command.arguments(for: file))
         return try metadata(result, tool: command.tool)
     }
 
-    private static func isLocalRegularFile(_ file: URL) -> Bool {
+    private static func localRegularFileInfo(_ file: URL) -> stat? {
         var info = stat()
         guard lstat(file.path, &info) == 0,
               info.st_mode & S_IFMT == S_IFREG,
-              info.st_flags & UInt32(SF_DATALESS) == 0
-        else { return false }
-        return (try? file.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true
+              info.st_flags & UInt32(SF_DATALESS) == 0,
+              (try? file.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true
+        else { return nil }
+        return info
     }
 
     private func metadata(_ data: Data, tool: Tool) throws -> Details {
@@ -162,7 +204,7 @@ public struct LocalVideoInspector: Sendable {
         try Task.checkCancellation()
         let process = Process()
         let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: command.path)
+        process.executableURL = command.executable.url
         process.arguments = arguments
         process.environment = ["PATH": "/usr/bin:/bin", "LC_ALL": "C"]
         process.standardInput = FileHandle.nullDevice
