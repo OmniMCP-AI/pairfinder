@@ -80,6 +80,22 @@ the scan. Verification uses a live filesystem view and rejects detected
 changes. Closing or cancelling the sheet cancels its comparison worker.
 Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 
+Choose **Disk Usage** to scan the active pane's folder in a separate window.
+PairFinder shows regular-file sizes as allocated blocks and logical bytes.
+The treemap scales rectangles by the selected size, with **List** available
+for all entries, including folders with zero bytes. Click a folder to scan it
+within the original root. **Back** restores the previous results, and **Stop**
+keeps the subtotal already received. Coverage gaps show sample paths and count
+skipped entries, including directories on another volume. The scan skips
+symlinks, counts each hard-linked file at its first observed path, and reads
+metadata without opening file contents. Each drill starts its own hard-link
+accounting. Allocated bytes can differ from actual free space reclaimed on
+filesystems with shared blocks.
+
+Set `PAIRFINDER_DISK_USAGE` to use a custom adapter path. The adapter reads
+one tree per request and streams results. Comparing historical scans to
+attribute growth to subtrees is still open.
+
 Choose **Recovery** in the toolbar, then select an existing private folder on
 the same volume as the file with no extended ACL. **Move File to Recovery…**
 confirms the active pane's selected regular file and shows the recovery ID after
