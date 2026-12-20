@@ -167,6 +167,7 @@ private struct ShellView: View {
     @State private var cleaningRequest: SpringCleaningRequest?
     @State private var cleaningWorker = ListingWorker()
     @State private var compareOpen = false
+    @State private var sshBrowserOpen = false
     @State private var textDiffRequest: TextDiffRequest?
     @State private var textDiffWorker = ListingWorker()
     @StateObject private var imageOverlay = ImageOverlayModel()
@@ -223,6 +224,7 @@ private struct ShellView: View {
             }
             .help("Review the active folder using local filenames and metadata")
             Button("Compare") { compareOpen = true }
+            Button("SSH…") { sshBrowserOpen = true }
             Button("Recovery") {
                 recoveryRequest = RecoveryRequest(selectedFiles: activeModel.selectedItems.filter { !$0.directory }.map(\.path))
             }
@@ -255,6 +257,9 @@ private struct ShellView: View {
                 imagePair: selectedFiles.map { ($0.left.fileURL, $0.right.fileURL) },
                 imageOverlay: imageOverlay
             )
+        }
+        .sheet(isPresented: $sshBrowserOpen) {
+            SSHBrowserSheet()
         }
         .sheet(isPresented: $workspacesOpen, onDismiss: restoreSelectedWorkspace) {
             WorkspaceSheet(left: left.navigation, right: right.navigation, focus: lastActive.active) {
