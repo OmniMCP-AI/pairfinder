@@ -220,8 +220,10 @@ struct ComparisonSheet: View {
             } else if let report {
                 if openedPair != nil {
                     let count = report.entries.filter { $0.copy?.direction == direction }.count
-                    Text("\(count) \(count == 1 ? "file eligible" : "files eligible") to copy. Select the files to review.")
-                        .foregroundStyle(.secondary)
+                    if count > 0 {
+                        Text("\(count) \(count == 1 ? "file eligible" : "files eligible") for a new copy.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if !report.complete {
                     Text("Some entries could not be inspected or were outside the scan.").foregroundStyle(.secondary)
