@@ -247,6 +247,12 @@ Expand a group to see the suggested order and which filename markers contributed
 Similar names can belong to unrelated documents. If a signed copy is authoritative,
 keep it alongside the editable source.
 
+Choose **Compare Word Body Text** to check up to 48 accessible DOCX files in
+that folder. PairFinder uses shared phrases to suggest likely pairs with
+different filenames and flag weak matches among similarly named files. The
+results include overlap and coverage. Version order and signed-copy status
+remain inferred.
+
 Choose **Preview with Previous…** to see two originals side by side in Quick Look.
 **Text Diff with Previous…** shows line changes for supported text files.
 When both adjacent candidates are DOCX, **Word Body Text Diff with Previous…**
@@ -986,9 +992,12 @@ remaining evaluation for Word and spreadsheets in the
 [specialized comparison guide](../../docs/research/specialized-comparison.md).
 
 Space in a file pane toggles the preview beside the two panes. It follows the
-active pane's selection, shows file size and modification time, and uses the
-macOS Quick Look view for text, images, PDFs and audiovisual files. Other types
-and folders show a fallback; inaccessible or missing files show an error.
+active pane's selection and shows file size and modification time. Local text,
+images, PDFs, and audiovisual files use macOS Quick Look. For mounted shares,
+PairFinder previews supported UTF text up to 128 KiB and supported raster images
+or the first page of a PDF up to 8 MiB in memory. Larger files and other mounted
+formats show file details when available. A timed-out request shows an error
+or available file details. macOS unmount notifications clear the affected preview.
 
 Supported local MOV, MP4, M4V, WAV, MP3 and M4A files can also show duration
 and, for video, display dimensions. Those properties load separately from
