@@ -128,12 +128,17 @@ and the apply window expires after five minutes. PairFinder skips changed
 items, protected paths and occupied destinations. A batch can create a folder
 when the recovery journal and destination are on the same volume.
 
+To edit a destination filename, select one move and choose **Rename Selected
+File…**. **Review Rename** checks the proposed filename in the planned folder
+and displays the exact destination. Choose **Apply Reviewed Rename** to move
+the original there. This operation is included in the history and undo flow.
+
 Open **Spring Cleaning → History…** to inspect completed, skipped, interrupted
 and unattempted steps. **Undo Completed Steps…** reverses the completed work
 after restart where recorded file and folder state still matches. Later edits
 and interrupted steps with uncertain outcomes stay in place for inspection.
-Tag edits and custom rename proposals are outside the current Spring Cleaning
-plan. Set `PAIRFINDER_CLEANING` to use a custom review adapter path.
+Tag edits are outside the current Spring Cleaning plan. Set `PAIRFINDER_CLEANING`
+to use a custom review adapter path.
 
 After reviewing or refining the draft grouping, choose **Export Skill…**.
 Enter a shareable name such as `customer-draft-review` for the folder containing

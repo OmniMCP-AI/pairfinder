@@ -2,7 +2,7 @@
 //! within the checked local tree, using pinned parents and exclusive rename.
 //! A syscall interrupted before its journal commit is shown for inspection.
 use crate::operation_journal::{FileState, Identity, OperationJournal};
-use crate::spring_cleaning::{open_local_root, Review, Status, DIR_FLAGS};
+use crate::spring_cleaning::{is_excluded, open_local_root, Review, Status, DIR_FLAGS};
 use rustix::fs::{self, AtFlags, Mode, RenameFlags};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,8 @@ pub struct Plan {
     root: PathBuf,
     #[serde(skip)]
     folders: BTreeMap<Relative, FileState>,
+    #[serde(skip)]
+    exclusions: Vec<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -44,6 +46,41 @@ pub struct ProposedMove {
     creates: Vec<Relative>,
     #[serde(skip)]
     checked: FileState,
+}
+
+/// An edited move awaiting approval of its exact destination in the live review.
+pub struct ReviewedRename {
+    proposed: ProposedMove,
+    batch: Batch,
+}
+
+impl ReviewedRename {
+    pub fn id(&self) -> &str {
+        &self.batch.id
+    }
+
+    pub fn proposed(&self) -> &ProposedMove {
+        &self.proposed
+    }
+
+    pub fn apply(
+        self,
+        review_id: &str,
+        selected: &[usize],
+        destination: &[String],
+        journal: &Path,
+    ) -> io::Result<Batch> {
+        if review_id != self.id()
+            || selected != [self.proposed.id]
+            || destination != self.proposed.destination
+        {
+            return Err(failure(
+                "Approval must match the reviewed rename destination.",
+            ));
+        }
+        self.batch.check_rename(journal)?;
+        self.batch.apply(journal)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -103,6 +140,7 @@ impl Plan {
             skipped: vec![],
             root: root.to_owned(),
             folders: BTreeMap::new(),
+            exclusions: review.exclusions.clone(),
         };
         let result = (|| -> io::Result<()> {
             protect(root, journal)?;
@@ -159,6 +197,50 @@ impl Plan {
         plan
     }
 
+    /// Prepare one filename edit, keeping the reviewed parents and file state.
+    pub fn review_rename(
+        mut self,
+        id: usize,
+        filename: String,
+        journal: &Path,
+    ) -> io::Result<ReviewedRename> {
+        if self.root.to_str().is_none() {
+            return Err(failure(
+                "The full rename destination cannot be shown as UTF-8.",
+            ));
+        }
+        let step = self
+            .moves
+            .get_mut(id)
+            .filter(|step| step.id == id)
+            .ok_or_else(|| failure("Select a reviewed move to rename."))?;
+        if filename == name(&step.destination)
+            || filename.trim().is_empty()
+            || filename.len() > 255
+            || filename.contains(['\\', ':'])
+            || !valid(std::slice::from_ref(&filename))
+        {
+            return Err(failure(
+                "Enter a different filename without separators or a leading dot (up to 255 bytes).",
+            ));
+        }
+        *step.destination.last_mut().unwrap() = filename;
+        if is_excluded(
+            &step.destination.iter().collect::<PathBuf>(),
+            &self.exclusions,
+        ) {
+            return Err(failure(
+                "The rename destination was left out of this review.",
+            ));
+        }
+        let batch = self.prepare_batch(&BTreeSet::from([id]))?;
+        batch.check_rename(journal)?;
+        Ok(ReviewedRename {
+            proposed: self.moves.swap_remove(id),
+            batch,
+        })
+    }
+
     /// The input refers only to indices in this live, single-use review.
     pub fn apply(self, selected: Vec<usize>, journal: &Path) -> io::Result<Batch> {
         let unique: BTreeSet<_> = selected.iter().copied().collect();
@@ -170,6 +252,10 @@ impl Plan {
             return Err(failure("Approval must select reviewed steps exactly once."));
         }
         protect(&self.root, journal)?;
+        self.prepare_batch(&unique)?.apply(journal)
+    }
+
+    fn prepare_batch(&self, selected: &BTreeSet<usize>) -> io::Result<Batch> {
         let id = format!(
             "{:020}-{}",
             SystemTime::now()
@@ -185,11 +271,7 @@ impl Plan {
             directories: vec![],
             steps: vec![],
         };
-        for step in self
-            .moves
-            .into_iter()
-            .filter(|step| unique.contains(&step.id))
-        {
+        for step in self.moves.iter().filter(|step| selected.contains(&step.id)) {
             for path in prefixes(&step.source).chain(prefixes(&step.destination)) {
                 if batch.directory(path).is_none() {
                     let state = self.folders.get(path).cloned();
@@ -200,19 +282,28 @@ impl Plan {
                     });
                 }
             }
-            for path in step.creates {
+            for path in &step.creates {
                 if !batch.steps.iter().any(
-                    |step| matches!(&step.action, Action::Create { path: other } if *other == path),
+                    |step| matches!(&step.action, Action::Create { path: other } if other == path),
                 ) {
-                    batch.steps.push(Step::pending(Action::Create { path }));
+                    batch
+                        .steps
+                        .push(Step::pending(Action::Create { path: path.clone() }));
                 }
             }
             batch.steps.push(Step::pending(Action::Move {
-                source: step.source,
-                destination: step.destination,
-                before: step.checked,
+                source: step.source.clone(),
+                destination: step.destination.clone(),
+                before: step.checked.clone(),
             }));
         }
+        Ok(batch)
+    }
+}
+
+impl Batch {
+    fn apply(mut self, journal: &Path) -> io::Result<Self> {
+        let batch = &mut self;
         let journal = OperationJournal::open(journal)?;
         batch.save(&journal, false)?;
 
@@ -244,7 +335,7 @@ impl Plan {
             }
             batch.save(&journal, true)?;
         }
-        Ok(batch)
+        Ok(self)
     }
 }
 
@@ -440,10 +531,45 @@ impl Batch {
     ) -> io::Result<()> {
         let root = self.root();
         for path in [source, destination] {
-            if !valid(path) {
-                return Err(failure("This filename is protected or unsupported."));
-            }
             journal.protect(&root.join(path.iter().collect::<PathBuf>()))?;
+        }
+        if !self.check_move(source, destination, before)?
+            && Identity::of(&fs::fstat(&journal.dir)?).device != before.identity.device
+        {
+            return Err(failure(
+                "Folder creation requires the recovery journal on this volume.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_rename(&self, journal: &Path) -> io::Result<()> {
+        protect(&self.root(), journal)?;
+        let Some(Step {
+            action:
+                Action::Move {
+                    source,
+                    destination,
+                    before,
+                },
+            ..
+        }) = self.steps.last()
+        else {
+            return Err(failure("Select a reviewed move to rename."));
+        };
+        self.check_move(source, destination, before)?;
+        Ok(())
+    }
+
+    /// Returns whether the reviewed destination parent already exists.
+    fn check_move(
+        &self,
+        source: &[String],
+        destination: &[String],
+        before: &FileState,
+    ) -> io::Result<bool> {
+        if !valid(source) || !valid(destination) {
+            return Err(failure("This filename is protected or unsupported."));
         }
         let from = self.open(parent(source))?;
         writable(&from)?;
@@ -453,12 +579,9 @@ impl Batch {
         if let Some(to) = self.locate(parent(destination), true)? {
             writable(&to)?;
             absent(&to, name(destination))?;
-        } else if Identity::of(&fs::fstat(&journal.dir)?).device != before.identity.device {
-            return Err(failure(
-                "Folder creation requires the recovery journal on this volume.",
-            ));
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     // Retain the last observed metadata of created folders across our own
