@@ -113,6 +113,96 @@ fn undo_recovers_only_the_new_keep_both_file_after_restart() -> io::Result<()> {
 }
 
 #[test]
+fn undo_recovers_only_the_new_keep_both_copy_after_restart() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    let recovery = create_recovery(root)?;
+    fs::write(root.join("source.txt"), b"source contents")?;
+    fs::write(root.join("report.txt"), b"original destination")?;
+
+    let skipped = journal_command(root, &["copy", "--skip", "source.txt", "report.txt"])?;
+    assert!(skipped.status.success());
+    let outcome: serde_json::Value = serde_json::from_slice(&skipped.stdout)?;
+    assert_eq!(outcome["status"], "skipped");
+    let history: serde_json::Value =
+        serde_json::from_slice(&journal_command(root, &["history"])?.stdout)?;
+    assert_eq!(history, serde_json::json!([]));
+
+    let copied = journal_command(root, &["copy", "--keep-both", "source.txt", "report.txt"])?;
+    assert!(
+        copied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&copied.stderr)
+    );
+    let outcome: serde_json::Value = serde_json::from_slice(&copied.stdout)?;
+    assert_eq!(outcome["status"], "copied");
+    let path = root.canonicalize()?.join("report (2).txt");
+    assert_eq!(outcome["path"].as_str(), path.to_str());
+    assert_eq!(fs::read(&path)?, b"source contents");
+    let history: serde_json::Value =
+        serde_json::from_slice(&journal_command(root, &["history"])?.stdout)?;
+    assert_eq!(history[0]["status"], "ready");
+    assert_eq!(history[0]["requires_recovery"], true);
+    assert_eq!(
+        history[0]["source"].as_str(),
+        root.canonicalize()?.join("source.txt").to_str()
+    );
+    assert_eq!(history[0]["destination"].as_str(), path.to_str());
+    let id = history[0]["id"].as_str().unwrap();
+
+    fs::write(root.join("source.txt"), b"newer source contents")?;
+    assert!(!journal_command(root, &["undo", id])?.status.success());
+    let undone = journal_command(root, &["undo", id, "recovery"])?;
+    assert!(
+        undone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&undone.stderr)
+    );
+    assert!(!path.exists());
+    assert_eq!(fs::read(root.join("source.txt"))?, b"newer source contents");
+    assert_eq!(fs::read(root.join("report.txt"))?, b"original destination");
+
+    let items = recovery.items()?;
+    assert_eq!(items.len(), 1);
+    recovery.restore(&items[0].id, &path)?;
+    assert_eq!(fs::read(path)?, b"source contents");
+    Ok(())
+}
+
+#[test]
+fn undo_preserves_an_edit_or_replacement_of_a_copy() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    let recovery = create_recovery(root)?;
+    fs::write(root.join("source"), b"draft")?;
+    assert!(
+        journal_command(root, &["copy", "--skip", "source", "copy"])?
+            .status
+            .success()
+    );
+    let id = completed_operation_id(root)?;
+    let path = root.join("copy");
+
+    // The edit keeps the same inode and size.
+    fs::write(&path, b"edits")?;
+    let undone = journal_command(root, &["undo", &id, "recovery"])?;
+    assert!(!undone.status.success());
+    assert!(String::from_utf8_lossy(&undone.stderr).contains("copied file changed"));
+    assert_eq!(fs::read(&path)?, b"edits");
+
+    fs::rename(&path, root.join("edited"))?;
+    fs::write(&path, b"draft")?;
+    assert!(!journal_command(root, &["undo", &id, "recovery"])?
+        .status
+        .success());
+    assert_eq!(fs::read(path)?, b"draft");
+    assert_eq!(fs::read(root.join("edited"))?, b"edits");
+    assert_eq!(fs::read(root.join("source"))?, b"draft");
+    assert!(recovery.items()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn undo_recovers_an_empty_new_folder_but_preserves_one_with_contents() -> io::Result<()> {
     let tree = tempfile::tempdir()?;
     let recovery = create_recovery(tree.path())?;

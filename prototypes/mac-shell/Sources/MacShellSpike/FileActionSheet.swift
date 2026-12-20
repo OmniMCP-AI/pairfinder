@@ -127,17 +127,12 @@ struct FileActionSheet: View {
                 Text("Skip").tag(false)
             }
             .disabled(running || succeeded)
-            if action.kind != .copy {
-                Toggle(action.kind.undoLabel, isOn: $recordUndo)
-                    .disabled(running || succeeded)
-                Text(recordUndo
-                    ? action.kind.undoDetail
-                    : "PairFinder cannot undo this operation.")
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("PairFinder cannot undo this operation yet.")
-                    .foregroundStyle(.secondary)
-            }
+            Toggle(action.kind.undoLabel, isOn: $recordUndo)
+                .disabled(running || succeeded)
+            Text(recordUndo
+                ? action.kind.undoDetail
+                : "PairFinder cannot undo this operation.")
+                .foregroundStyle(.secondary)
             if running { ProgressView("Working…") }
             if let message { Text(message).textSelection(.enabled) }
             HStack {
@@ -162,7 +157,7 @@ struct FileActionSheet: View {
         guard validName && !running && !succeeded else { return }
         running = true
         message = nil
-        action.submit(name: leaf, keepBoth: keepBoth, recordUndo: action.kind != .copy && recordUndo, on: worker) { result in
+        action.submit(name: leaf, keepBoth: keepBoth, recordUndo: recordUndo, on: worker) { result in
             running = false
             refresh()
             do {

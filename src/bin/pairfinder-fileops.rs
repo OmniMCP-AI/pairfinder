@@ -17,14 +17,15 @@ use std::process::ExitCode;
 const USAGE: &str = "pairfinder-fileops create|create-folder --skip|--keep-both DESTINATION
 pairfinder-fileops copy|move|rename --skip|--keep-both SOURCE DESTINATION
 pairfinder-fileops --journal DIR create|create-folder --skip|--keep-both DESTINATION
-pairfinder-fileops --journal DIR move|rename --skip|--keep-both SOURCE DESTINATION
+pairfinder-fileops --journal DIR copy|move|rename --skip|--keep-both SOURCE DESTINATION
 pairfinder-fileops --journal DIR history
 pairfinder-fileops --journal DIR undo ID [RECOVERY]
 pairfinder-fileops --protect-journal DIR COMMAND ...
 
 Draft adapter for direct local operations. Use paths you are authorized to
 change and keep protected locations out of the request. A private journal
-enables undo for new files and folders and same-volume moves and renames of regular files.";
+enables undo for new files and folders, regular-file copies, and same-volume
+moves and renames of regular files.";
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 enum JournalMode<'a> {
@@ -80,6 +81,7 @@ fn journal_operation(args: &[std::ffi::OsString], journal: &OperationJournal) ->
                         "source": item.source.as_deref().map(Path::to_string_lossy),
                         "destination": item.destination.as_deref().map(Path::to_string_lossy),
                         "recovery_root": item.recovery_root.as_deref().map(Path::to_string_lossy),
+                        "requires_recovery": item.requires_recovery,
                         "status": item.status,
                         "error": item.error,
                     })
@@ -169,8 +171,20 @@ fn operation(
         }
         (Some("copy"), [source, destination]) => {
             let destination = validate(Path::new(destination))?;
-            warn();
-            match copy_file(source, destination, policy)? {
+            let unrecorded_copy = || {
+                warn();
+                copy_file(source, &destination, policy)
+            };
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let outcome = match journal {
+                Some(JournalMode::Record(journal)) => {
+                    journal.copy_file(&std::path::absolute(source)?, &destination, policy)?
+                }
+                _ => unrecorded_copy()?,
+            };
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            let outcome = unrecorded_copy()?;
+            match outcome {
                 CopyOutcome::Copied(path) => ("copied", path),
                 CopyOutcome::Skipped(path) => ("skipped", path),
             }

@@ -1,6 +1,6 @@
 //! Apply a selected, newly created copy after rechecking its comparison evidence.
 
-use rustix::fd::{AsFd, OwnedFd};
+use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
 use rustix::fs::{self, Access, AtFlags, FileType, Mode, OFlags, RenameFlags, Stat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -189,12 +189,7 @@ impl ReviewedCopy {
             return Err(io::Error::other("source changed before copying"));
         }
         let stage = Stage::new(&destination)?;
-        let staged = File::from(fs::openat(
-            &stage.directory,
-            "data",
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )?);
+        let staged = stage.create_data()?;
         crate::stage_file_data(&input, &staged)?;
         staged.set_times(FileTimes::new().set_modified(input.metadata()?.modified()?))?;
         crate::finish_staged_file(&staged, self.file.mode)?;
@@ -338,14 +333,14 @@ impl DirectoryPath {
     }
 }
 
-struct Stage<'a> {
-    parent: &'a OwnedFd,
+pub(crate) struct Stage<'a> {
+    parent: BorrowedFd<'a>,
     name: OsString,
-    directory: OwnedFd,
+    pub(crate) directory: OwnedFd,
 }
 
 impl<'a> Stage<'a> {
-    fn new(parent: &'a OwnedFd) -> io::Result<Self> {
+    pub(crate) fn new(parent: &'a impl AsFd) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -359,7 +354,8 @@ impl<'a> Stage<'a> {
         Self::create(parent, name)
     }
 
-    fn create(parent: &'a OwnedFd, name: OsString) -> io::Result<Self> {
+    fn create(parent: &'a impl AsFd, name: OsString) -> io::Result<Self> {
+        let parent = parent.as_fd();
         fs::mkdirat(parent, &name, Mode::RWXU)?;
         let directory = match fs::openat(parent, &name, directory_flags(), Mode::empty()) {
             Ok(directory) => directory,
@@ -373,6 +369,15 @@ impl<'a> Stage<'a> {
             name,
             directory,
         })
+    }
+
+    pub(crate) fn create_data(&self) -> io::Result<File> {
+        Ok(File::from(fs::openat(
+            &self.directory,
+            "data",
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?))
     }
 }
 

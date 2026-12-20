@@ -123,7 +123,7 @@ pub enum CopyOutcome {
 }
 
 /// Copy a regular file into a new entry, without replacing existing entries.
-/// The caller must authorize and protect both paths. Copies do not yet support undo.
+/// The caller must authorize and protect both paths. This function does not record undo.
 /// macOS uses the system copy API to copy extended attributes along with the data.
 /// Ownership, timestamps, and access control lists are not preserved.
 /// Only Unix is supported; a source whose final component is a symlink is rejected.
@@ -138,11 +138,8 @@ pub fn copy_file(
     destination: impl AsRef<Path>,
     policy: CollisionPolicy,
 ) -> io::Result<CopyOutcome> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-    let input = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(source)?;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let input = open_copy_input(source.as_ref())?;
     let before = input.metadata()?;
     if !before.is_file() {
         return Err(io::Error::new(
@@ -208,6 +205,15 @@ pub fn copy_file(
         io::ErrorKind::AlreadyExists,
         "no available destination name",
     ))
+}
+
+#[cfg(unix)]
+fn open_copy_input(source: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(source)
 }
 
 #[cfg(unix)]

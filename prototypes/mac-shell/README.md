@@ -197,15 +197,15 @@ skipping a collision or keeping both items. Select multiple rows to review a
 batch copy or move to the other pane. The batch lists each result, including
 failures. **Stop After Current** lets the active operation finish and leaves
 the remaining items untouched. Use **Recovery → Manual Change History** to undo
-recorded creations or same-volume regular-file moves and renames after restart.
-To undo a creation, first choose a private Recovery folder on the same volume.
-Undo moves an unchanged empty item into Recovery, where it can be restored.
-Edited files and folders with new contents stay in place. Moves and renames
-require that the original name is free. History
-keeps any interrupted operation and its paths for inspection. Keep the affected
-entries and their parents stable during the operation, including Undo. Copies
-have no manual Undo and support regular files. Moves and renames require a
-filesystem with exclusive rename.
+recorded creations, regular-file copies, or same-volume regular-file moves and
+renames after restart. To undo a creation or copy, first choose a private
+Recovery folder on the same volume as the item to undo. Undo moves the unchanged
+item into Recovery, where it can be restored. Undoing a copy leaves its source
+in place. Edited files and folders with new contents stay in place. Moves and
+renames require that the original name is free. History keeps any interrupted
+operation and its paths for inspection. Keep the affected entries and their
+parents stable during the operation, including Undo. Recorded copies, moves,
+and renames require a filesystem with exclusive rename.
 Set `PAIRFINDER_FILEOPS` to use a custom adapter path.
 
 Use Command-C in a file pane or **Copy** from the row menu to put native file URLs
