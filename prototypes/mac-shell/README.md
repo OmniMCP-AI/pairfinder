@@ -517,13 +517,21 @@ Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 Right-click a single local UTF-8 `.txt` file and choose **Convert Text to RTF…**.
 Choose an output folder, name and font size, then click **Preview** to review a
 converted RTF sample, the destination and the literal `textutil` arguments for
-the saved copy. Changes require a new preview. **Approve and Save RTF** runs
-Apple's `/usr/bin/textutil` on a private
-staged copy and publishes to an unoccupied path. The original stays in place.
-The utility can read the staged input and macOS libraries and fonts, and it
-writes to PairFinder's inherited output descriptor. The macOS sandbox denies
-direct network access and path-based writes. This prototype uses macOS's
-deprecated `sandbox-exec` and reports a failure if confinement is unavailable.
+the saved copy.
+
+For a single local file up to 16 MiB, choose **Compress to Gzip…**. Set the
+output folder and `.gz` filename, and choose a compression level from 1 to 9.
+**Preview** runs the compressor to measure the result and shows both sizes and
+the literal `gzip` arguments. PairFinder leaves the source name and timestamp out
+of the Gzip header.
+
+Changes in either sheet require a new preview. Approval runs Apple's
+`/usr/bin/textutil` or `/usr/bin/gzip` on a private staged copy and publishes to
+an unoccupied path. The original stays in place. The utility can read the staged
+input and macOS libraries and fonts, and it writes to PairFinder's inherited
+output descriptor. The macOS sandbox denies direct network access and
+path-based writes. This prototype uses macOS's deprecated `sandbox-exec` and
+reports a failure if confinement is unavailable.
 
 **Stop Conversion** terminates and reaps the utility before removing its staging
 files. A forced kill of the helper itself can leave a private

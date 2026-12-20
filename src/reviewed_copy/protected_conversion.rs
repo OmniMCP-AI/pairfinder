@@ -1,4 +1,4 @@
-//! One local conversion: UTF-8 plain text to RTF using macOS textutil.
+//! Fixed local conversions through the same confined copy and publication flow.
 
 use super::{
     directory_flags, identity, open_directory, require_missing, CopyConfirmation, DirectoryPath,
@@ -16,9 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const UTILITY: &str = "/usr/bin/textutil";
 const SANDBOX: &str = "/usr/bin/sandbox-exec";
-const MAX_INPUT: u64 = 2 * 1024 * 1024;
 const MAX_OUTPUT: u64 = 32 * 1024 * 1024;
 const SAMPLE_CHARACTERS: usize = 360;
 // PairFinder opens the output descriptor. The staged input gets a literal
@@ -34,12 +32,58 @@ const PROFILE: &str = r#"
 (deny process-exec*)
 (deny network*)
 (deny mach-lookup)
-(allow process-exec (literal "/usr/bin/textutil"))
+(allow process-exec (literal (param "UTILITY")))
 (allow file-read-metadata file-test-existence (path-ancestors (param "INPUT")))
 (allow file-read* file-test-existence
     (subpath "/System/Library") (subpath "/usr/lib") (subpath "/usr/share")
-    (literal "/usr/bin/textutil") (literal "/dev/null") (literal (param "INPUT")))
+    (literal (param "UTILITY")) (literal "/dev/null") (literal (param "INPUT")))
 "#;
+
+#[derive(Clone, Copy)]
+enum Recipe {
+    TextToRtf(u8),
+    Gzip(u8),
+}
+
+impl Recipe {
+    fn utility(self) -> &'static str {
+        match self {
+            Self::TextToRtf(_) => "/usr/bin/textutil",
+            Self::Gzip(_) => "/usr/bin/gzip",
+        }
+    }
+
+    fn input_limit(self) -> u64 {
+        match self {
+            Self::TextToRtf(_) => 2 * 1024 * 1024,
+            Self::Gzip(_) => 16 * 1024 * 1024,
+        }
+    }
+
+    fn extensions(self) -> (Option<&'static str>, &'static str) {
+        match self {
+            Self::TextToRtf(_) => (Some("txt"), "rtf"),
+            Self::Gzip(_) => (None, "gz"),
+        }
+    }
+
+    fn verify_output(self, output: &mut File) -> io::Result<()> {
+        let (expected, format): (&[u8], &str) = match self {
+            Self::TextToRtf(_) => (b"{\\rtf", "RTF"),
+            Self::Gzip(_) => (b"\x1f\x8b\x08", "Gzip"),
+        };
+        let mut header = [0; 5];
+        let header = &mut header[..expected.len()];
+        output.rewind()?;
+        output.read_exact(header)?;
+        if header != expected {
+            return Err(io::Error::other(format!(
+                "Protected conversion did not produce {format}."
+            )));
+        }
+        output.rewind()
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,29 +93,51 @@ pub struct ProtectedConversion {
     file: FileState,
     destination: DirectoryPath,
     output_name: String,
-    points: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    points: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gzip_level: Option<u8>,
     stage_id: u64,
 }
 
 impl ProtectedConversion {
     /// Capture a no-write preview. The caller must authorize both paths.
     pub fn preview(source: &Path, output: &Path, points: u8) -> io::Result<(Self, String)> {
-        require_utility(Path::new(UTILITY))?;
-        require_utility(Path::new(SANDBOX))?;
-        let source_name = path_name(source, "txt")?.to_owned();
-        let output_name = path_name(output, "rtf")?.to_owned();
         validate_points(points)?;
-        let (source, from) = capture_parent(source.parent().unwrap())?;
-        let (destination, to) = capture_parent(output.parent().unwrap())?;
-        require_missing(&to, output_name.as_ref())?;
-        require_writable(&to)?;
-        let (input, file) = open_source(&from, source_name.as_ref())?;
-        let text = read_source(input, &file)?;
-        let mut characters = text.chars();
+        let (plan, bytes) = Self::preview_input(source, output, Recipe::TextToRtf(points))?;
+        let mut characters = as_text(&bytes)?.chars();
         let mut sample: String = characters.by_ref().take(SAMPLE_CHARACTERS).collect();
         if characters.next().is_some() {
             sample.push('…');
         }
+        Ok((plan, sample))
+    }
+
+    /// Preview the actual compressed size without publishing an output.
+    pub fn preview_gzip(source: &Path, output: &Path, level: u8) -> io::Result<(Self, u64, u64)> {
+        validate_gzip_level(level)?;
+        let recipe = Recipe::Gzip(level);
+        let (plan, bytes) = Self::preview_input(source, output, recipe)?;
+        let compressed = preview_stdout(recipe, &bytes)?.metadata()?.len();
+        Ok((plan, bytes.len() as u64, compressed))
+    }
+
+    fn preview_input(source: &Path, output: &Path, recipe: Recipe) -> io::Result<(Self, Vec<u8>)> {
+        require_utility(Path::new(recipe.utility()))?;
+        require_utility(Path::new(SANDBOX))?;
+        let (source_extension, output_extension) = recipe.extensions();
+        let source_name = path_name(source, source_extension)?.to_owned();
+        let output_name = path_name(output, Some(output_extension))?.to_owned();
+        let (source, from) = capture_parent(source.parent().unwrap())?;
+        let (destination, to) = capture_parent(output.parent().unwrap())?;
+        require_missing(&to, output_name.as_ref())?;
+        require_writable(&to)?;
+        let (input, file) = open_source(&from, source_name.as_ref(), recipe.input_limit())?;
+        let bytes = read_source(input, &file, recipe.input_limit())?;
+        let (points, gzip_level) = match recipe {
+            Recipe::TextToRtf(points) => (Some(points), None),
+            Recipe::Gzip(level) => (None, Some(level)),
+        };
         let stage_id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
@@ -84,83 +150,62 @@ impl ProtectedConversion {
                 destination,
                 output_name,
                 points,
+                gzip_level,
                 stage_id,
             },
-            sample,
+            bytes,
         ))
     }
 
+    fn recipe(&self) -> io::Result<Recipe> {
+        match (self.points, self.gzip_level) {
+            (Some(points), None) => {
+                validate_points(points)?;
+                Ok(Recipe::TextToRtf(points))
+            }
+            (None, Some(level)) => {
+                validate_gzip_level(level)?;
+                Ok(Recipe::Gzip(level))
+            }
+            _ => Err(io::Error::other(
+                "Expected exactly one approved conversion.",
+            )),
+        }
+    }
+
     pub fn paths(&self) -> io::Result<(PathBuf, PathBuf)> {
-        validate_name(&self.source_name, "txt")?;
-        validate_name(&self.output_name, "rtf")?;
-        validate_points(self.points)?;
+        let (source_extension, output_extension) = self.recipe()?.extensions();
+        validate_name(&self.source_name, source_extension)?;
+        validate_name(&self.output_name, Some(output_extension))?;
         Ok((
             self.source.root_path().join(&self.source_name),
             self.destination.root_path().join(&self.output_name),
         ))
     }
 
-    /// Literal argv of the one utility. The runner redirects stdout privately.
+    /// Literal argv of the approved utility. The runner captures stdout privately.
     pub fn argv(&self) -> io::Result<Vec<String>> {
         self.paths()?;
-        let mut argv = self.conversion_argv();
+        let mut argv = conversion_argv(self.recipe()?);
         argv.extend(["--".to_owned(), self.stage_input()?]);
         Ok(argv)
     }
 
     /// Render the bounded sample through the same converter using private descriptors.
     pub fn preview_rtf(&self, sample: &str) -> io::Result<String> {
-        validate_points(self.points)?;
+        let recipe = self.recipe()?;
+        let Recipe::TextToRtf(_) = recipe else {
+            return Err(io::Error::other("Expected a text conversion."));
+        };
         let sample: String = sample.chars().take(SAMPLE_CHARACTERS + 1).collect();
-        let mut input = tempfile::tempfile()?;
-        input.write_all(sample.as_bytes())?;
-        input.rewind()?;
-        let mut output = tempfile::tempfile()?;
-        let mut argv = self.conversion_argv();
-        argv.push("-stdin".to_owned());
-        // No input path is needed when the converter receives only the sample descriptor.
-        execute(
-            &argv,
-            "/dev/null",
-            input.into(),
-            output.try_clone()?,
-            || false,
-        )?;
-        output.rewind()?;
         let mut rtf = String::new();
-        output.read_to_string(&mut rtf)?;
-        if !rtf.starts_with("{\\rtf") {
-            return Err(io::Error::other(
-                "Text conversion did not produce an RTF preview.",
-            ));
-        }
+        preview_stdout(recipe, sample.as_bytes())?.read_to_string(&mut rtf)?;
         Ok(rtf)
-    }
-
-    fn conversion_argv(&self) -> Vec<String> {
-        [
-            UTILITY,
-            "-convert",
-            "rtf",
-            "-format",
-            "txt",
-            "-inputencoding",
-            "UTF-8",
-            "-font",
-            "Helvetica",
-            "-fontsize",
-            &self.points.to_string(),
-            "-strip",
-            "-stdout",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
     }
 
     /// Apply an explicitly approved preview. The caller must reauthorize both paths.
     pub fn apply(&self, cancelled: impl Fn() -> bool) -> io::Result<CopyConfirmation> {
-        self.apply_with_utility(Path::new(UTILITY), cancelled)
+        self.apply_with_utility(Path::new(self.recipe()?.utility()), cancelled)
     }
 
     fn apply_with_utility(
@@ -172,6 +217,7 @@ impl ProtectedConversion {
         require_utility(utility)?;
         require_utility(Path::new(SANDBOX))?;
         let argv = self.argv()?;
+        let recipe = self.recipe()?;
         let source_name = Path::new(&self.source_name);
         let output_name = Path::new(&self.output_name);
         let from = self.source.open_parent(source_name)?;
@@ -180,19 +226,22 @@ impl ProtectedConversion {
         require_local(&to)?;
         require_missing(&to, output_name.as_os_str())?;
         require_writable(&to)?;
-        let (input, observed) = open_source(&from, source_name.as_os_str())?;
+        let (input, observed) = open_source(&from, source_name.as_os_str(), recipe.input_limit())?;
         if observed != self.file {
             return Err(io::Error::other(
                 "Source changed after preview. Review it again.",
             ));
         }
-        let text = read_source(input, &observed)?;
+        let bytes = read_source(input, &observed, recipe.input_limit())?;
+        if let Recipe::TextToRtf(_) = recipe {
+            as_text(&bytes)?;
+        }
         check_cancelled(&cancelled)?;
 
         let stage = Stage::create(&to, self.stage_name().into())?;
         let stage = ConversionStage {
             dir: stage,
-            input: source_name.as_os_str(),
+            input: self.stage_input_name(),
         };
         crate::recovery::private_directory_metadata(&File::from(stage.dir.directory.try_clone()?))
             .map_err(|error| {
@@ -202,11 +251,12 @@ impl ProtectedConversion {
                 )
             })?;
         let mut staged = create_file(&stage.dir.directory, stage.input)?;
-        staged.write_all(text.as_bytes())?;
+        staged.write_all(&bytes)?;
         let mut output = create_file(&stage.dir.directory, OsStr::new("data"))?;
         self.destination.open_parent(output_name)?;
         stage.recheck()?;
         execute(
+            recipe,
             &argv,
             argv.last().unwrap(),
             Stdio::null(),
@@ -214,11 +264,7 @@ impl ProtectedConversion {
             &cancelled,
         )?;
         stage.recheck()?;
-        let mut header = [0; 5];
-        output.rewind()?;
-        if output.read_exact(&mut header).is_err() || &header != b"{\\rtf" {
-            return Err(io::Error::other("Text conversion did not produce RTF."));
-        }
+        recipe.verify_output(&mut output)?;
         output.sync_all()?;
         let staged_state = FileState::from(fs::fstat(&output)?);
         if FileState::from(fs::statat(
@@ -268,11 +314,70 @@ impl ProtectedConversion {
             .destination
             .root_path()
             .join(self.stage_name())
-            .join(&self.source_name);
+            .join(self.stage_input_name());
         path.to_str()
             .map(str::to_owned)
             .ok_or_else(|| io::Error::other("Expected a UTF-8 destination path."))
     }
+
+    fn stage_input_name(&self) -> &OsStr {
+        // A source named "data" would collide with the private output.
+        if self.source_name.eq_ignore_ascii_case("data") {
+            OsStr::new("input")
+        } else {
+            OsStr::new(&self.source_name)
+        }
+    }
+}
+
+fn conversion_argv(recipe: Recipe) -> Vec<String> {
+    match recipe {
+        Recipe::TextToRtf(points) => [
+            recipe.utility(),
+            "-convert",
+            "rtf",
+            "-format",
+            "txt",
+            "-inputencoding",
+            "UTF-8",
+            "-font",
+            "Helvetica",
+            "-fontsize",
+            &points.to_string(),
+            "-strip",
+            "-stdout",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+        Recipe::Gzip(level) => vec![
+            recipe.utility().to_owned(),
+            "-n".to_owned(),
+            "-c".to_owned(),
+            format!("-{level}"),
+        ],
+    }
+}
+
+fn preview_stdout(recipe: Recipe, bytes: &[u8]) -> io::Result<File> {
+    let mut input = tempfile::tempfile()?;
+    input.write_all(bytes)?;
+    input.rewind()?;
+    let mut output = tempfile::tempfile()?;
+    let mut argv = conversion_argv(recipe);
+    if let Recipe::TextToRtf(_) = recipe {
+        argv.push("-stdin".to_owned());
+    }
+    execute(
+        recipe,
+        &argv,
+        "/dev/null",
+        input.into(),
+        output.try_clone()?,
+        || false,
+    )?;
+    recipe.verify_output(&mut output)?;
+    Ok(output)
 }
 
 fn require_utility(path: &Path) -> io::Result<()> {
@@ -306,7 +411,18 @@ fn validate_points(points: u8) -> io::Result<()> {
     }
 }
 
-fn path_name<'a>(path: &'a Path, extension: &str) -> io::Result<&'a str> {
+fn validate_gzip_level(level: u8) -> io::Result<()> {
+    if (1..=9).contains(&level) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Compression level must be between 1 and 9.",
+        ))
+    }
+}
+
+fn path_name<'a>(path: &'a Path, extension: Option<&str>) -> io::Result<&'a str> {
     let name = path
         .file_name()
         .and_then(OsStr::to_str)
@@ -316,20 +432,26 @@ fn path_name<'a>(path: &'a Path, extension: &str) -> io::Result<&'a str> {
     Ok(name)
 }
 
-fn validate_name(name: &str, extension: &str) -> io::Result<()> {
-    if !name.contains(['/', '\0'])
-        && Path::new(name)
+fn validate_name(name: &str, extension: Option<&str>) -> io::Result<()> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected a filename without slashes.",
+        ));
+    }
+    if let Some(extension) = extension {
+        if !Path::new(name)
             .extension()
             .and_then(OsStr::to_str)
             .is_some_and(|value| value.eq_ignore_ascii_case(extension))
-    {
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("Expected a .{extension} filename."),
-        ))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Expected a .{extension} filename."),
+            ));
+        }
     }
+    Ok(())
 }
 
 fn capture_parent(path: &Path) -> io::Result<(DirectoryPath, OwnedFd)> {
@@ -372,7 +494,7 @@ fn require_writable(folder: &OwnedFd) -> io::Result<()> {
     Ok(())
 }
 
-fn open_source(parent: &OwnedFd, name: &OsStr) -> io::Result<(File, FileState)> {
+fn open_source(parent: &OwnedFd, name: &OsStr, limit: u64) -> io::Result<(File, FileState)> {
     let input = File::from(fs::openat(
         parent,
         name,
@@ -381,24 +503,29 @@ fn open_source(parent: &OwnedFd, name: &OsStr) -> io::Result<(File, FileState)> 
     )?);
     let stat = fs::fstat(&input)?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
-        || !(0..=MAX_INPUT as i64).contains(&stat.st_size)
+        || !(0..=limit as i64).contains(&stat.st_size)
     {
-        return Err(io::Error::other(
-            "Choose a regular UTF-8 text file of up to 2 MB.",
-        ));
+        return Err(io::Error::other(format!(
+            "Choose a regular file of up to {} MiB.",
+            limit / (1024 * 1024)
+        )));
     }
     Ok((input, stat.into()))
 }
 
-fn read_source(mut input: File, expected: &FileState) -> io::Result<String> {
+fn read_source(mut input: File, expected: &FileState, limit: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    (&mut input).take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
+    (&mut input).take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as i64 != expected.size || FileState::from(fs::fstat(&input)?) != *expected {
         return Err(io::Error::other(
             "Source changed while reading. Review it again.",
         ));
     }
-    String::from_utf8(bytes)
+    Ok(bytes)
+}
+
+fn as_text(bytes: &[u8]) -> io::Result<&str> {
+    std::str::from_utf8(bytes)
         .ok()
         .filter(|text| !text.contains('\0'))
         .ok_or_else(|| io::Error::other("Choose a UTF-8 text file without NUL bytes."))
@@ -451,6 +578,7 @@ fn check_cancelled(cancelled: impl Fn() -> bool) -> io::Result<()> {
 }
 
 fn execute(
+    recipe: Recipe,
     argv: &[String],
     allowed_input_path: &str,
     stdin: Stdio,
@@ -460,7 +588,14 @@ fn execute(
     check_cancelled(&cancelled)?;
     let mut command = Command::new(SANDBOX);
     command
-        .args(["-D", &format!("INPUT={allowed_input_path}"), "-p", PROFILE])
+        .args([
+            "-D",
+            &format!("UTILITY={}", recipe.utility()),
+            "-D",
+            &format!("INPUT={allowed_input_path}"),
+            "-p",
+            PROFILE,
+        ])
         .args(argv)
         .env_clear()
         .env("LANG", "C")
@@ -492,14 +627,14 @@ fn execute(
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
                 return Err(io::Error::other(format!(
-                    "Confined text conversion failed ({status})."
+                    "Confined conversion failed ({status})."
                 )))
             }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             Ok(None) => {
                 break Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "Text conversion timed out.",
+                    "Conversion timed out.",
                 ))
             }
             Err(error) => break Err(error),
@@ -556,6 +691,7 @@ mod tests {
 
     #[test]
     fn sandbox_denies_other_files_and_direct_network_connections() {
+        const UTILITY: &str = "/usr/bin/textutil";
         let fixture = tempfile::tempdir().unwrap();
         let folder = fixture.path().canonicalize().unwrap();
         let allowed = folder.join("staged.txt");
@@ -566,7 +702,17 @@ mod tests {
         let parameter = format!("INPUT={}", allowed.display());
         let input = Command::new(SANDBOX)
             .args([
-                "-D", &parameter, "-p", PROFILE, UTILITY, "-convert", "rtf", "-stdout", "--",
+                "-D",
+                "UTILITY=/usr/bin/textutil",
+                "-D",
+                &parameter,
+                "-p",
+                PROFILE,
+                UTILITY,
+                "-convert",
+                "rtf",
+                "-stdout",
+                "--",
             ])
             .arg(&outside)
             .output()
@@ -576,7 +722,16 @@ mod tests {
 
         let write = Command::new(SANDBOX)
             .args([
-                "-D", &parameter, "-p", PROFILE, UTILITY, "-convert", "rtf", "-output",
+                "-D",
+                "UTILITY=/usr/bin/textutil",
+                "-D",
+                &parameter,
+                "-p",
+                PROFILE,
+                UTILITY,
+                "-convert",
+                "rtf",
+                "-output",
             ])
             .arg(&denied_output)
             .arg("--")
@@ -590,13 +745,14 @@ mod tests {
         // launcher takes no caller-supplied executable or command arguments.
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port().to_string();
-        let profile = PROFILE.replace(UTILITY, "/usr/bin/nc");
         let network = Command::new(SANDBOX)
             .args([
                 "-D",
+                "UTILITY=/usr/bin/nc",
+                "-D",
                 &parameter,
                 "-p",
-                &profile,
+                PROFILE,
                 "/usr/bin/nc",
                 "-vz",
                 "-G",

@@ -56,6 +56,94 @@ fn run(review: &Value) -> Value {
 }
 
 #[test]
+fn previews_and_undoes_a_gzip_copy() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("-archive me; 日本語.log");
+    let output = fixture.path().join("copy.gz");
+    let recovery = fixture.path().join("Recovery");
+    fs::create_dir(&recovery).unwrap();
+    fs::set_permissions(&recovery, fs::Permissions::from_mode(0o700)).unwrap();
+    let original = b"PairFinder log\n".repeat(1024);
+    fs::write(&source, &original).unwrap();
+
+    let mut command = Command::new(CLI);
+    command
+        .arg("preview-gzip")
+        .arg(&source)
+        .arg(&output)
+        .arg("6");
+    let review = response(command);
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 2);
+    let argv = review["argv"].as_array().unwrap();
+    assert_eq!(argv[..5], ["/usr/bin/gzip", "-n", "-c", "-6", "--"]);
+    assert_eq!(argv.len(), 6);
+    assert!(argv[5]
+        .as_str()
+        .unwrap()
+        .ends_with(source.file_name().unwrap().to_str().unwrap()));
+    assert_eq!(review["originalBytes"], original.len());
+    assert!(review["compressedBytes"].as_u64().unwrap() < original.len() as u64);
+
+    fs::write(&output, "occupied").unwrap();
+    assert_eq!(run(&review)["status"], "blocked");
+    assert_eq!(fs::read_to_string(&output).unwrap(), "occupied");
+    fs::remove_file(&output).unwrap();
+
+    let result = run(&review);
+    assert_eq!(result["status"], "copied", "{result}");
+    assert_eq!(
+        fs::metadata(&output).unwrap().len(),
+        review["compressedBytes"]
+    );
+    let restored = Command::new("/usr/bin/gzip")
+        .arg("-dc")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(restored.status.success());
+    assert_eq!(restored.stdout, original);
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 3);
+
+    let mut undo = Command::new(RECOVERY);
+    undo.arg("--undo-copy")
+        .arg(result["undo"].as_str().unwrap())
+        .arg(&recovery);
+    assert_eq!(response(undo)["status"], "undone");
+    assert!(!output.exists());
+    assert_eq!(fs::read(&source).unwrap(), original);
+}
+
+#[test]
+fn gzip_revalidates_the_reviewed_compression_level() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("data");
+    let output = fixture.path().join("data.gz");
+    let original = [0, 17, 255, 75];
+    fs::write(&source, original).unwrap();
+
+    let mut command = Command::new(CLI);
+    command
+        .arg("preview-gzip")
+        .arg(&source)
+        .arg(&output)
+        .arg("9");
+    let review = response(command);
+    let mut edited: Value = serde_json::from_str(review["evidence"].as_str().unwrap()).unwrap();
+    edited["gzip_level"] = Value::from(10);
+    let denied = Command::new(CLI)
+        .arg("apply")
+        .arg(edited.to_string())
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("between 1 and 9"));
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 1);
+    assert_eq!(run(&review)["status"], "copied");
+    assert_eq!(fs::read(&source).unwrap(), original);
+}
+
+#[test]
 fn preview_shows_the_rtf_that_will_be_saved_for_short_text() {
     let fixture = tempfile::tempdir().unwrap();
     let source = fixture.path().join("source.txt");

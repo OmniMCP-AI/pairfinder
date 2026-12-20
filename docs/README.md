@@ -35,7 +35,7 @@ release notice review are tracked in [issue #2](https://github.com/OmniMCP-AI/pa
 | --- | --- |
 | macOS app | The build script packages the Swift shell and PairFinder Rust helpers. The Swift package has no external package dependencies. Its native frameworks come from macOS. |
 | Rust crates | An offline Cargo metadata inventory for Apple Silicon on 2026-12-21 resolved 87 third-party packages with defaults and 128 with all features, including MCP. Every resolved package declared a license expression. The metadata includes MIT, Apache-2.0, Unicode-3.0, Zlib, Unlicense, CC0, MIT-0, and LLVM exception alternatives or terms. Generate the final inventory from the exact release build. |
-| Runtime tools | SSH and textutil are supplied by the host. Ollama, its models, rclone and Graphify are separate installations. The macOS build bundles none of those tools or models. |
+| Runtime tools | SSH, textutil and gzip are supplied by the host. Ollama, its models, rclone and Graphify are separate installations. The macOS build bundles none of those tools or models. |
 | Skills and brand | The built-in Spring Cleaning workflow ships as PairFinder code. The source tree includes three logo concepts under `assets/brand`. The macOS build does not package those image files. Review any imported skill and its declared provenance and terms separately before distribution. |
 | Desktop prototypes | The Linux shell uses the system GTK and PyGObject packages. The Windows shell uses the .NET Windows desktop framework. Inventory those runtimes separately if a future installer bundles them. |
 

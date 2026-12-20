@@ -347,7 +347,7 @@ private struct ShellView: View {
     @State private var zipItem: Item?
     @State private var videoItem: Item?
     @State private var teachingSelection: SelectionDurationInput?
-    @State private var conversionItem: Item?
+    @State private var conversionRequest: ProtectedConversionRequest?
     @State private var finderTagSelection: FinderTagSelection?
     @State private var finderTagUndo: FinderTagUndo?
     @State private var recoveryRequest: RecoveryRequest?
@@ -669,8 +669,8 @@ private struct ShellView: View {
         .sheet(item: $teachingSelection) { selection in
             TeachInterfaceSheet(preferences: browserPreferences, selection: selection)
         }
-        .sheet(item: $conversionItem) { item in
-            ProtectedConversionSheet(source: item.fileURL, recoveryFolder: recoveryFolder) {
+        .sheet(item: $conversionRequest) { request in
+            ProtectedConversionSheet(source: request.source, recipe: request.recipe, recoveryFolder: recoveryFolder) {
                 left.reload()
                 right.reload()
                 space.sample()
@@ -1076,7 +1076,14 @@ private struct ShellView: View {
                         menu.addAction("Inspect Video Details…") { videoItem = item }
                     }
                     if item.fileURL.pathExtension.lowercased() == "txt" {
-                        menu.addAction("Convert Text to RTF…") { conversionItem = item }
+                        menu.addAction("Convert Text to RTF…") {
+                            conversionRequest = ProtectedConversionRequest(source: item.fileURL, recipe: .textToRTF)
+                        }
+                    }
+                    if model.smbShare == nil {
+                        menu.addAction("Compress to Gzip…") {
+                            conversionRequest = ProtectedConversionRequest(source: item.fileURL, recipe: .gzip)
+                        }
                     }
                 }
             }

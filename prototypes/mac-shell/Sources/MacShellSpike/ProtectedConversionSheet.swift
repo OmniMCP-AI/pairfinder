@@ -3,15 +3,37 @@ import Foundation
 import PaneNavigation
 import SwiftUI
 
+enum ProtectedConversionRecipe {
+    case textToRTF
+    case gzip
+
+    var title: String { self == .gzip ? "Compress to Gzip" : "Convert Text to RTF" }
+    var format: String { self == .gzip ? "Gzip" : "RTF" }
+    var outputExtension: String { self == .gzip ? "gz" : "rtf" }
+    var settingLabel: String { self == .gzip ? "Level (1–9)" : "Font size (pt)" }
+    var defaultSetting: String { self == .gzip ? "6" : "12" }
+    var previewCommand: String { self == .gzip ? "preview-gzip" : "preview" }
+}
+
+struct ProtectedConversionRequest: Identifiable {
+    let id = UUID()
+    let source: URL
+    let recipe: ProtectedConversionRecipe
+}
+
 private struct ConversionPreview: Decodable {
+    enum Content {
+        case text(String, Font)
+        case gzip(original: UInt64, compressed: UInt64)
+    }
+
     let argv: [String]
     let destination: String
     let evidence: String
-    let sample: String
-    let sampleFont: Font
+    let content: Content
 
     private enum CodingKeys: String, CodingKey {
-        case argv, destination, evidence, sampleRtf
+        case argv, destination, evidence, sampleRtf, originalBytes, compressedBytes
     }
 
     init(from decoder: Decoder) throws {
@@ -19,15 +41,20 @@ private struct ConversionPreview: Decodable {
         argv = try values.decode([String].self, forKey: .argv)
         destination = try values.decode(String.self, forKey: .destination)
         evidence = try values.decode(String.self, forKey: .evidence)
-        let rtf = try values.decode(String.self, forKey: .sampleRtf)
-        guard let rendered = NSAttributedString(rtf: Data(rtf.utf8), documentAttributes: nil) else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .sampleRtf, in: values, debugDescription: "PairFinder could not display the RTF preview."
+        if let rtf = try values.decodeIfPresent(String.self, forKey: .sampleRtf) {
+            guard let rendered = NSAttributedString(rtf: Data(rtf.utf8), documentAttributes: nil) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .sampleRtf, in: values, debugDescription: "PairFinder could not display the RTF preview."
+                )
+            }
+            let font = rendered.length > 0 ? rendered.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil
+            content = .text(rendered.string, font.map { .custom($0.fontName, size: $0.pointSize) } ?? .body)
+        } else {
+            content = .gzip(
+                original: try values.decode(UInt64.self, forKey: .originalBytes),
+                compressed: try values.decode(UInt64.self, forKey: .compressedBytes)
             )
         }
-        sample = rendered.string
-        let font = rendered.length > 0 ? rendered.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil
-        sampleFont = font.map { .custom($0.fontName, size: $0.pointSize) } ?? .body
     }
 
     var literalArguments: String {
@@ -48,7 +75,7 @@ private struct ConversionOutcome: Decodable {
     var summary: String {
         switch status {
         case "copied": return "Saved \(destination)"
-        case "undone": return "Moved the RTF copy to Recovery. ID \(recoveryID ?? "")"
+        case "undone": return "Moved the copy to Recovery. ID \(recoveryID ?? "")"
         case "cancelled": return "Conversion cancelled."
         case "inspect": return "Check \(destination) and any Recovery location before retrying."
         case "undo_blocked": return "The copy could not be moved to Recovery."
@@ -59,13 +86,14 @@ private struct ConversionOutcome: Decodable {
 
 struct ProtectedConversionSheet: View {
     let source: URL
+    let recipe: ProtectedConversionRecipe
     let recoveryFolder: Data?
     let refresh: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var destinationFolder: URL
     @State private var outputName: String
-    @State private var pointSize = "12"
+    @State private var setting: String
     @State private var worker = ListingWorker()
     @State private var preview: ConversionPreview?
     @State private var reviewedArguments: [Data]?
@@ -80,13 +108,15 @@ struct ProtectedConversionSheet: View {
     @State private var undoRoot: Data?
     @State private var confirmUndo = false
 
-    init(source: URL, recoveryFolder: Data?, refresh: @escaping () -> Void) {
+    init(source: URL, recipe: ProtectedConversionRecipe, recoveryFolder: Data?, refresh: @escaping () -> Void) {
         self.source = source
+        self.recipe = recipe
         self.recoveryFolder = recoveryFolder
         self.refresh = refresh
         _destinationFolder = State(initialValue: source.deletingLastPathComponent())
         let stem = source.deletingPathExtension().lastPathComponent
-        _outputName = State(initialValue: stem + " Copy.rtf")
+        _outputName = State(initialValue: recipe == .gzip ? source.lastPathComponent + ".gz" : stem + " Copy.rtf")
+        _setting = State(initialValue: recipe.defaultSetting)
     }
 
     private var finished: Bool {
@@ -96,9 +126,11 @@ struct ProtectedConversionSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Convert Text to RTF").font(.headline)
+            Text(recipe.title).font(.headline)
             Text(verbatim: source.path).textSelection(.enabled)
-            Text("PairFinder will save an RTF copy in Helvetica. The original stays in place.")
+            Text(recipe == .gzip
+                 ? "PairFinder will save a compressed copy. The original stays in place."
+                 : "PairFinder will save an RTF copy in Helvetica. The original stays in place.")
                 .foregroundStyle(.secondary)
             settings.disabled(progress != nil || finished)
             if let preview { previewContent(preview) }
@@ -119,7 +151,7 @@ struct ProtectedConversionSheet: View {
                 if !finished {
                     Button("Preview", action: review)
                         .disabled(progress != nil)
-                    Button("Approve and Save RTF", action: apply)
+                    Button("Approve and Save \(recipe.format)", action: apply)
                         .keyboardShortcut(.defaultAction)
                         .disabled(preview == nil || reviewedArguments != previewArguments || progress != nil)
                 }
@@ -139,7 +171,7 @@ struct ProtectedConversionSheet: View {
         }
         .onChange(of: outputName) { _ in invalidatePreview() }
         .onChange(of: destinationFolder) { _ in invalidatePreview() }
-        .onChange(of: pointSize) { _ in invalidatePreview() }
+        .onChange(of: setting) { _ in invalidatePreview() }
         .alert("Move the converted copy to Recovery?", isPresented: $confirmUndo) {
             Button("Cancel", role: .cancel) {}
             Button("Choose Recovery Folder…", action: chooseUndoFolder)
@@ -154,13 +186,13 @@ struct ProtectedConversionSheet: View {
     private var settings: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                TextField("RTF filename", text: $outputName)
-                TextField("Font size (pt)", text: $pointSize)
+                TextField("\(recipe.format) filename", text: $outputName)
+                TextField(recipe.settingLabel, text: $setting)
                     .frame(width: 125)
             }
             HStack {
                 Button("Choose Output Folder…") {
-                    chooseFolder("Choose the folder for the RTF copy", startingAt: destinationFolder) {
+                    chooseFolder("Choose the folder for the \(recipe.format) copy", startingAt: destinationFolder) {
                         destinationFolder = $0
                     }
                 }
@@ -172,19 +204,25 @@ struct ProtectedConversionSheet: View {
 
     private func previewContent(_ preview: ConversionPreview) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("RTF preview sample").font(.subheadline.weight(.semibold))
-            ScrollView {
-                Text(verbatim: preview.sample)
-                    .font(preview.sampleFont)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            switch preview.content {
+            case let .text(sample, font):
+                Text("RTF preview sample").font(.subheadline.weight(.semibold))
+                ScrollView {
+                    Text(verbatim: sample)
+                        .font(font)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: 88)
+            case let .gzip(original, compressed):
+                LabeledContent("Original size", value: "\(original.formatted()) bytes")
+                LabeledContent("Compressed size", value: "\(compressed.formatted()) bytes")
             }
-            .frame(height: 88)
             Text(verbatim: preview.destination)
                 .textSelection(.enabled)
                 .lineLimit(2)
                 .help(preview.destination)
-            DisclosureGroup("Exact textutil arguments for saving") {
+            DisclosureGroup("Exact command arguments for saving") {
                 ScrollView {
                     Text(verbatim: preview.literalArguments)
                         .font(.system(.caption, design: .monospaced))
@@ -200,8 +238,9 @@ struct ProtectedConversionSheet: View {
     }
 
     private var destination: URL? {
-        guard outputName.lowercased().hasSuffix(".rtf"),
-              outputName.count > 4, !outputName.contains("/"), !outputName.utf8.contains(0)
+        let suffix = "." + recipe.outputExtension
+        guard outputName.lowercased().hasSuffix(suffix),
+              outputName.count > suffix.count, !outputName.contains("/"), !outputName.utf8.contains(0)
         else { return nil }
         return destinationFolder.appendingPathComponent(outputName)
     }
@@ -212,7 +251,7 @@ struct ProtectedConversionSheet: View {
 
     private var previewArguments: [Data]? {
         guard let destination, let sourcePath = rawPath(source), let outputPath = rawPath(destination) else { return nil }
-        return [Data("preview".utf8), sourcePath, outputPath, Data(pointSize.utf8)]
+        return [Data(recipe.previewCommand.utf8), sourcePath, outputPath, Data(setting.utf8)]
     }
 
     private func protection(includeRecovery: Bool = true) throws -> [Data] {
@@ -234,7 +273,7 @@ struct ProtectedConversionSheet: View {
         guard progress == nil else { return }
         invalidatePreview()
         guard destination != nil else {
-            error = "Enter a filename ending in .rtf without slashes."
+            error = "Enter a filename ending in .\(recipe.outputExtension) without slashes."
             return
         }
         guard let requested = previewArguments else {

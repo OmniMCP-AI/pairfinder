@@ -1,6 +1,6 @@
 #[cfg(not(target_os = "macos"))]
 fn main() {
-    eprintln!("Protected text conversion is available on macOS.");
+    eprintln!("Protected conversion is available on macOS.");
     std::process::exit(1);
 }
 
@@ -52,15 +52,15 @@ mod macos {
         let mut arguments = std::env::args_os().skip(1);
         let invalid = || {
             io::Error::new(io::ErrorKind::InvalidInput,
-            "Use preview SOURCE DESTINATION POINTS or apply EVIDENCE, followed by optional --protect PATH pairs.")
+            "Use preview SOURCE DESTINATION POINTS, preview-gzip SOURCE DESTINATION LEVEL or apply EVIDENCE, followed by optional --protect PATH pairs.")
         };
         let subcommand = arguments.next().ok_or_else(invalid)?;
         let output = match subcommand.to_str() {
-            Some("preview") => {
+            Some(operation @ ("preview" | "preview-gzip")) => {
                 let source = mutable_path(&PathBuf::from(arguments.next().ok_or_else(invalid)?))?;
                 let destination =
                     mutable_path(&PathBuf::from(arguments.next().ok_or_else(invalid)?))?;
-                let size: u8 = arguments
+                let setting: u8 = arguments
                     .next()
                     .and_then(|value| {
                         let text = value.to_str()?;
@@ -69,20 +69,37 @@ mod macos {
                         }
                         text.parse().ok()
                     })
-                    .ok_or_else(|| {
-                        io::Error::other("Enter a whole-number font size from 8 to 48 points.")
+                    .ok_or_else(|| match operation {
+                        "preview-gzip" => {
+                            io::Error::other("Enter a whole-number compression level from 1 to 9.")
+                        }
+                        _ => {
+                            io::Error::other("Enter a whole-number font size from 8 to 48 points.")
+                        }
                     })?;
                 let protected = protected_paths(arguments)?;
                 authorize(&source, &destination, &protected)?;
-                let (conversion, sample) =
-                    ProtectedConversion::preview(&source, &destination, size)?;
-                json!({
-                    "argv": conversion.argv()?,
-                    "destination": destination,
-                    "evidence": serde_json::to_string(&conversion)?,
-                    "sample": sample,
-                    "sampleRtf": conversion.preview_rtf(&sample)?,
-                })
+                if operation == "preview-gzip" {
+                    let (conversion, original_bytes, compressed_bytes) =
+                        ProtectedConversion::preview_gzip(&source, &destination, setting)?;
+                    json!({
+                        "argv": conversion.argv()?,
+                        "destination": destination,
+                        "evidence": serde_json::to_string(&conversion)?,
+                        "originalBytes": original_bytes,
+                        "compressedBytes": compressed_bytes,
+                    })
+                } else {
+                    let (conversion, sample) =
+                        ProtectedConversion::preview(&source, &destination, setting)?;
+                    json!({
+                        "argv": conversion.argv()?,
+                        "destination": destination,
+                        "evidence": serde_json::to_string(&conversion)?,
+                        "sample": sample,
+                        "sampleRtf": conversion.preview_rtf(&sample)?,
+                    })
+                }
             }
             Some("apply") => {
                 let approved = arguments.next().ok_or_else(invalid)?;
