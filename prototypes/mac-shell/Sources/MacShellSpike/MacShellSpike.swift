@@ -92,7 +92,9 @@ private final class PaneModel: ObservableObject {
             let added: [Item] = records.map { record in
                 let bytes = Data(record.dropFirst())
                 let id = bytes.base64EncodedString()
-                let component = bytes.split(separator: 47).last.map(Data.init) ?? bytes
+                let component = bytes.lastIndex(of: 47).map { separator in
+                    Data(bytes[bytes.index(after: separator)...])
+                } ?? bytes
                 let name = String(data: component, encoding: .utf8)
                     ?? "[non-UTF-8 name: \(component.map { String(format: "%02x", $0) }.joined())]"
                 return Item(id: id, path: bytes, directory: record.first == 100, name: name, rawName: component)
