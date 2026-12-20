@@ -522,9 +522,18 @@ impl Bridge {
             "--drive-skip-gdocs",
             "--fast-list=false",
             "--ignore-case=false",
+            "--log-level",
+            "ERROR",
         ]);
-        self.read_command(command, Some(name.as_bytes()), limit, destination, duration)
-            .await
+        self.read_command_output(
+            command,
+            Some(name.as_bytes()),
+            limit,
+            destination,
+            duration,
+            Some(ACCESS),
+        )
+        .await
     }
 
     fn rclone_command(&self, args: &[&str]) -> Command {
