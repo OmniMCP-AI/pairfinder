@@ -113,14 +113,15 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
             return
         }
 
-        let opensInInitialBrowser = folders.count == 1 && !launchFolderReserved && (!launchFinished || show == nil)
-        if opensInInitialBrowser { launchFolderReserved = true }
+        let arrivedBeforeBrowser = !launchFinished || show == nil
         Task {
             let checked = await Task.detached(priority: .userInitiated) {
                 Result { try DesktopFolderRequest(urls: folders, localVolumeOnly: isLink) }
             }.value
             switch checked {
             case .success(let request):
+                let opensInInitialBrowser = arrivedBeforeBrowser && request.right == nil && !launchFolderReserved
+                if opensInInitialBrowser { launchFolderReserved = true }
                 if let show { show(request, opensInInitialBrowser) }
                 else { pending.append((request, opensInInitialBrowser)) }
             case .failure(let error):

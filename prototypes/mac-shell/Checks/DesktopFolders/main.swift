@@ -41,18 +41,70 @@ struct DesktopFolderChecks {
         try await checkOpen([left], expects: [left])
         try await checkOpen([right, left], expects: [right, left])
         try await checkLinks(left: left, right: right, unavailable: [regular, package, missing])
+        try await checkInitialBrowser(first: missing, next: left, extra: right)
         try await checkFolderService(left: left, right: right)
         try require(manager.contentsOfDirectory(atPath: left.path).isEmpty)
         try require(manager.contentsOfDirectory(atPath: right.path).isEmpty)
         try require(Data(contentsOf: regular) == Data("unchanged".utf8))
-        try DesktopFileOpen.check(regular)
+        let reviewed = try DesktopFileOpen.check(regular)
+        let edited = Data("edited in place".utf8)
+        do {
+            let handle = try FileHandle(forUpdating: regular)
+            defer { try? handle.close() }
+            try handle.truncate(atOffset: 0)
+            try handle.write(contentsOf: edited)
+        }
+        try DesktopFileOpen.check(regular, matching: reviewed)
         let renamed = root.appendingPathComponent("renamed.txt")
         try manager.moveItem(at: regular, to: renamed)
-        try require((try? DesktopFileOpen.check(regular)) == nil)
-        try require(Data(contentsOf: renamed) == Data("unchanged".utf8))
+        try require((try? DesktopFileOpen.check(regular, matching: reviewed)) == nil)
+        try Data("replacement".utf8).write(to: regular)
+        try DesktopFileOpen.check(regular)
+        try require((try? DesktopFileOpen.check(regular, matching: reviewed)) == nil)
+        try require(Data(contentsOf: renamed) == edited)
+        try manager.removeItem(at: regular)
+        try manager.createSymbolicLink(at: regular, withDestinationURL: renamed)
+        let linked = try DesktopFileOpen.check(regular)
+        try DesktopFileOpen.check(regular, matching: linked)
+        try manager.removeItem(at: regular)
+        let other = root.appendingPathComponent("other.txt")
+        try Data("other destination".utf8).write(to: other)
+        try manager.createSymbolicLink(at: regular, withDestinationURL: other)
+        try require((try? DesktopFileOpen.check(regular, matching: linked)) == nil)
+        try manager.removeItem(at: regular)
         try manager.createDirectory(at: regular, withIntermediateDirectories: false)
         try require((try? DesktopFileOpen.check(regular)) == nil)
         print("Desktop folder, comparison, deep link, Finder Service, and stale file checks passed")
+    }
+
+    @MainActor
+    private static func checkInitialBrowser(first unavailable: URL, next folder: URL, extra: URL) async throws {
+        let delegate = DesktopFolderOpen()
+        var rejected = false
+        delegate.open([unavailable]) { _ in rejected = true }
+        let rejectionDeadline = ContinuousClock.now + .seconds(2)
+        while !rejected, ContinuousClock.now < rejectionDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try require(rejected)
+        var opened: [(Data, Bool)] = []
+        var failure: Error?
+        delegate.open([folder]) { failure = $0 }
+        delegate.connect { request, initial in opened.append((request.left, initial)) }
+        let openingDeadline = ContinuousClock.now + .seconds(2)
+        while opened.isEmpty, failure == nil, ContinuousClock.now < openingDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try require(failure == nil && opened.count == 1)
+        try require(opened.first?.0 == Data(folder.path.utf8) && opened.first?.1 == true)
+
+        delegate.open([extra]) { failure = $0 }
+        let extraDeadline = ContinuousClock.now + .seconds(2)
+        while opened.count < 2, failure == nil, ContinuousClock.now < extraDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try require(failure == nil && opened.count == 2)
+        try require(opened.last?.0 == Data(extra.path.utf8) && opened.last?.1 == false)
     }
 
     @MainActor

@@ -1,26 +1,48 @@
 import AppKit
+import Darwin
 import SwiftUI
 
 enum DesktopFileOpen {
-    static func check(_ file: URL) throws {
+    struct Identity: Equatable, Sendable {
+        let device: dev_t
+        let inode: ino_t
+        let birthSeconds: Int
+        let birthNanoseconds: Int
+    }
+
+    @discardableResult
+    static func check(_ file: URL, matching reviewed: Identity? = nil) throws -> Identity {
         var file = file
         file.removeAllCachedResourceValues()
-        let values: URLResourceValues
-        do {
-            values = try file.resourceValues(forKeys: [.isDirectoryKey, .isReadableKey])
-        } catch let failure as CocoaError where failure.code == .fileNoSuchFile || failure.code == .fileReadNoSuchFile {
-            throw Unavailable.missing
+        var info = stat()
+        try file.withUnsafeFileSystemRepresentation { path in
+            guard let path else { throw Unavailable.missing }
+            guard stat(path, &info) == 0 else {
+                switch errno {
+                case ENOENT, ENOTDIR, ESTALE: throw Unavailable.missing
+                case EACCES, EPERM: throw Unavailable.denied
+                default: throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+            }
         }
-        guard values.isDirectory != true else { throw Unavailable.changed }
-        guard values.isReadable != false else { throw Unavailable.denied }
+        guard info.st_mode & S_IFMT != S_IFDIR else { throw Unavailable.folder }
+        let identity = Identity(device: info.st_dev, inode: info.st_ino,
+                                birthSeconds: info.st_birthtimespec.tv_sec,
+                                birthNanoseconds: info.st_birthtimespec.tv_nsec)
+        if let reviewed, identity != reviewed { throw Unavailable.replaced }
+        guard try file.resourceValues(forKeys: [.isReadableKey]).isReadable != false else {
+            throw Unavailable.denied
+        }
+        return identity
     }
 
     enum Unavailable: LocalizedError {
-        case changed, denied, missing
+        case folder, replaced, denied, missing
 
         var errorDescription: String? {
             switch self {
-            case .changed: return "This item is now a folder. Refresh the pane before opening it."
+            case .folder: return "This item is now a folder. Refresh the pane before opening it."
+            case .replaced: return "A different file is now at this path. Close Open With and select the file again."
             case .denied: return "This file is no longer readable. Refresh the pane to check its location."
             case .missing: return "This file is no longer at this path. Refresh the pane to find it."
             }
@@ -32,6 +54,7 @@ struct OpenWithSheet: View {
     let file: URL
     let name: String
     @Environment(\.dismiss) private var dismiss
+    @State private var reviewed: DesktopFileOpen.Identity?
     @State private var applications: [URL]?
     @State private var selected: URL?
     @State private var opening = false
@@ -65,7 +88,7 @@ struct OpenWithSheet: View {
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Open") { opening = true }.keyboardShortcut(.defaultAction)
-                    .disabled(selected == nil || opening)
+                    .disabled(selected == nil || reviewed == nil || opening)
             }
         }
         .padding(16)
@@ -73,32 +96,37 @@ struct OpenWithSheet: View {
         .task {
             let result = await Task.detached {
                 Result {
-                    try DesktopFileOpen.check(file)
-                    return NSWorkspace.shared.urlsForApplications(toOpen: file)
+                    let identity = try DesktopFileOpen.check(file)
+                    let candidates = NSWorkspace.shared.urlsForApplications(toOpen: file)
+                    try DesktopFileOpen.check(file, matching: identity)
+                    return (identity, candidates)
                 }
             }.value
             guard !Task.isCancelled else { return }
             switch result {
-            case .success(let candidates):
+            case .success(let (identity, candidates)):
+                reviewed = identity
                 applications = candidates
                 selected = candidates.first
             case .failure(let failure):
+                reviewed = nil
                 applications = []
+                selected = nil
                 error = failure.localizedDescription
             }
         }
         .task(id: opening) {
-            guard opening, let selected else { return }
-            await open(with: selected)
+            guard opening, let selected, let reviewed else { return }
+            await open(with: selected, reviewed: reviewed)
         }
     }
 
     @MainActor
-    private func open(with selected: URL) async {
+    private func open(with selected: URL, reviewed: DesktopFileOpen.Identity) async {
         error = nil
         defer { opening = false }
         do {
-            try await Task.detached { try DesktopFileOpen.check(file) }.value
+            _ = try await Task.detached { try DesktopFileOpen.check(file, matching: reviewed) }.value
             try Task.checkCancellation()
             _ = try await NSWorkspace.shared.open([file], withApplicationAt: selected, configuration: .init())
             if !Task.isCancelled { dismiss() }
