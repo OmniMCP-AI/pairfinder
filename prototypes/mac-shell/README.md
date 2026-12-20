@@ -113,13 +113,29 @@ changes. Closing or cancelling the sheet cancels its comparison worker.
 Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 
 Choose **SSH…**, enter an existing OpenSSH host alias and choose **Connect**.
-The read-only browser starts in the remote login directory. Select a folder to
-open it, or use **Up** and **Refresh**. The alias stays visible while connected.
-OpenSSH uses the configured identity, agent and known-hosts files. The host key
-must already be trusted and authentication must work without a prompt. Use
-**Cancel** to stop a connection or listing in progress. **Disconnect** and
-closing the sheet also stop the SSH session. Copies in either direction require
-further work. Set `PAIRFINDER_SFTP` to use a custom adapter path.
+The browser starts in the remote login directory. Select a folder to open it, or
+use **Up** and **Refresh**. OpenSSH uses the configured account, identity, agent
+and known-hosts files. The host key must already be trusted and authentication
+must work without a prompt.
+
+Choose **Download…** beside a regular file, pick a local folder and review the
+remote path and local destination before choosing **Download**. The picker starts
+in the active local pane. PairFinder stages the file on the destination volume
+and skips any existing item at the destination, including one that appears
+during the copy. Publication requires a filesystem that supports hard links.
+**Cancel Download** ends the SSH connection. Cancellation and disconnect before
+publication discard the stage and preserve the source. For an ordinary local
+folder, an abrupt process kill can leave a hidden owner-only
+`.pairfinder-download-*` staging directory. Keep the selected folder and its
+ancestors under your control during the download.
+
+Use a trusted, consistent SFTP server and a stable source path. PairFinder checks
+the regular-file type and available metadata at listing, on the opened handle
+and on the pathname before publication, then checks the byte count. SFTP v3
+exposes neither a no-follow open flag nor stable inode identity, so a live path
+can change between those operations and a same-metadata replacement or edit can
+go undetected. See the [SFTP v3 protocol draft](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-02).
+Set `PAIRFINDER_SFTP` to use a custom adapter path.
 
 Choose **Recovery** in the toolbar, then select an existing private folder on
 the same volume as the file with no extended ACL. **Move File to Recovery…**

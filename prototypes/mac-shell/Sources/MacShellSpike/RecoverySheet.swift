@@ -22,12 +22,12 @@ private struct RecoveryReceipt: Decodable {
 
 struct RecoverySheet: View {
     let selectedFiles: [Data]
+    @Binding var root: Data?
     let onFileChange: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var worker = ListingWorker()
     @State private var visible = false
     @State private var historyOpen = false
-    @State private var root: Data?
     @State private var records: [RecoveryRecord]?
     @State private var selectedIDs = Set<String>()
     @State private var alternate = ""
@@ -164,7 +164,10 @@ struct RecoverySheet: View {
         .sheet(isPresented: $historyOpen) {
             ManualChangeHistorySheet(onFileChange: onFileChange)
         }
-        .onAppear { visible = true }
+        .onAppear {
+            visible = true
+            if root != nil { load() }
+        }
         .onDisappear {
             visible = false
             if !mutating { worker.cancel() }

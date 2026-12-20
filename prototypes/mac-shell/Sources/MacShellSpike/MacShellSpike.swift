@@ -173,6 +173,7 @@ private struct ShellView: View {
     @State private var finderTagSelection: FinderTagSelection?
     @State private var finderTagUndo: FinderTagUndo?
     @State private var recoveryRequest: RecoveryRequest?
+    @State private var recoveryFolder: Data?
     @State private var fileAction: FileAction?
     @State private var fileTransfer: FileTransfer?
     @State private var incomingTransfer: UUID?
@@ -250,7 +251,11 @@ private struct ShellView: View {
             )
         }
         .sheet(isPresented: $sshBrowserOpen) {
-            SSHBrowserSheet()
+            SSHBrowserSheet(localFolder: activeModel.navigation.rawPath, recoveryFolder: recoveryFolder) {
+                left.reload()
+                right.reload()
+                space.sample()
+            }
         }
         .sheet(isPresented: $workspacesOpen, onDismiss: restoreSelectedWorkspace) {
             WorkspaceSheet(left: left.navigation, right: right.navigation, focus: lastActive.active) {
@@ -267,7 +272,7 @@ private struct ShellView: View {
             ZIPBrowserSheet(path: item.path, name: item.name)
         }
         .sheet(item: $recoveryRequest) { request in
-            RecoverySheet(selectedFiles: request.selectedFiles) {
+            RecoverySheet(selectedFiles: request.selectedFiles, root: $recoveryFolder) {
                 left.reload()
                 right.reload()
                 space.sample()

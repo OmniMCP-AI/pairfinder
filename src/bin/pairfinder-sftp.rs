@@ -10,5 +10,8 @@ fn main() {
 }
 
 #[cfg(unix)]
+mod local_destination;
+
+#[cfg(unix)]
 #[path = "sftp_browser/mod.rs"]
 mod sftp_browser;
