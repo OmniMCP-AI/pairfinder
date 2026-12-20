@@ -205,8 +205,10 @@ public enum ExternalHarness {
               posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0,
               posix_spawn_file_actions_addchdir_np(&actions, "/") == 0 else { throw Failure.unavailable }
 
-        var arguments = [sandbox, "-p", profile, "-D", "ADAPTER=\(executable.path)",
-                         executable.path, "--pairfinder-request-v1"].map { strdup($0) }
+        let adapterPath: String = executable.path
+        let command = [sandbox, "-p", profile, "-D", "ADAPTER=\(adapterPath)",
+                       adapterPath, "--pairfinder-request-v1"]
+        var arguments = command.map { strdup($0) }
         defer { arguments.forEach { free($0) } }
         guard arguments.allSatisfy({ $0 != nil }) else { throw Failure.unavailable }
         arguments.append(nil)
