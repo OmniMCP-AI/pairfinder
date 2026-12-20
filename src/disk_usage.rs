@@ -1,5 +1,6 @@
 //! Read-only, same-volume usage accounting for an explicitly chosen directory.
 
+use crate::disk_scan::ScanScope;
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use serde::Serialize;
@@ -93,7 +94,8 @@ fn identity(stat: &fs::Stat) -> FileId {
 }
 
 struct Scanner<'a, F> {
-    cancel: &'a AtomicBool,
+    scope: ScanScope<'a>,
+    limited: bool,
     emit: F,
     totals: Totals,
     seen_links: HashSet<FileId>,
@@ -114,8 +116,39 @@ pub fn scan(
     cancel: &AtomicBool,
     emit: impl FnMut(Event<'_>) -> io::Result<()>,
 ) -> io::Result<Summary> {
+    scan_with_directory(
+        || scoped_directory(root.as_ref(), drill),
+        ScanScope {
+            cancelled: &|| cancel.load(Ordering::Relaxed),
+            directory_check: None,
+            max_entries: usize::MAX,
+            max_depth: usize::MAX,
+        },
+        emit,
+    )
+}
+
+#[cfg(feature = "experimental-mcp")]
+pub(crate) fn scan_pinned(
+    root: impl rustix::fd::AsFd,
+    scope: ScanScope<'_>,
+    emit: impl FnMut(Event<'_>) -> io::Result<()>,
+) -> io::Result<Summary> {
+    scan_with_directory(
+        || Ok((Dir::read_from(&root)?, fs::fstat(&root)?)),
+        scope,
+        emit,
+    )
+}
+
+fn scan_with_directory(
+    open: impl FnOnce() -> io::Result<(Dir, fs::Stat)>,
+    scope: ScanScope<'_>,
+    emit: impl FnMut(Event<'_>) -> io::Result<()>,
+) -> io::Result<Summary> {
     let mut scanner = Scanner {
-        cancel,
+        scope,
+        limited: false,
         emit,
         totals: Totals::default(),
         seen_links: HashSet::new(),
@@ -125,8 +158,10 @@ pub fn scan(
     };
     (scanner.emit)(Event::Progress(scanner.totals))?;
     if !scanner.cancelled() {
-        match scoped_directory(root.as_ref(), drill) {
-            Ok((mut directory, root_id)) => {
+        match open() {
+            Ok((mut directory, stat)) => {
+                scanner.scope.check_directory(Path::new(""), &stat)?;
+                let root_id = identity(&stat);
                 scanner.device = root_id.0;
                 scanner.seen_dirs.insert(root_id);
                 scanner.scan_children(&mut directory)?;
@@ -136,7 +171,7 @@ pub fn scan(
     }
     let status = if scanner.cancelled() {
         ScanStatus::Cancelled
-    } else if scanner.totals.gaps > 0 {
+    } else if scanner.limited || scanner.totals.gaps > 0 {
         ScanStatus::Partial
     } else {
         ScanStatus::Complete
@@ -149,13 +184,13 @@ pub fn scan(
     Ok(summary)
 }
 
-fn scoped_directory(root: &Path, drill: &[OsString]) -> io::Result<(Dir, FileId)> {
+fn scoped_directory(root: &Path, drill: &[OsString]) -> io::Result<(Dir, fs::Stat)> {
     // Strip a trailing separator or "." so the selected directory itself
     // always receives the NOFOLLOW check.
     let normalized: PathBuf = root.components().collect();
     let mut fd = fs::open(normalized, OPEN_DIRECTORY, Mode::empty())?;
-    let mut id = identity(&fs::fstat(&fd)?);
-    let device = id.0;
+    let mut stat = fs::fstat(&fd)?;
+    let device = stat.st_dev;
     for name in drill {
         let mut components = Path::new(name).components();
         if components.next() != Some(Component::Normal(name)) || components.next().is_some() {
@@ -165,17 +200,25 @@ fn scoped_directory(root: &Path, drill: &[OsString]) -> io::Result<(Dir, FileId)
             ));
         }
         fd = fs::openat(&fd, name, OPEN_DIRECTORY, Mode::empty())?;
-        id = identity(&fs::fstat(&fd)?);
-        if id.0 != device {
+        stat = fs::fstat(&fd)?;
+        if stat.st_dev != device {
             return Err(io::Error::other("Folder is on a different volume"));
         }
     }
-    Ok((Dir::new(fd)?, id))
+    Ok((Dir::new(fd)?, stat))
 }
 
 impl<F: FnMut(Event<'_>) -> io::Result<()>> Scanner<'_, F> {
     fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
+        (self.scope.cancelled)()
+    }
+
+    fn next_entry_available(&mut self) -> bool {
+        if self.totals.entries == self.scope.max_entries as u64 {
+            self.limited = true;
+            return false;
+        }
+        true
     }
 
     fn gap(&mut self, path: &Path, error: impl std::fmt::Display) -> io::Result<()> {
@@ -196,9 +239,12 @@ impl<F: FnMut(Event<'_>) -> io::Result<()>> Scanner<'_, F> {
                 Some(Err(error)) => return self.gap(Path::new("."), error),
                 None => break,
             };
+            if !self.next_entry_available() {
+                break;
+            }
             let start = self.totals;
             let path = PathBuf::from(&name);
-            let (kind, nested) = self.inspect(root, &name, &path)?;
+            let (kind, nested) = self.inspect(root, &name, &path, 0)?;
             let mut entry = Entry {
                 name: name.into_vec(),
                 kind,
@@ -210,11 +256,14 @@ impl<F: FnMut(Event<'_>) -> io::Result<()>> Scanner<'_, F> {
                 self.scan_nested(directory, path, &mut entry, start)?;
             }
             entry.totals = self.totals.since(start);
-            entry.complete = !self.cancelled() && entry.totals.gaps == 0;
+            entry.complete = !self.cancelled() && !self.limited && entry.totals.gaps == 0;
             (self.emit)(Event::Entry {
                 entry: &entry,
                 totals: self.totals,
             })?;
+            if self.limited {
+                break;
+            }
         }
         Ok(())
     }
@@ -228,13 +277,17 @@ impl<F: FnMut(Event<'_>) -> io::Result<()>> Scanner<'_, F> {
     ) -> io::Result<()> {
         let mut stack = vec![(directory, path)];
         while !self.cancelled() {
+            let depth = stack.len();
             let Some((parent, parent_path)) = stack.last_mut() else {
                 break;
             };
             match next_name(parent) {
                 Some(Ok(name)) => {
+                    if !self.next_entry_available() {
+                        break;
+                    }
                     let path = parent_path.join(&name);
-                    if let (_, Some(child)) = self.inspect(parent, &name, &path)? {
+                    if let (_, Some(child)) = self.inspect(parent, &name, &path, depth)? {
                         stack.push((child, path));
                     }
                     self.progress(entry, start)?;
@@ -256,6 +309,7 @@ impl<F: FnMut(Event<'_>) -> io::Result<()>> Scanner<'_, F> {
         parent: &Dir,
         name: &OsStr,
         path: &Path,
+        depth: usize,
     ) -> io::Result<(EntryKind, Option<Dir>)> {
         self.totals.entries += 1;
         let stat = match parent
@@ -274,8 +328,12 @@ impl<F: FnMut(Event<'_>) -> io::Result<()>> Scanner<'_, F> {
             return Ok((EntryKind::Unavailable, None));
         }
         match FileType::from_raw_mode(stat.st_mode) {
+            FileType::Directory if depth >= self.scope.max_depth => {
+                self.gap(path, "Directory depth limit")?;
+                Ok((EntryKind::Directory, None))
+            }
             FileType::Directory => {
-                let nested = self.enter(parent, name, id);
+                let nested = self.enter(parent, name, path, id);
                 match nested {
                     Ok(directory) => Ok((EntryKind::Directory, Some(directory))),
                     Err(error) => {
@@ -302,12 +360,20 @@ impl<F: FnMut(Event<'_>) -> io::Result<()>> Scanner<'_, F> {
         }
     }
 
-    fn enter(&mut self, parent: &Dir, name: &OsStr, expected: FileId) -> io::Result<Dir> {
+    fn enter(
+        &mut self,
+        parent: &Dir,
+        name: &OsStr,
+        path: &Path,
+        expected: FileId,
+    ) -> io::Result<Dir> {
         let fd = fs::openat(parent.fd()?, name, OPEN_DIRECTORY, Mode::empty())?;
-        let id = identity(&fs::fstat(&fd)?);
+        let stat = fs::fstat(&fd)?;
+        let id = identity(&stat);
         if id != expected {
             return Err(io::Error::other("Directory changed during scan"));
         }
+        self.scope.check_directory(path, &stat)?;
         if !self.seen_dirs.insert(id) {
             return Err(io::Error::other("Directory already visited"));
         }
