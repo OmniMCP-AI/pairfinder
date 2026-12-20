@@ -8,7 +8,7 @@ Recovery, disk usage and duplicate scans, SSH browsing and transfers, and native
 > Show me old drafts before moving anything.
 
 The local **Spring Cleaning** preview can propose a client handoff layout from folder purpose,
-filenames, and metadata. Model-backed planning remains on the roadmap.
+filenames, and metadata. A configured local model can route a natural-language request into that preview.
 Build the shell from the [macOS prototype guide](prototypes/mac-shell/README.md).
 The [Windows prototype guide](prototypes/windows-shell/README.md) covers the early local browser and Explorer handoff.
 The [experimental MCP guide](docs/mcp-experimental.md) covers the opt-in developer host.
@@ -22,9 +22,9 @@ The [experimental MCP guide](docs/mcp-experimental.md) covers the opt-in develop
 - Track local free-space trends while the app runs. Suggest a folder to review before space runs low.
   Monitoring never changes files.
 
-Manual use works offline. A user-configured model enables language features. No PairFinder account is required.
-Later releases extend this workflow to related file versions, cold storage, cloud shares, personal skills
-and a source-linked knowledge wiki.
+Manual use works offline. A user-configured model enables additional language features. No PairFinder account is required.
+The prototype also includes file version reviews, cold storage, cloud browsing, personal skills,
+and a source-linked wiki. See the roadmap for their remaining acceptance checks.
 
 ## Project guide
 

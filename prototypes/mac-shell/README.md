@@ -837,21 +837,28 @@ cannot be met. Their licensing and distribution implications would need review.
 
 ## Remaining acceptance checks
 
-- On a named Mac, measure cold process launch to first displayed usable frame,
-  first scrollable row, and responsiveness while scrolling both 100,000-row
-  panes. Record method and repeated results. Test a real 100,000-entry folder
-  separately, including final listing time and an unreachable share.
-- Verify independent keyboard focus, selection, preview collapse and VoiceOver
-  navigation; check rapid selection, focus moving into preview, restoring pane
-  widths, unsupported formats and a disconnected share. Investigate the AppKit
-  warnings. Exercise input methods.
+The macOS client-handoff fixture confirmed the proposed customer layout,
+draft refinement, cancellation and stale-input refusal through the shipped
+adapter. A separate Undo invocation restored the approved draft and preserved
+a later edit to a moved file.
+
+- Repeat cold folder-open tests against the timing targets. Measure both
+  100,000-entry panes in use together and check failure, retry, and reconnect
+  against a production SMB share. The benchmark records the local and
+  loopback results.
+- Verify VoiceOver navigation, rapid selection, preview focus and collapse,
+  input methods, and pane widths after reopening a window. The cold and
+  warm desktop fixture already verified independent folder windows and
+  the order of a two-folder comparison.
 - Test Finder clipboard and drag-and-drop in both directions in a live macOS session.
   Exercise selection, modifiers, drop conflicts, cancelling the review and dragging
   a file into an attachment field. The `Checks/Finder` fixture uses a private native
-  pasteboard and native AppKit drag URL representations and verifies the file-operations adapter's
-  Skip and Keep Both results. Undo and move-modifier support remain open.
-- Test Open With and document any missing native capability. Record actual
-  findings and tradeoffs before a human accepts the shell decision.
+  pasteboard and native AppKit drag URL representations. It verifies conflict
+  handling and journaled batch Undo.
+- Exercise a complete live model handoff from the app's question sheet through
+  plan refinement, approval, and restart Undo. The loopback model test and the
+  deterministic approval fixtures cover those parts separately.
+- Test Open With and Services with installed apps. Record the results before
+  deciding whether to make the provisional shell choice final.
 
-Issue #7 remains incomplete until its real-device keyboard, accessibility and
-unreachable-share acceptance checks are performed.
+The release evidence is tracked in [issue #5](https://github.com/OmniMCP-AI/pairfinder/issues/5).
