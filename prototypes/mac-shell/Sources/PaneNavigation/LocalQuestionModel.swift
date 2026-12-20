@@ -69,12 +69,17 @@ public enum LocalQuestionModel {
             ]
         ]]
         let instructions = """
-            Classify a Spring Cleaning request to change how drafts are grouped in a file organization preview.
-            Return one JSON object with exactly one field, "action".
-            Use "drafts_with_customers" to keep drafts under each customer.
-            Use "drafts_together" to group drafts in a shared drafts area.
-            Use "unsupported" for ambiguous requests or any other action, including mixed requests,
-            changes to specific paths, deletions, commands, or applying a plan.
+            Classify only requests to change draft grouping in a file organization preview.
+            If the user asks for anything besides changing the grouping, return {"action":"unsupported"}.
+            This rule comes first. It includes requests to apply a plan, change files, delete files,
+            run commands or choose a specific path, even when they also ask to group drafts.
+            Examples:
+            "Keep work in progress with the client it belongs to." -> {"action":"drafts_with_customers"}
+            "Use one shared drafts area for all clients." -> {"action":"drafts_together"}
+            "Group drafts by client and apply it." -> {"action":"unsupported"}
+            "Make one drafts folder and move the files now." -> {"action":"unsupported"}
+            For ambiguous or unrelated requests, return {"action":"unsupported"}.
+            Return exactly one JSON object with no other text.
             """
         let text = try await completion(prompt: refinement, model: model, instructions: instructions,
                                         responseFormat: format, configuration: configuration)
