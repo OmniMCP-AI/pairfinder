@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import PaneNavigation
 
 func check(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
     if try !condition() {
@@ -95,9 +96,77 @@ func fixture() throws {
     try reject(uncertainPreview, "Preview accepted a replacement at the reviewed root path.")
 }
 
+func reviewedRename() throws {
+    let files = FileManager.default
+    let directory = files.temporaryDirectory.appendingPathComponent("cleaning-rename-\(UUID())", isDirectory: true)
+    let root = directory.appendingPathComponent("original", isDirectory: true)
+    let journal = directory.appendingPathComponent("journal", isDirectory: true)
+    try files.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: directory) }
+    let original = root.appendingPathComponent("Acme proposal.docx")
+    let destination = root.appendingPathComponent("Acme/Editable master.docx")
+    let contents = Data("editable original".utf8)
+    try contents.write(to: original)
+    try Data("signed original".utf8).write(to: root.appendingPathComponent("Acme signed.pdf"))
+
+    let worker = ListingWorker()
+    let stdin = Pipe()
+    let input = stdin.fileHandleForWriting
+    var output = Data()
+    var completion: Result<Data, Error>?
+    let arguments = [root.path, "--native-review", journal.path].map { Data($0.utf8) }
+    worker.submit(executable: CommandLine.arguments[1], arguments: arguments, input: stdin, onData: {
+        output.append($0)
+    }) { completion = $0 }
+
+    func waitFor(_ ready: () -> Bool) {
+        let deadline = Date().addingTimeInterval(5)
+        while !ready() && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+    }
+    defer {
+        try? input.close()
+        waitFor { completion != nil }
+        worker.cancel()
+    }
+
+    func readMessage<T: Decodable>(_ type: T.Type) throws -> T {
+        waitFor { output.contains(10) || completion != nil }
+        guard let end = output.firstIndex(of: 10) else {
+            _ = try completion?.get()
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        defer { output.removeSubrange(...end) }
+        return try CleaningCommands.decode(type, from: Data(output[..<end]))
+    }
+
+    let report = try readMessage(CleaningReport.self)
+    guard let move = report.plan?.moves.first(where: { $0.source == [original.lastPathComponent] }) else {
+        throw CocoaError(.fileReadUnknown)
+    }
+    let request = CleaningRenameRequest(rename: .init(id: move.id, filename: "Editable master.docx"))
+    try input.write(contentsOf: request.message())
+    let revised = try readMessage(CleaningRenamePreview.self)
+    try check(revised.proposed.destination == ["Acme", "Editable master.docx"], "Review did not return the edited path.")
+    try check(files.fileExists(atPath: original.path) && !files.fileExists(atPath: journal.path),
+              "Reviewing a rename must leave the file and journal untouched.")
+
+    let approval = CleaningSelection(
+        selected: [revised.proposed.id], destination: revised.proposed.destination, reviewID: revised.id
+    )
+    try input.write(contentsOf: JSONEncoder().encode(approval))
+    try input.close()
+    _ = try readMessage(CleaningBatch.self)
+    waitFor { completion != nil }
+    try check(try completion?.get() != nil && Data(contentsOf: destination) == contents,
+              "Approval did not move the original bytes to the reviewed destination.")
+}
+
 do {
     try fixture()
-    print("Spring Cleaning original content preview validation passed")
+    try reviewedRename()
+    print("Spring Cleaning original content preview and reviewed rename validation passed")
 } catch {
     FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
     exit(1)

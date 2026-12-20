@@ -34,6 +34,8 @@ struct SpringCleaningSheet: View {
     @State private var approvalPipe: Pipe?
     @State private var output = Data()
     @State private var approval: CleaningApproval?
+    @State private var awaitingRename = false
+    @State private var renamePreview: CleaningRenamePreview?
     @State private var batchRunning = false
     @State private var batchMessage: String?
     @State private var historyOpen = false
@@ -160,10 +162,11 @@ struct SpringCleaningSheet: View {
         }
         .interactiveDismissDisabled(batchRunning)
         .onDisappear { cancelReview() }
-        .sheet(item: $approval) { review in
-            CleaningPlanSheet(review: review) { selected in
-                apply(review, selected: selected)
-            }
+        .sheet(item: $approval, onDismiss: approvalSheetClosed) { review in
+            CleaningPlanSheet(review: review, renamePreview: $renamePreview, awaitingRename: $awaitingRename,
+                requestRename: { id, filename in requestRename(review, id: id, filename: filename) },
+                apply: { selection in apply(review, selection: selection) }
+            )
         }
         .sheet(isPresented: $historyOpen) {
             CleaningHistorySheet(onChange: onChange)
@@ -318,10 +321,27 @@ struct SpringCleaningSheet: View {
         approval = CleaningApproval(id: reviewID, root: plan.rootDisplay, moves: eligibleMoves)
     }
 
-    private func apply(_ review: CleaningApproval, selected: [Int]) {
-        guard review.id == reviewID, !batchRunning, let pipe = approvalPipe else { return }
+    private func approvalSheetClosed() {
+        if !batchRunning, awaitingRename || renamePreview != nil { load() }
+    }
+
+    private func requestRename(_ review: CleaningApproval, id: Int, filename: String) {
+        guard review.id == reviewID, !batchRunning, !awaitingRename, renamePreview == nil,
+              review.moves.contains(where: { $0.id == id }), let pipe = approvalPipe else { return }
         do {
-            let data = try JSONEncoder().encode(["selected": selected])
+            let request = CleaningRenameRequest(rename: .init(id: id, filename: filename))
+            try pipe.fileHandleForWriting.write(contentsOf: request.message())
+            awaitingRename = true
+        } catch {
+            cancelReview()
+            batchMessage = error.localizedDescription
+        }
+    }
+
+    private func apply(_ review: CleaningApproval, selection: CleaningSelection) {
+        guard review.id == reviewID, !batchRunning, !awaitingRename, let pipe = approvalPipe else { return }
+        do {
+            let data = try JSONEncoder().encode(selection)
             try pipe.fileHandleForWriting.write(contentsOf: data)
             try pipe.fileHandleForWriting.close()
             approvalPipe = nil
@@ -345,6 +365,8 @@ struct SpringCleaningSheet: View {
         if let pipe = approvalPipe { try? pipe.fileHandleForWriting.close() }
         approvalPipe = nil
         approval = nil
+        awaitingRename = false
+        renamePreview = nil
         worker.cancel()
         reviewID = UUID()
     }
@@ -416,18 +438,30 @@ struct SpringCleaningSheet: View {
                     loading = false
                     self.error = "Unable to review this folder. \(error.localizedDescription)"
                 }
+            } else if awaitingRename, let end = output.firstIndex(of: 10) {
+                do {
+                    renamePreview = try CleaningCommands.decode(CleaningRenamePreview.self, from: Data(output[..<end]))
+                    output.removeSubrange(...end)
+                    awaitingRename = false
+                } catch {
+                    cancelReview()
+                    self.error = "Unable to review this rename. \(error.localizedDescription)"
+                }
             }
         }) { result in
             guard id == reviewID else { return }
             let applying = batchRunning
+            let checkingRename = awaitingRename
             loading = false
             batchRunning = false
             approval = nil
-            approvalExpired = !applying && !(report?.plan?.moves.isEmpty ?? true)
+            awaitingRename = false
+            renamePreview = nil
             if let pipe = approvalPipe { try? pipe.fileHandleForWriting.close() }
             approvalPipe = nil
             do {
                 _ = try result.get()
+                approvalExpired = !applying && !(report?.plan?.moves.isEmpty ?? true)
                 if applying {
                     report = nil
                     onChange()
@@ -443,6 +477,8 @@ struct SpringCleaningSheet: View {
                     report = nil
                     onChange()
                     batchMessage = "Inspect Spring Cleaning History for completed steps. \(error.localizedDescription)"
+                } else if checkingRename {
+                    batchMessage = "\(error.localizedDescription) Review the folder to make another change."
                 } else {
                     self.error = "Unable to review this folder. \(error.localizedDescription)"
                 }

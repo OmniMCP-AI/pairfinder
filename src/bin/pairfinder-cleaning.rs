@@ -95,9 +95,7 @@ fn run() -> io::Result<()> {
         };
         print_json(&preview)?;
         if !preview.plan.moves.is_empty() {
-            if let Some(selected) = read_approval()? {
-                return print_json(&preview.plan.apply(selected, &journal)?);
-            }
+            return finish_review(preview.plan, &journal);
         }
         return Ok(());
     }
@@ -124,19 +122,79 @@ fn print_json(value: &impl serde::Serialize) -> io::Result<()> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn read_approval() -> io::Result<Option<Vec<usize>>> {
-    use std::io::Read;
+fn finish_review(
+    plan: pairfinder_core::cleaning_plan::Plan,
+    journal: &std::path::Path,
+) -> io::Result<()> {
     use std::time::{Duration, Instant};
-
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Approval {
-        selected: Vec<usize>,
-    }
-
-    let stdin = io::stdin();
-    let mut stdin = stdin.lock();
     let deadline = Instant::now() + Duration::from_secs(5 * 60);
+    let mut stdin = io::stdin().lock();
+    match read_request(&mut stdin, deadline, true)? {
+        Some(ReviewRequest::Approve { selected }) => print_json(&plan.apply(selected, journal)?),
+        Some(ReviewRequest::Rename { rename }) => {
+            let revised = plan.review_rename(rename.id, rename.filename, journal)?;
+            #[derive(serde::Serialize)]
+            struct RenamePreview<'a> {
+                id: &'a str,
+                proposed: &'a pairfinder_core::cleaning_plan::ProposedMove,
+            }
+            print_json(&RenamePreview {
+                id: revised.id(),
+                proposed: revised.proposed(),
+            })?;
+            match read_request(&mut stdin, deadline, false)? {
+                Some(ReviewRequest::ApproveRename {
+                    selected,
+                    destination,
+                    review_id,
+                }) => print_json(&revised.apply(&review_id, &selected, &destination, journal)?),
+                None => Ok(()),
+                _ => Err(invalid_approval()),
+            }
+        }
+        None => Ok(()),
+        _ => Err(invalid_approval()),
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum ReviewRequest {
+    Rename {
+        rename: Rename,
+    },
+    ApproveRename {
+        selected: Vec<usize>,
+        destination: Vec<String>,
+        review_id: String,
+    },
+    Approve {
+        selected: Vec<usize>,
+    },
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rename {
+    id: usize,
+    filename: String,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn invalid_approval() -> io::Error {
+    io::Error::other("Invalid Spring Cleaning approval.")
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn read_request(
+    stdin: &mut io::StdinLock<'_>,
+    deadline: std::time::Instant,
+    allow_rename: bool,
+) -> io::Result<Option<ReviewRequest>> {
+    use std::io::Read;
+    use std::time::Instant;
     let mut bytes = Vec::new();
     loop {
         let remaining = deadline
@@ -168,12 +226,23 @@ fn read_approval() -> io::Result<Option<Vec<usize>>> {
         }
         bytes.extend_from_slice(&buffer[..count]);
         if bytes.len() > buffer.len() {
-            return Err(io::Error::other("Invalid Spring Cleaning approval."));
+            return Err(invalid_approval());
+        }
+        // A filename proposal is read-only and leaves stdin open. Approval
+        // still requires EOF so trailing edits cannot become part of a batch.
+        if allow_rename && bytes.ends_with(b"\n") && Instant::now() < deadline {
+            if let Ok(request @ ReviewRequest::Rename { .. }) = serde_json::from_slice(&bytes) {
+                return Ok(Some(request));
+            }
         }
     }
     if bytes.is_empty() || Instant::now() >= deadline {
         return Ok(None);
     }
-    let approval: Approval = serde_json::from_slice(&bytes)?;
-    Ok(Some(approval.selected))
+    match serde_json::from_slice(&bytes)? {
+        request @ (ReviewRequest::Approve { .. } | ReviewRequest::ApproveRename { .. }) => {
+            Ok(Some(request))
+        }
+        ReviewRequest::Rename { .. } => Err(invalid_approval()),
+    }
 }

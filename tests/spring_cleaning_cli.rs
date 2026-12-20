@@ -150,12 +150,17 @@ struct NativeReview {
 
 impl NativeReview {
     fn open(root: &Path, journal: &Path) -> Self {
+        Self::open_with_flags(root, journal, &[])
+    }
+
+    fn open_with_flags(root: &Path, journal: &Path, flags: &[&str]) -> Self {
         use std::io::{BufRead, BufReader};
         use std::process::Stdio;
         let mut child = Command::new(env!("CARGO_BIN_EXE_pairfinder-cleaning"))
             .arg(root)
             .arg("--native-review")
             .arg(journal)
+            .args(flags)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -183,12 +188,38 @@ impl NativeReview {
         writeln!(input, "{}", serde_json::json!({"selected": ids})).unwrap();
     }
 
-    fn result(&mut self) -> Value {
+    fn request_rename(&mut self, id: &Value, filename: &str) {
+        use std::io::Write;
+        writeln!(
+            self.child.stdin.as_mut().unwrap(),
+            "{}",
+            serde_json::json!({"rename": {"id": id, "filename": filename}})
+        )
+        .unwrap();
+    }
+
+    fn approve_rename(&mut self, review_id: &Value, id: &Value, destination: Value) {
+        use std::io::Write;
+        let mut input = self.child.stdin.take().unwrap();
+        writeln!(
+            input,
+            "{}",
+            serde_json::json!({"review_id": review_id, "selected": [id], "destination": destination})
+        )
+        .unwrap();
+    }
+
+    fn next_message(&mut self) -> Value {
         use std::io::BufRead;
         let mut result = String::new();
         self.output.read_line(&mut result).unwrap();
-        assert!(self.child.wait().unwrap().success());
         serde_json::from_str(&result).unwrap()
+    }
+
+    fn result(&mut self) -> Value {
+        let result = self.next_message();
+        assert!(self.child.wait().unwrap().success());
+        result
     }
 }
 
@@ -254,6 +285,210 @@ fn applies_only_selected_steps_and_undoes_from_a_new_process() {
         b"proposal"
     );
     assert!(!root.join("Acme").exists());
+}
+
+#[test]
+fn reviews_an_edited_filename_before_applying_and_undoes_the_exact_move() {
+    let (_fixture, root, journal) = approval_fixture();
+    let mut review = NativeReview::open(&root, &journal);
+    let id = review.moves()[0]["id"].clone();
+    assert_eq!(
+        review.moves()[0]["source"],
+        serde_json::json!(["Acme proposal.docx"])
+    );
+    review.request_rename(&id, "Editable master.docx");
+    let revised = review.next_message();
+    let destination = serde_json::json!(["Acme", "Editable master.docx"]);
+    assert_eq!(revised["proposed"]["destination"], destination);
+    assert_eq!(
+        revised["proposed"]["creates"],
+        serde_json::json!([["Acme"]])
+    );
+    assert!(!journal.exists());
+    assert!(!root.join("Acme").exists());
+
+    review.approve_rename(&revised["id"], &id, destination);
+    let batch = review.result();
+    assert_eq!(
+        fs::read(root.join("Acme/Editable master.docx")).unwrap(),
+        b"proposal"
+    );
+    assert!(root.join("Acme signed.pdf").exists());
+    assert!(!root.join("Acme/Acme proposal.docx").exists());
+
+    cleaning_history(&journal, batch["id"].as_str());
+    assert_eq!(
+        fs::read(root.join("Acme proposal.docx")).unwrap(),
+        b"proposal"
+    );
+    assert!(!root.join("Acme").exists());
+}
+
+#[test]
+fn dropping_an_edited_review_leaves_everything_in_place() {
+    let (_fixture, root, journal) = approval_fixture();
+    let mut review = NativeReview::open(&root, &journal);
+    let id = review.moves()[0]["id"].clone();
+    review.request_rename(&id, "Editable master.docx");
+    drop(review.child.stdin.take());
+    let revised = review.next_message();
+    assert_eq!(
+        revised["proposed"]["destination"],
+        serde_json::json!(["Acme", "Editable master.docx"])
+    );
+    assert!(review.child.wait().unwrap().success());
+    assert!(!journal.exists());
+    assert!(!root.join("Acme").exists());
+    assert!(root.join("Acme proposal.docx").exists());
+}
+
+#[test]
+fn rejects_invalid_filenames_and_approval_for_an_unreviewed_destination() {
+    let (_fixture, root, journal) = approval_fixture();
+    for filename in [
+        "",
+        "..",
+        ".hidden",
+        "other/master.docx",
+        "other\\master.docx",
+        "bad\nname",
+    ] {
+        let mut review = NativeReview::open(&root, &journal);
+        let id = review.moves()[0]["id"].clone();
+        review.request_rename(&id, filename);
+        drop(review.child.stdin.take());
+        assert!(
+            !review.child.wait().unwrap().success(),
+            "accepted {filename:?}"
+        );
+    }
+    let mut review = NativeReview::open(&root, &journal);
+    let id = review.moves()[0]["id"].clone();
+    review.approve_rename(
+        &serde_json::json!("unknown"),
+        &id,
+        serde_json::json!(["Acme", "Unreviewed.docx"]),
+    );
+    assert!(!review.child.wait().unwrap().success());
+
+    let mut review = NativeReview::open(&root, &journal);
+    let id = review.moves()[0]["id"].clone();
+    review.request_rename(&id, "Editable master.docx");
+    let revised = review.next_message();
+    review.approve_rename(
+        &revised["id"],
+        &id,
+        serde_json::json!(["Acme", "Unreviewed.docx"]),
+    );
+    assert!(!review.child.wait().unwrap().success());
+
+    let mut review = NativeReview::open(&root, &journal);
+    let id = review.moves()[0]["id"].clone();
+    review.request_rename(&id, "Editable master.docx");
+    let fresh = review.next_message();
+    review.approve_rename(
+        &revised["id"],
+        &id,
+        fresh["proposed"]["destination"].clone(),
+    );
+    assert!(!review.child.wait().unwrap().success());
+
+    let mut review = NativeReview::open(&root, &journal);
+    let id = review.moves()[0]["id"].clone();
+    let other_id = review.moves()[1]["id"].clone();
+    review.request_rename(&id, "Editable master.docx");
+    let revised = review.next_message();
+    review.approve_rename(
+        &revised["id"],
+        &other_id,
+        revised["proposed"]["destination"].clone(),
+    );
+    assert!(!review.child.wait().unwrap().success());
+    assert!(!journal.exists());
+    assert!(!root.join("Acme").exists());
+    assert!(root.join("Acme proposal.docx").exists());
+}
+
+#[test]
+fn rejects_a_source_edited_after_the_rename_review() {
+    let (_fixture, root, journal) = approval_fixture();
+    let mut review = NativeReview::open(&root, &journal);
+    let id = review.moves()[0]["id"].clone();
+    review.request_rename(&id, "Editable master.docx");
+    let revised = review.next_message();
+    let source = root.join("Acme proposal.docx");
+    fs::write(&source, b"edited after review").unwrap();
+    review.approve_rename(
+        &revised["id"],
+        &id,
+        revised["proposed"]["destination"].clone(),
+    );
+    assert!(!review.child.wait().unwrap().success());
+    assert_eq!(fs::read(source).unwrap(), b"edited after review");
+    assert!(!root.join("Acme").exists());
+    assert!(!journal.exists());
+}
+
+#[test]
+fn an_excluded_destination_or_truncated_approval_leaves_no_changes() {
+    use std::io::Write;
+    let (_fixture, root, journal) = approval_fixture();
+    let mut review =
+        NativeReview::open_with_flags(&root, &journal, &["--exclude", "Acme/Editable master.docx"]);
+    let id = review.moves()[0]["id"].clone();
+    review.request_rename(&id, "Editable master.docx");
+    drop(review.child.stdin.take());
+    assert!(!review.child.wait().unwrap().success());
+
+    let mut review = NativeReview::open(&root, &journal);
+    let id = review.moves()[0]["id"].clone();
+    review.request_rename(&id, "Editable master.docx");
+    let revised = review.next_message();
+    let mut approval = serde_json::to_vec(&serde_json::json!({
+        "review_id": revised["id"], "selected": [id], "destination": revised["proposed"]["destination"]
+    }))
+    .unwrap();
+    approval.pop();
+    let mut input = review.child.stdin.take().unwrap();
+    input.write_all(&approval).unwrap();
+    drop(input);
+    assert!(!review.child.wait().unwrap().success());
+    assert!(!journal.exists());
+    assert!(!root.join("Acme").exists());
+    assert!(root.join("Acme proposal.docx").exists());
+}
+
+#[test]
+fn rejects_rename_collisions_before_and_after_the_revised_review() {
+    for occupied_at_preview in [true, false] {
+        let (_fixture, root, journal) = approval_fixture();
+        fs::create_dir(root.join("Acme")).unwrap();
+        let occupied = root.join("Acme/Editable master.docx");
+        if occupied_at_preview {
+            fs::write(&occupied, b"original destination").unwrap();
+        }
+        let mut review = NativeReview::open(&root, &journal);
+        let id = review.moves()[0]["id"].clone();
+        review.request_rename(&id, "Editable master.docx");
+        if occupied_at_preview {
+            drop(review.child.stdin.take());
+        } else {
+            let revised = review.next_message();
+            fs::write(&occupied, b"original destination").unwrap();
+            review.approve_rename(
+                &revised["id"],
+                &id,
+                revised["proposed"]["destination"].clone(),
+            );
+        }
+        assert!(!review.child.wait().unwrap().success());
+        assert!(!journal.exists());
+        assert_eq!(fs::read(&occupied).unwrap(), b"original destination");
+        assert_eq!(
+            fs::read(root.join("Acme proposal.docx")).unwrap(),
+            b"proposal"
+        );
+    }
 }
 
 #[test]
