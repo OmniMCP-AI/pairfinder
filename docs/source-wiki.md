@@ -28,8 +28,8 @@ comparison, or merge the changes into the old note by hand.
 
 ## Graphify evaluation
 
-We used three synthetic Markdown sources on macOS: a customer handoff, a checklist
-with a Markdown link to the handoff, and unrelated photo-editing notes. An assistant
+On macOS, we tested a synthetic customer handoff, a checklist with a Markdown
+link to the handoff, and unrelated photo-editing notes. An assistant
 extracted relationships with source line references. Graphify 0.8.14 turned that
 extraction into a 14-node graph with 13 extracted and two inferred relationships
 and exported 18 Obsidian notes. The explicit checklist link retained its extracted
