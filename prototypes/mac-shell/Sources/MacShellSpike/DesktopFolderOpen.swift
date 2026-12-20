@@ -39,29 +39,37 @@ struct DesktopFolderRequest: Codable, Hashable, Sendable {
 
 @MainActor
 final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
-    private var pending: [DesktopFolderRequest] = []
-    private var show: ((DesktopFolderRequest) -> Void)?
+    private var pending: [(DesktopFolderRequest, Bool)] = []
+    private var show: ((DesktopFolderRequest, Bool) -> Void)?
+    private var launchFinished = false
+    private var launchFolderReserved = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        launchFinished = true
+    }
 
     func application(_ application: NSApplication, open urls: [URL]) {
+        let opensInInitialBrowser = urls.count == 1 && !launchFolderReserved && (!launchFinished || show == nil)
+        if opensInInitialBrowser { launchFolderReserved = true }
         Task {
             let checked = await Task.detached(priority: .userInitiated) {
                 Result { try DesktopFolderRequest(urls: urls) }
             }.value
             switch checked {
             case .success(let request):
-                if let show { show(request) }
-                else { pending.append(request) }
+                if let show { show(request, opensInInitialBrowser) }
+                else { pending.append((request, opensInInitialBrowser)) }
             case .failure(let error):
                 application.presentError(error)
             }
         }
     }
 
-    func connect(_ show: @escaping (DesktopFolderRequest) -> Void) {
+    func connect(_ show: @escaping (DesktopFolderRequest, Bool) -> Void) {
         self.show = show
         let requests = pending
         pending.removeAll()
         // A desktop request can arrive before the first SwiftUI scene appears.
-        for request in requests { show(request) }
+        for (request, opensInInitialBrowser) in requests { show(request, opensInInitialBrowser) }
     }
 }

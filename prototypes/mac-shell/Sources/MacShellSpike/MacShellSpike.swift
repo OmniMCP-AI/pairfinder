@@ -233,15 +233,20 @@ struct MacShellSpike: App {
 
 private struct BrowserScene: View {
     @Environment(\.openWindow) private var openWindow
+    @State private var launchFolder: Data?
     let desktop: DesktopFolderOpen
     let request: DesktopFolderRequest?
 
     var body: some View {
-        ShellView(request: request)
+        ShellView(request: request, launchFolder: launchFolder)
             .onAppear {
                 let open = openWindow
-                desktop.connect { request in
-                    open(id: request.right == nil ? "browser" : "desktop-comparison", value: request)
+                desktop.connect { opened, opensInInitialBrowser in
+                    if opensInInitialBrowser, request == nil {
+                        launchFolder = opened.left
+                    } else {
+                        open(id: opened.right == nil ? "browser" : "desktop-comparison", value: opened)
+                    }
                 }
             }
     }
@@ -260,6 +265,7 @@ private struct DesktopComparisonScene: View {
 }
 
 private struct ShellView: View {
+    let launchFolder: Data?
     @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var space: SpaceModel
     @EnvironmentObject private var browserPreferences: BrowserPreferences
@@ -320,7 +326,8 @@ private struct ShellView: View {
     @State private var workspacesOpen = false
     @State private var workspaceToOpen: NamedWorkspace?
 
-    init(request: DesktopFolderRequest?) {
+    init(request: DesktopFolderRequest?, launchFolder: Data?) {
+        self.launchFolder = launchFolder
         let home = Data(NSHomeDirectory().utf8)
         _left = StateObject(wrappedValue: PaneModel(path: request?.left ?? home))
         _right = StateObject(wrappedValue: PaneModel(path: request?.right ?? home))
@@ -639,6 +646,7 @@ private struct ShellView: View {
         .onChange(of: focus) { lastActive.record($0) }
         .onChange(of: pathFocus) { lastActive.record($0) }
         .onChange(of: lastActive.active) { storedActivePane = $0 }
+        .onChange(of: launchFolder) { folder in openLaunchFolder(folder) }
         .onReceive(left.$tabState) { tabs in
             if restoredTabs, let data = try? JSONEncoder().encode(tabs.anchoringRelativePaths()), data != storedLeftTabs {
                 storedLeftTabs = data
@@ -721,6 +729,13 @@ private struct ShellView: View {
         if let storedRightTabs, let tabs = try? decoder.decode(PaneTabs.self, from: storedRightTabs) { right.restore(tabs) }
         lastActive.record(storedActivePane)
         restoredTabs = true
+        openLaunchFolder(launchFolder)
+    }
+
+    private func openLaunchFolder(_ folder: Data?) {
+        guard let folder, folder != left.navigation.rawPath else { return }
+        focusPane(.left)
+        left.open(rawPath: folder)
     }
 
     private func copy(_ items: [Item], from model: PaneModel) {

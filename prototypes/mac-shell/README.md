@@ -754,6 +754,14 @@ These in-pane trials met the one-second navigation target. The slower
 cold folder-open trials and live disconnected-share check remain open
 in issue #10.
 
+The app now routes the first single-folder open during launch into the left
+pane of the initial browser. On the same Mac and cache-warm fixture, three
+cold-process folder opens produced an accessible window at 1.269, 0.873,
+and 0.878 seconds. The probe confirmed a scrollable viewport at 1.346, 0.976,
+and 0.985 seconds and a complete 100,000-entry listing at 2.621, 2.123,
+and 2.152 seconds. SwiftUI still created two browser windows on those launches.
+Two trials met the one-second end-to-end scroll target.
+
 ## Exact duplicates benchmark
 
 With Rust 1.98.0 active, use these commands from the repository root to build
