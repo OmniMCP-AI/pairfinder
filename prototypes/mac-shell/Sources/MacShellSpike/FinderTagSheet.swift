@@ -197,7 +197,7 @@ struct FinderTagSheet: View {
     }
 }
 
-private extension FinderTagColor {
+extension FinderTagColor {
     var title: String {
         switch self {
         case .none: return "No Color"
@@ -211,7 +211,7 @@ private extension FinderTagColor {
         }
     }
 
-    var swatch: Color {
+    fileprivate var swatch: Color {
         switch self {
         case .none: return .clear
         case .gray: return .gray

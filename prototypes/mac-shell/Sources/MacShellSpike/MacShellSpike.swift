@@ -179,6 +179,7 @@ struct MacShellSpike: App {
             ShellView().environmentObject(space).frame(minWidth: 700, minHeight: 400)
         }
         Window("Free Space", id: "free-space") { FreeSpaceView(model: space) }
+        Window("Tag Collections", id: "tag-collections") { TagCollectionsView() }
         WindowGroup("Disk Usage", for: DiskUsageRequest.self) { $request in
             if let request { DiskUsageWindow(request: request) }
         }
@@ -264,6 +265,7 @@ private struct ShellView: View {
             }
             .help("Scan disk usage in the active pane’s folder")
             Button("Workspaces") { workspacesOpen = true }
+            Button("Tag Collections…") { openWindow(id: "tag-collections") }
             Menu("Spring Cleaning") {
                 Button("Review Folder…") {
                     cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath)
