@@ -191,6 +191,10 @@ struct Step {
     status: Outcome,
     after: Option<FileState>,
     message: Option<String>,
+    #[serde(default)]
+    restore_conflict: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restore_path: Option<Relative>,
 }
 
 impl Plan {
@@ -395,12 +399,7 @@ impl Plan {
                 .get_mut(id)
                 .filter(|step| step.id == id && selected.insert(id))
                 .ok_or_else(|| failure("Select each reviewed move to rename exactly once."))?;
-            if filename == name(&step.destination)
-                || filename.trim().is_empty()
-                || filename.len() > 255
-                || filename.contains(['\\', ':'])
-                || !valid(std::slice::from_ref(&filename))
-            {
+            if !valid_edited_filename(&filename, name(&step.destination)) {
                 return Err(failure(
                     "Enter a different filename without separators or a leading dot (up to 255 bytes).",
                 ));
@@ -581,6 +580,8 @@ impl Step {
             status: Outcome::Pending,
             after: None,
             message: None,
+            restore_conflict: false,
+            restore_path: None,
         }
     }
 
@@ -611,6 +612,14 @@ fn valid(path: &[String]) -> bool {
                 && !name.contains(['/', '\0'])
                 && !name.chars().any(char::is_control)
         })
+}
+
+fn valid_edited_filename(filename: &str, original: &str) -> bool {
+    filename != original
+        && !filename.trim().is_empty()
+        && filename.len() <= 255
+        && !filename.contains(['\\', ':'])
+        && valid(&[filename.to_owned()])
 }
 
 fn protect(root: &Path, journal: &Path) -> io::Result<()> {
@@ -665,7 +674,8 @@ fn stat_at(dir: &File, leaf: &str) -> io::Result<Option<fs::Stat>> {
 
 fn absent(dir: &File, leaf: &str) -> io::Result<()> {
     if stat_at(dir, leaf)?.is_some() {
-        return Err(failure(
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
             "The destination is occupied. No item was replaced.",
         ));
     }
@@ -1080,10 +1090,10 @@ impl Batch {
         writable(&b)?;
         let a_track = self.matching_dir(parent(source), &a)?;
         let b_track = self.matching_dir(parent(destination), &b)?;
-        absent(&b, name(destination))?;
         if file_at(&a, name(source))? != before {
             return Err(stale());
         }
+        absent(&b, name(destination))?;
         self.steps[index].status = if reverse {
             Outcome::Undoing
         } else {
@@ -1150,10 +1160,10 @@ pub fn history(path: &Path) -> io::Result<Vec<Batch>> {
     Ok(items)
 }
 
-pub fn undo(path: &Path, id: &str) -> io::Result<Batch> {
+fn reopen_batch(path: &Path, id: &str) -> io::Result<(Batch, OperationJournal)> {
     let label = record_name(id)?;
     let journal = OperationJournal::open(path)?;
-    let mut batch: Batch = journal.load_named(&label)?;
+    let batch: Batch = journal.load_named(&label)?;
     protect(&batch.root(), path)?;
     if batch.id != id
         || batch.steps.iter().any(|step| match &step.action {
@@ -1169,6 +1179,11 @@ pub fn undo(path: &Path, id: &str) -> io::Result<Batch> {
     {
         return Err(failure("Invalid Spring Cleaning recovery record."));
     }
+    Ok((batch, journal))
+}
+
+pub fn undo(path: &Path, id: &str) -> io::Result<Batch> {
+    let (mut batch, journal) = reopen_batch(path, id)?;
     for index in (0..batch.steps.len()).rev() {
         if batch.steps[index].status == Outcome::Applying {
             // Staging belongs only to this batch, and rmdir safely refuses any
@@ -1189,12 +1204,80 @@ pub fn undo(path: &Path, id: &str) -> io::Result<Batch> {
             Ok(()) => {
                 batch.steps[index].status = Outcome::Undone;
                 batch.steps[index].message = None;
+                batch.steps[index].restore_conflict = false;
             }
-            Err(error) => batch.steps[index].message = Some(error.to_string()),
+            Err(error) => {
+                batch.steps[index].restore_conflict = batch.steps[index].status
+                    == Outcome::Completed
+                    && matches!(batch.steps[index].action, Action::Move { .. })
+                    && error.kind() == io::ErrorKind::AlreadyExists
+                    && batch.root().to_str().is_some();
+                batch.steps[index].message = Some(error.to_string());
+            }
         }
         batch.save(&journal, true)?;
     }
     Ok(batch)
+}
+
+/// Restore a completed, conflicted move under an explicitly chosen name in its original folder.
+pub fn restore_as(path: &Path, id: &str, index: usize, filename: String) -> io::Result<Batch> {
+    let (mut batch, journal) = reopen_batch(path, id)?;
+    let step = batch
+        .steps
+        .get(index)
+        .filter(|step| step.status == Outcome::Completed && step.restore_conflict)
+        .ok_or_else(|| failure("This step has no recorded restore conflict. Try Undo first."))?;
+    let Action::Move {
+        source: original,
+        destination: current,
+        ..
+    } = &step.action
+    else {
+        return Err(failure(
+            "Only moved files can be restored under a different name.",
+        ));
+    };
+    if !valid_edited_filename(&filename, name(original)) {
+        return Err(failure(
+            "Enter a different filename without separators or a leading dot (up to 255 bytes).",
+        ));
+    }
+    let original_folder = batch.open(parent(original))?;
+    if stat_at(&original_folder, name(original))?.is_none() {
+        return Err(failure(
+            "The original path is available again. Use Undo to restore it.",
+        ));
+    }
+    let after = step.after.clone().ok_or_else(stale)?;
+    let current = current.clone();
+    let mut alternate = parent(original).to_vec();
+    alternate.push(filename);
+    for relative in [&current, &alternate] {
+        journal.protect(&batch.root().join(relative.iter().collect::<PathBuf>()))?;
+    }
+    batch.steps[index].restore_path = Some(alternate.clone());
+    let result = batch.rename(index, &current, &alternate, after, true, &journal);
+    let step = &mut batch.steps[index];
+    match result {
+        Ok(()) => {
+            step.status = Outcome::Undone;
+            step.message = None;
+            step.restore_conflict = false;
+            batch.save(&journal, true)?;
+            Ok(batch)
+        }
+        Err(error) => {
+            if step.status == Outcome::Completed {
+                step.restore_path = None;
+                batch.save(&journal, true)?;
+                return Err(error);
+            }
+            step.message = Some(error.to_string());
+            batch.save(&journal, true)?;
+            Ok(batch)
+        }
+    }
 }
 
 fn undo_step(batch: &mut Batch, index: usize, journal: &OperationJournal) -> io::Result<()> {

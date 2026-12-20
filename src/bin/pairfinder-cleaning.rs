@@ -42,6 +42,20 @@ fn run() -> io::Result<()> {
                 }
                 return print_json(&cleaning_plan::undo(&journal, &id)?);
             }
+            Some("--restore-as") => {
+                let journal = PathBuf::from(args.next().ok_or_else(invalid)?);
+                let utf8 = |arg: Option<std::ffi::OsString>| {
+                    arg.and_then(|arg| arg.into_string().ok())
+                        .ok_or_else(invalid)
+                };
+                let id = utf8(args.next())?;
+                let step = utf8(args.next())?.parse::<usize>().map_err(|_| invalid())?;
+                let name = utf8(args.next())?;
+                if args.next().is_some() {
+                    return Err(invalid());
+                }
+                return print_json(&cleaning_plan::restore_as(&journal, &id, step, name)?);
+            }
             _ => {}
         }
     }

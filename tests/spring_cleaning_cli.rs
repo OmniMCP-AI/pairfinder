@@ -478,6 +478,75 @@ fn applies_only_selected_steps_and_undoes_from_a_new_process() {
     assert!(!root.join("Acme").exists());
 }
 
+#[test]
+fn restores_a_conflicted_move_under_another_name_without_replacing_files() {
+    let (_fixture, root, journal) = approval_fixture();
+    let mut review = NativeReview::open(&root, &journal);
+    let proposal = review
+        .moves()
+        .iter()
+        .find(|step| step["source"] == serde_json::json!(["Acme proposal.docx"]))
+        .unwrap();
+    review.approval(vec![proposal["id"].clone()]);
+    let batch = review.result();
+    let id = batch["id"].as_str().unwrap();
+    let original = root.join("Acme proposal.docx");
+    let moved = root.join("Acme/Acme proposal.docx");
+    let alternate = "Acme restored proposal.docx";
+    let index = batch["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|step| step["action"]["move"].is_object())
+        .unwrap();
+    let restore = |filename: &str| {
+        Command::new(env!("CARGO_BIN_EXE_pairfinder-cleaning"))
+            .arg("--restore-as")
+            .arg(&journal)
+            .args([id, &index.to_string(), filename])
+            .output()
+            .unwrap()
+    };
+
+    assert!(!restore(alternate).status.success());
+    fs::write(&original, b"newer human file").unwrap();
+    let conflicted = cleaning_history(&journal, Some(id));
+    assert_eq!(conflicted["steps"][index]["status"], "completed");
+    assert_eq!(conflicted["steps"][index]["restore_conflict"], true);
+    assert!(!restore("../outside.docx").status.success());
+
+    fs::write(root.join(alternate), b"another human file").unwrap();
+    assert!(!restore(alternate).status.success());
+    assert_eq!(
+        fs::read(root.join(alternate)).unwrap(),
+        b"another human file"
+    );
+    assert_eq!(fs::read(&moved).unwrap(), b"proposal");
+    fs::rename(root.join(alternate), root.join("Other saved work.docx")).unwrap();
+
+    let result = restore(alternate);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read(&original).unwrap(), b"newer human file");
+    assert_eq!(fs::read(root.join(alternate)).unwrap(), b"proposal");
+    assert!(!moved.exists());
+    assert!(!restore("Another proposal.docx").status.success());
+
+    let reopened = cleaning_history(&journal, None);
+    assert_eq!(reopened[0]["steps"][index]["status"], "undone");
+    assert_eq!(
+        reopened[0]["steps"][index]["restore_path"],
+        serde_json::json!([alternate])
+    );
+    cleaning_history(&journal, Some(id));
+    assert_eq!(fs::read(root.join(alternate)).unwrap(), b"proposal");
+    assert_eq!(fs::read(&original).unwrap(), b"newer human file");
+    assert!(!root.join("Acme").exists());
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn applies_a_reviewed_tag_with_a_move_and_undoes_both_after_restart() {

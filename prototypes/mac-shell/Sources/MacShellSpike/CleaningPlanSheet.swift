@@ -332,6 +332,8 @@ struct CleaningBatch: Decodable, Identifiable {
         let action: Action
         let status: Status
         let message: String?
+        let restoreConflict: Bool?
+        let restorePath: [String]?
 
         var description: String {
             if let create = action.create { return "Create \(create.path.joined(separator: "/"))" }
@@ -358,6 +360,14 @@ struct CleaningBatch: Decodable, Identifiable {
 }
 
 struct CleaningHistorySheet: View {
+    private struct AlternateRestore: Identifiable {
+        let batch: CleaningBatch
+        let index: Int
+        let move: CleaningBatch.Step.Action.Move
+
+        var id: Int { index }
+    }
+
     var onChange: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
     @State private var worker = ListingWorker()
@@ -366,6 +376,7 @@ struct CleaningHistorySheet: View {
     @State private var error: String?
     @State private var busy = false
     @State private var undoConfirmation = false
+    @State private var alternateRestore: AlternateRestore?
 
     private var batch: CleaningBatch? { batches.first { $0.id == selected } }
 
@@ -394,6 +405,16 @@ struct CleaningHistorySheet: View {
                                 if let message = entry.element.message {
                                     Text(message).foregroundStyle(.secondary)
                                 }
+                                if let path = entry.element.restorePath?.joined(separator: "/") {
+                                    Text(entry.element.status == .undone ? "Restored as \(path)" : "Attempted restore to \(path)")
+                                        .foregroundStyle(.secondary)
+                                }
+                                if entry.element.status == .completed, entry.element.restoreConflict == true,
+                                   let move = entry.element.action.move {
+                                    Button("Restore with a Different Name…") {
+                                        alternateRestore = AlternateRestore(batch: batch, index: entry.offset, move: move)
+                                    }.buttonStyle(.borderless).disabled(busy)
+                                }
                             }.textSelection(.enabled)
                         }
                     }
@@ -417,26 +438,32 @@ struct CleaningHistorySheet: View {
         .onDisappear { worker.cancel() }
         .confirmationDialog("Undo completed steps in this batch?", isPresented: $undoConfirmation) {
             if let id = selected {
-                Button("Undo Completed Steps") { load(undo: id) }
+                Button("Undo Completed Steps") { load("--undo", arguments: [id]) }
             }
         } message: {
             Text("PairFinder keeps later edits and leaves uncertain steps for inspection.")
         }
+        .sheet(item: $alternateRestore) { review in
+            CleaningAlternateRestoreSheet(root: review.batch.rootDisplay, move: review.move) { filename in
+                alternateRestore = nil
+                load("--restore-as", arguments: [review.batch.id, String(review.index), filename])
+            }
+        }
     }
 
-    private func load(undo id: String? = nil) {
+    private func load(_ operation: String = "--history", arguments: [String] = []) {
         guard let journal = CleaningCommands.journal else {
             error = "The application support folder is unavailable."
             return
         }
         busy = true
         error = nil
-        let args = id.map { ["--undo", journal, $0] } ?? ["--history", journal]
+        let args = [operation, journal] + arguments
         worker.submit(executable: CleaningCommands.executable, arguments: args.map { Data($0.utf8) }) { result in
             busy = false
             do {
                 let data = try result.get()
-                if id != nil {
+                if operation != "--history" {
                     let updated = try CleaningCommands.decode(CleaningBatch.self, from: data)
                     if let index = batches.firstIndex(where: { $0.id == updated.id }) {
                         batches[index] = updated
@@ -450,5 +477,42 @@ struct CleaningHistorySheet: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+}
+
+private struct CleaningAlternateRestoreSheet: View {
+    let root: String
+    let move: CleaningBatch.Step.Action.Move
+    let restore: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var filename = ""
+
+    private var validName: Bool {
+        !filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            filename != move.source.last && !filename.hasPrefix(".") && filename.utf8.count <= 255 &&
+            !filename.contains(where: { "/\\:".contains($0) }) &&
+            filename.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Restore with a Different Name").font(.headline)
+            Text("The original path is occupied. Choose an unused name in the original folder to keep both files.")
+            LabeledContent("Current path") {
+                Text(verbatim: ([root] + move.destination).joined(separator: "/")).textSelection(.enabled)
+            }
+            TextField("New filename", text: $filename)
+            LabeledContent("Restore to") {
+                Text(verbatim: ([root] + move.source.dropLast() + [filename]).joined(separator: "/"))
+                    .textSelection(.enabled)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Restore File") { restore(filename) }.disabled(!validName)
+            }
+        }
+        .padding()
+        .frame(width: 560)
     }
 }
