@@ -26,6 +26,9 @@ struct FolderSourceQuestionView: View {
         var location: String {
             let name = questionPathLabel(Data(path))
             if let page { return "\(name), page \(page), line \(line)" }
+            if String(decoding: path, as: UTF8.self).lowercased().hasSuffix(".docx") {
+                return "\(name), Word body text line \(line)"
+            }
             return "\(name), line \(line)"
         }
     }
@@ -89,7 +92,7 @@ struct FolderSourceQuestionView: View {
             HStack(alignment: .top) {
                 if folderIsCurrent {
                     Text(scope == nil
-                         ? "Allow local reading of Markdown, plain text and PDF text in this folder and its subfolders."
+                         ? "Allow local reading of Markdown, plain text, PDF text and Word (.docx) body text in this folder and its subfolders."
                          : "This folder is allowed for local text questions.")
                         .foregroundStyle(.secondary)
                     Spacer()

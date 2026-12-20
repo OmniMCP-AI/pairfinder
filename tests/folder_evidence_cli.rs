@@ -78,6 +78,158 @@ impl Drop for TextSession {
     }
 }
 
+fn docx_fixture(body: &str) -> Vec<u8> {
+    docx_fixture_with_parts(body, &[])
+}
+
+fn docx_fixture_with_parts(body: &str, parts: &[(&str, &str)]) -> Vec<u8> {
+    docx_fixture_with_main_part(body, "word/document.xml", parts)
+}
+
+fn docx_fixture_with_main_part(body: &str, main: &str, parts: &[(&str, &str)]) -> Vec<u8> {
+    let mut package = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    package.start_file("[Content_Types].xml", options).unwrap();
+    write!(package, r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/{main}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#).unwrap();
+    package.start_file("_rels/.rels", options).unwrap();
+    write!(package, r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="{main}"/></Relationships>"#).unwrap();
+    package.start_file("word/document.xml", options).unwrap();
+    write!(package, r#"<doc:document xmlns:doc="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><doc:body>{body}</doc:body></doc:document>"#).unwrap();
+    for (name, content) in parts {
+        package.start_file(*name, options).unwrap();
+        package.write_all(content.as_bytes()).unwrap();
+    }
+    package.finish().unwrap().into_inner()
+}
+
+#[test]
+fn word_evidence_uses_only_the_internal_main_document() {
+    let root = tempfile::tempdir().unwrap();
+    let unreferenced = "<doc:p><doc:r><doc:t>Launch date: 12 June</doc:t></doc:r></doc:p>";
+    let actual = "<doc:document xmlns:doc=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><doc:body><doc:p><doc:r><doc:t>Launch date: 19 June</doc:t></doc:r></doc:p></doc:body></doc:document>";
+    fs::write(
+        root.path().join("schedule.docx"),
+        docx_fixture_with_main_part(
+            unreferenced,
+            "word/actual.xml",
+            &[("word/actual.xml", actual)],
+        ),
+    )
+    .unwrap();
+    let grant = json(query("scope", root.path(), &[]));
+    let answer = json(query(
+        "answer",
+        root.path(),
+        &[grant.as_str().unwrap(), "What is the launch date?"],
+    ));
+    assert_eq!(answer["citations"][0]["text"], "Launch date: 19 June");
+    assert_eq!(answer["unreadable"], 0);
+}
+
+#[test]
+fn word_evidence_reopens_the_same_body_lines_under_the_current_grant() {
+    use serde_json::json;
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("authorized");
+    fs::create_dir(&root).unwrap();
+    let report = root.join("schedule.DOCX");
+    let body = concat!(
+        "<doc:p><doc:r><doc:t>Project: Horizon</doc:t></doc:r></doc:p>",
+        "<doc:tbl><doc:tr><doc:tc><doc:p>",
+        "<doc:r><doc:t xml:space=\"preserve\">Launch date: </doc:t></doc:r>",
+        "<doc:r><doc:t>12 June &amp; 19 June</doc:t></doc:r>",
+        "</doc:p></doc:tc></doc:tr></doc:tbl>",
+        "<doc:p><doc:r><doc:t>Confirm with release team.</doc:t></doc:r></doc:p>",
+    );
+    let original = docx_fixture(body);
+    fs::write(&report, &original).unwrap();
+    let grant = json(query("scope", &root, &[]));
+    let mut session = TextSession::start(&root, grant.as_str().unwrap());
+    let question = json!({"question": "What is the launch date?"});
+
+    let response = session.request(question.clone());
+    let answer = &response["result"];
+    assert_eq!(answer["sufficient"], true);
+    assert_eq!(answer["read"], 1);
+    assert_eq!(answer["partial"], 0);
+    let citation = &answer["citations"][0];
+    assert_eq!(citation["path"], json!(b"schedule.DOCX"));
+    assert!(citation.get("page").is_none());
+    assert_eq!(citation["line"], 2);
+    assert_eq!(citation["text"], "Launch date: 12 June & 19 June");
+    let open = json!({"citation": citation});
+    let passage = session.request(open.clone());
+    assert!(passage["result"].get("page").is_none());
+    assert_eq!(
+        passage["result"]["lines"],
+        json!([
+            "Project: Horizon",
+            "Launch date: 12 June & 19 June",
+            "Confirm with release team."
+        ])
+    );
+    assert_eq!(fs::read(&report).unwrap(), original);
+
+    fs::write(&report, docx_fixture(&body.replace("Horizon", "Asteria"))).unwrap();
+    assert!(session.request(open)["error"].is_string());
+    let current = session.request(question.clone());
+    let current_citation = &current["result"]["citations"][0];
+    assert_ne!(current_citation["revision"], citation["revision"]);
+
+    let outside = fixture.path().join("revoked.docx");
+    fs::rename(&report, &outside).unwrap();
+    symlink(&outside, &report).unwrap();
+    assert_eq!(session.request(question)["result"]["citations"], json!([]));
+    assert!(session.request(json!({"citation": current_citation}))["error"].is_string());
+}
+
+#[test]
+fn word_evidence_discloses_omitted_and_unreadable_content() {
+    let root = tempfile::tempdir().unwrap();
+    let body = "<doc:p><doc:r><doc:t>Launch date: 12 June</doc:t></doc:r></doc:p>";
+    let header = "<doc:hdr xmlns:doc=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><doc:p><doc:r><doc:t>Renewal date: 17 October</doc:t></doc:r></doc:p></doc:hdr>";
+    fs::write(
+        root.path().join("schedule.docx"),
+        docx_fixture_with_parts(body, &[("word/header1.xml", header)]),
+    )
+    .unwrap();
+    fs::write(root.path().join("broken.docx"), b"Broken package").unwrap();
+    fs::write(
+        root.path().join("oversized.docx"),
+        docx_fixture(&format!("{body}{}", " ".repeat(1024 * 1024))),
+    )
+    .unwrap();
+
+    let grant = json(query("scope", root.path(), &[]));
+    let ask = |question| {
+        json(query(
+            "answer",
+            root.path(),
+            &[grant.as_str().unwrap(), question],
+        ))
+    };
+    let answer = ask("What is the launch date?");
+    assert_eq!(answer["citations"][0]["text"], "Launch date: 12 June");
+    assert_eq!(answer["read"], 1);
+    assert_eq!(answer["partial"], 1);
+    assert_eq!(answer["unreadable"], 2);
+    assert_eq!(answer["skipped"], 0);
+    let issues = answer["issues"].as_array().unwrap();
+    for (path, reason) in [
+        (&b"schedule.docx"[..], "omitted"),
+        (b"broken.docx", "Could not open Word document package"),
+        (b"oversized.docx", "extraction limit"),
+    ] {
+        let path = serde_json::to_value(path).unwrap();
+        let issue = issues.iter().find(|issue| issue["path"] == path).unwrap();
+        assert!(issue["reason"].as_str().unwrap().contains(reason));
+    }
+    assert_eq!(ask("What is the renewal date?")["sufficient"], false);
+}
+
 #[cfg(target_os = "macos")]
 fn pdf_fixture(pages: &[&str]) -> Vec<u8> {
     let kids = (0..pages.len())
