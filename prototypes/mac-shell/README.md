@@ -991,6 +991,11 @@ within each object. Compare leaves both files intact. See the format limits and
 remaining evaluation for Word and spreadsheets in the
 [specialized comparison guide](../../docs/research/specialized-comparison.md).
 
+Select a local DOCX file in each pane and choose **Compare → Word Body Text Diff…**
+to compare extracted body text from those two originals. The files can have
+different names and live in different folders. The preview reports omissions
+and leaves both originals intact.
+
 Space in a file pane toggles the preview beside the two panes. It follows the
 active pane's selection and shows file size and modification time. Local text,
 images, PDFs, and audiovisual files use macOS Quick Look. For mounted shares,
