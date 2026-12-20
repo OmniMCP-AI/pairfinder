@@ -3,13 +3,13 @@ use super::{
     split_open, uncertain, FileState, Identity, OperationJournal, OperationStatus, Record,
 };
 use crate::recovery::{AmbiguousOutcome, Recovery};
-use crate::reviewed_copy::Stage;
+use crate::reviewed_copy::{ReviewedCopy, Stage};
 use crate::{finish_staged_file, open_copy_input, stage_file_data};
-use rustix::fs::{fstat, fsync, renameat_with, RenameFlags};
+use rustix::fs::{fstat, fsync, renameat_with, statat, AtFlags, RenameFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{File, FileTimes};
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -33,21 +33,23 @@ struct Replacement<'a> {
 
 impl<'a> Replacement<'a> {
     fn open(
-        journal: &OperationJournal,
         source: &Path,
         destination: &'a Path,
         recovery: &Recovery,
+        comparison: Option<&ReviewedCopy>,
     ) -> io::Result<Self> {
-        journal.protect(source)?;
-        journal.protect(destination)?;
-        journal.protect(recovery.root())?;
         protect_recovery(recovery, source)?;
         protect_recovery(recovery, destination)?;
         let input = open_copy_input(source)?;
-        let input_state = opened_state(&input)?;
+        let input_stat = fstat(&input)?;
+        let input_state = FileState::of(&input_stat)?;
         let (parent, name) = split_open(destination)?;
         let parent_identity = Identity::of(&fstat(&parent)?);
-        let original = file_state(&parent, name)?;
+        let original_stat = statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let original = FileState::of(&original_stat)?;
+        if let Some(copy) = comparison {
+            copy.check_replacement(input_stat, &parent, original_stat)?;
+        }
         let recovery_identity = Identity::of(&fstat(recovery.checked_directory()?)?);
         if original.identity == input_state.identity {
             return Err(io::Error::other(
@@ -89,6 +91,23 @@ impl<'a> Replacement<'a> {
     }
 }
 
+pub enum ReplacementConfirmation {
+    Replaced,
+    NeedsInspection(io::Error),
+}
+
+impl ReviewedCopy {
+    /// Check the exact comparison entry and Recovery location before asking for confirmation.
+    pub fn review_replacement(&self, recovery: &Recovery) -> io::Result<String> {
+        let (source, destination) = self.paths()?;
+        Replacement::open(&source, &destination, recovery, Some(self))?.token(
+            &source,
+            &destination,
+            recovery,
+        )
+    }
+}
+
 impl OperationJournal {
     /// Capture the exact collision and Recovery location for manual confirmation.
     pub fn review_replacement(
@@ -97,7 +116,8 @@ impl OperationJournal {
         destination: &Path,
         recovery: &Recovery,
     ) -> io::Result<String> {
-        Replacement::open(self, source, destination, recovery)?.token(source, destination, recovery)
+        self.protect_replacement(source, destination, recovery)?;
+        Replacement::open(source, destination, recovery, None)?.token(source, destination, recovery)
     }
 
     /// Copy after explicit review. Publish only once the original is in Recovery.
@@ -108,7 +128,44 @@ impl OperationJournal {
         recovery: &Recovery,
         reviewed: &str,
     ) -> io::Result<PathBuf> {
-        let replacement = Replacement::open(self, source, destination, recovery)?;
+        match self.apply_replacement(source, destination, recovery, reviewed, None)? {
+            ReplacementConfirmation::Replaced => Ok(destination.to_path_buf()),
+            ReplacementConfirmation::NeedsInspection(error) => Err(error),
+        }
+    }
+
+    /// Apply one explicitly confirmed replacement and bind it to the comparison evidence.
+    pub fn replace_comparison_copy(
+        &self,
+        copy: &ReviewedCopy,
+        recovery: &Recovery,
+        reviewed: &str,
+    ) -> io::Result<ReplacementConfirmation> {
+        let (source, destination) = copy.paths()?;
+        self.apply_replacement(&source, &destination, recovery, reviewed, Some(copy))
+    }
+
+    fn protect_replacement(
+        &self,
+        source: &Path,
+        destination: &Path,
+        recovery: &Recovery,
+    ) -> io::Result<()> {
+        self.protect(source)?;
+        self.protect(destination)?;
+        self.protect(recovery.root())
+    }
+
+    fn apply_replacement(
+        &self,
+        source: &Path,
+        destination: &Path,
+        recovery: &Recovery,
+        reviewed: &str,
+        comparison: Option<&ReviewedCopy>,
+    ) -> io::Result<ReplacementConfirmation> {
+        self.protect_replacement(source, destination, recovery)?;
+        let replacement = Replacement::open(source, destination, recovery, comparison)?;
         if reviewed != replacement.token(source, destination, recovery)? {
             return Err(io::Error::other(
                 "the reviewed replacement changed; review it again",
@@ -118,12 +175,17 @@ impl OperationJournal {
         let stage = Stage::new(recovery_dir)?;
         let staged = stage.create_data()?;
         stage_file_data(&replacement.input, &staged)?;
+        staged
+            .set_times(FileTimes::new().set_modified(replacement.input.metadata()?.modified()?))?;
         finish_staged_file(&staged, replacement.input_state.mode)?;
         let staged_state = opened_state(&staged)?;
         fsync(&stage.directory)?;
         recovery_dir.sync_all()?;
         let parent_path = destination.parent().unwrap();
         let check_source = || -> io::Result<()> {
+            if let Some(copy) = comparison {
+                copy.check_parents()?;
+            }
             if opened_state(&replacement.input)? != replacement.input_state
                 || opened_state(&open_copy_input(source)?)? != replacement.input_state
             {
@@ -152,6 +214,9 @@ impl OperationJournal {
         let original = recovery.move_file_recorded(
             destination,
             |parent, item| {
+                if let Some(copy) = comparison {
+                    copy.check_parents()?;
+                }
                 require_directory_identity(parent, &replacement.parent_identity)?;
                 if opened_state(item)? != replacement.original {
                     return Err(io::Error::other("destination changed before replacement"));
@@ -181,7 +246,11 @@ impl OperationJournal {
         };
         let receipt = match original {
             Ok(receipt) => receipt,
-            Err(error) if ambiguous_move(&error) => return Err(report_interruption(error)),
+            Err(error) if ambiguous_move(&error) => {
+                return Ok(ReplacementConfirmation::NeedsInspection(
+                    report_interruption(error),
+                ));
+            }
             Err(error) => {
                 if recorded {
                     self.discard(&id)?;
@@ -229,8 +298,10 @@ impl OperationJournal {
             record.status = OperationStatus::Ready;
             self.save(&id, &record, true)
         })();
-        result.map_err(report_interruption)?;
-        Ok(destination.to_path_buf())
+        Ok(match result {
+            Ok(()) => ReplacementConfirmation::Replaced,
+            Err(error) => ReplacementConfirmation::NeedsInspection(report_interruption(error)),
+        })
     }
 
     pub(super) fn undo_replacement(

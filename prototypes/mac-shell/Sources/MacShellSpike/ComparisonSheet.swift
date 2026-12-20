@@ -9,6 +9,13 @@ private struct ComparisonCopy: Decodable {
     let evidence: String
 }
 
+private struct ComparisonReplacementApproval: Decodable {
+    let approval: String
+    let source: String
+    let destination: String
+    let recovery: String
+}
+
 private struct ComparisonCopyOutcome: Codable, Identifiable {
     var id: UUID?
     let status: String
@@ -21,6 +28,7 @@ private struct ComparisonCopyOutcome: Codable, Identifiable {
         let description: String
         switch status {
         case "copied": description = "Copied"
+        case "replaced": description = "Replaced"
         case "blocked": description = "Skipped"
         case "stopped": description = "Copy stopped"
         case "undone": description = "Moved to Recovery"
@@ -49,6 +57,7 @@ private struct ComparisonReport: Decodable {
         let status: String
         let copy: ComparisonCopy?
         let copyIssue: String?
+        let replacements: [ComparisonCopy]?
     }
 
     struct Failure: Decodable {
@@ -63,6 +72,12 @@ private struct ComparisonReport: Decodable {
 }
 
 struct ComparisonSheet: View {
+    private struct Replacement {
+        let copy: ComparisonCopy
+        let recovery: Data
+        let approval: ComparisonReplacementApproval
+    }
+
     let leftPath: Data
     let rightPath: Data
     let imagePair: (URL, URL)?
@@ -77,6 +92,9 @@ struct ComparisonSheet: View {
     @State private var direction = CopyDirection.leftToRight
     @State private var selected = Set<Int>()
     @State private var review: [ComparisonCopy]?
+    @State private var replacement: Replacement?
+    @State private var preparingReplacement = false
+    @State private var showHistory = false
     @State private var applying = false
     @State private var copyProgress = 0
     @State private var showCopyResults = false
@@ -110,13 +128,17 @@ struct ComparisonSheet: View {
 
     var body: some View {
         Group {
-            if let review { approvalView(review) }
+            if let replacement { replacementView(replacement) }
+            else if let review { approvalView(review) }
             else { comparisonView }
         }
         .padding(16)
         .frame(minWidth: 630, minHeight: 420)
         .interactiveDismissDisabled(applying)
         .sheet(isPresented: $overlayOpen) { ImageOverlaySheet(model: imageOverlay) }
+        .sheet(isPresented: $showHistory) {
+            ManualChangeHistorySheet(recoveryRoot: recoveryFolder, onFileChange: refresh)
+        }
         .onChange(of: recursive) { _ in invalidateReport() }
         .onChange(of: tolerance) { _ in invalidateReport() }
         .onChange(of: verifyContents) { _ in invalidateReport() }
@@ -183,6 +205,7 @@ struct ComparisonSheet: View {
                 .foregroundStyle(.secondary)
             if loading { ProgressView("Comparing…") }
             if saving { ProgressView("Saving folder pair…") }
+            if preparingReplacement { ProgressView("Reviewing replacement…") }
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             if showCopyResults {
                 List(outcomes.reversed()) { outcome in
@@ -244,6 +267,9 @@ struct ComparisonSheet: View {
                     }
                     .disabled(loading || saving)
                 }
+                if showCopyResults, outcomes.contains(where: { $0.status == "replaced" }) {
+                    Button("Manual Change History…") { showHistory = true }
+                }
 
                 if let (left, right) = imagePair, openedPair == nil {
                     Button("Image Overlay…") {
@@ -263,6 +289,7 @@ struct ComparisonSheet: View {
                     .disabled(applying)
             }
         }
+        .disabled(preparingReplacement)
     }
 
     private func comparisonRow(_ entry: ComparisonReport.Entry, index: Int) -> some View {
@@ -284,6 +311,15 @@ struct ComparisonSheet: View {
             }
             if let copy = entry.copy, copy.direction == direction {
                 Text(copy.destination).foregroundStyle(.secondary).textSelection(.enabled)
+            } else if let candidate = entry.replacements?.first(where: { $0.direction == direction }) {
+                HStack {
+                    Text("Destination occupied — \(candidate.destination)")
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    Spacer()
+                    Button("Review Replacement…") { requestReplacement(candidate) }
+                        .buttonStyle(.borderless)
+                }
             } else if ["Differs", "Newer on left", "Newer on right", "Unverified"].contains(entry.status) {
                 let destination = display(direction == .leftToRight ? currentRight : currentLeft)
                 Text("Destination occupied — \(destination.hasSuffix("/") ? destination : destination + "/")\(entry.path)")
@@ -295,6 +331,27 @@ struct ComparisonSheet: View {
                 Text("\(destination.hasSuffix("/") ? destination : destination + "/")\(entry.path) — \(issue)")
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
+            }
+        }
+    }
+
+    private func replacementView(_ replacement: Replacement) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Approve replacement").font(.headline)
+            Text(replacement.copy.direction.label).foregroundStyle(.secondary)
+            Text("Source\n\(replacement.approval.source)").textSelection(.enabled)
+            Text("Occupied destination\n\(replacement.approval.destination)").textSelection(.enabled)
+            Text("Recovery folder\n\(replacement.approval.recovery)").textSelection(.enabled)
+            Text("PairFinder moves the existing file to Recovery before placing the copy. Undo is available in Manual Change History.")
+            Spacer()
+            if applying { ProgressView("Replacing file…") }
+            HStack {
+                Spacer()
+                Button("Cancel") { self.replacement = nil }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(applying)
+                Button("Replace File") { replace(replacement) }
+                    .disabled(applying)
             }
         }
     }
@@ -381,6 +438,90 @@ struct ComparisonSheet: View {
         catch { self.error = error.localizedDescription }
     }
 
+    private func requestReplacement(_ copy: ComparisonCopy) {
+        guard !preparingReplacement, !applying else { return }
+        preparingReplacement = true
+        choosePrivateRecoveryFolder("Choose a private Recovery folder on the destination’s volume") { recovery in
+            guard let recovery else {
+                preparingReplacement = false
+                return
+            }
+            do {
+                let journal = try FileOperations.journalURL()
+                let arguments = [Data("--review-replacement".utf8), Data(copy.evidence.utf8), recovery]
+                    + pairArguments + [Data("--protect".utf8), Data(journal.path.utf8)]
+                    + replacementProtections(using: recovery)
+                error = nil
+                worker.submit(executable: executable, arguments: arguments) { result in
+                    preparingReplacement = false
+                    guard visible else { return }
+                    do {
+                        let response = try result.get()
+                        if let approval = try? JSONDecoder().decode(ComparisonReplacementApproval.self, from: response) {
+                            replacement = Replacement(copy: copy, recovery: recovery, approval: approval)
+                        } else {
+                            error = try JSONDecoder().decode(ComparisonCopyOutcome.self, from: response).message
+                                ?? "PairFinder could not review this replacement."
+                        }
+                    } catch {
+                        self.error = error.localizedDescription
+                    }
+                }
+            } catch {
+                preparingReplacement = false
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private var pairArguments: [Data] {
+        openedPair?.scope.map { [Data("--pair".utf8), $0] } ?? []
+    }
+
+    private func replacementProtections(using recovery: Data) -> [Data] {
+        guard let recoveryFolder, recoveryFolder != recovery else { return [] }
+        return [Data("--protect".utf8), recoveryFolder]
+    }
+
+    private func replace(_ replacement: Replacement) {
+        guard !applying else { return }
+        if let openedPair, !savedPairs.contains(openedPair) {
+            self.replacement = nil
+            invalidateReport()
+            error = "This saved pair changed. Reopen the saved pair for a fresh review."
+            return
+        }
+        do {
+            let journal = try FileOperations.journalURL()
+            try FileManager.default.createDirectory(at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let arguments = [Data("--replace-copy".utf8), Data(replacement.copy.evidence.utf8),
+                             Data(replacement.approval.approval.utf8), replacement.recovery, Data(journal.path.utf8)]
+                + pairArguments + replacementProtections(using: replacement.recovery)
+            let id = UUID()
+            let destination = replacement.approval.destination
+            let inspect = ComparisonCopyOutcome(
+                id: id, status: "inspect", destination: destination,
+                message: "Check the destination and Manual Change History to confirm the replacement outcome."
+            )
+            applying = true
+            storeOutcomes([inspect])
+            worker.submit(executable: executable, arguments: arguments) { result in
+                if var outcome = try? JSONDecoder().decode(ComparisonCopyOutcome.self, from: result.get()) {
+                    outcome.id = id
+                    storeOutcomes([outcome])
+                }
+                applying = false
+                self.replacement = nil
+                invalidateReport()
+                showCopyResults = true
+                refresh()
+            }
+        } catch {
+            self.replacement = nil
+            self.error = error.localizedDescription
+        }
+    }
+
     private func apply(_ copies: [ComparisonCopy]) {
         guard !applying else { return }
         if let openedPair, !savedPairs.contains(openedPair) {
@@ -421,9 +562,7 @@ struct ComparisonSheet: View {
             id: id, status: "inspect", destination: item.destination,
             message: "Check the destination to confirm the copy outcome."
         )])
-        var arguments = [Data("--copy".utf8), Data(item.evidence.utf8)]
-        if let scope = openedPair?.scope { arguments += [Data("--pair".utf8), scope] }
-        arguments += protections
+        let arguments = [Data("--copy".utf8), Data(item.evidence.utf8)] + pairArguments + protections
         let stop: (ComparisonCopyOutcome) -> Void = { outcome in
             let skipped = copies.dropFirst(index + 1).map { remaining in
                 ComparisonCopyOutcome(id: UUID(), status: "blocked", destination: remaining.destination,
@@ -472,21 +611,31 @@ struct ComparisonSheet: View {
     }
 
     private func chooseRecoveryFolder() {
+        choosePrivateRecoveryFolder("Choose a private Recovery folder on the copy’s volume") { recovery in
+            guard let recovery else {
+                pendingUndo = nil
+                return
+            }
+            undoRecoveryFolder = recovery
+            confirmUndo = true
+        }
+    }
+
+    private func choosePrivateRecoveryFolder(_ title: String, completion: @escaping (Data?) -> Void) {
         let panel = NSOpenPanel()
-        panel.title = "Choose a private Recovery folder on the copy’s volume"
+        panel.title = title
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = false
         panel.resolvesAliases = false
         panel.begin { response in
             guard visible, response == .OK, let url = panel.url else {
-                pendingUndo = nil
+                completion(nil)
                 return
             }
-            undoRecoveryFolder = url.withUnsafeFileSystemRepresentation { pointer in
+            completion(url.withUnsafeFileSystemRepresentation { pointer in
                 pointer.map { Data(bytes: $0, count: strlen($0)) }
-            }
-            confirmUndo = undoRecoveryFolder != nil
+            })
         }
     }
 

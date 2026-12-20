@@ -311,3 +311,214 @@ fn undo_only_moves_unchanged_copies_into_private_recovery() -> std::io::Result<(
     assert_eq!(undo(&unchanged)?["status"], "undo_blocked");
     Ok(())
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn comparison_replaces_only_the_confirmed_file_and_undo_restores_its_original(
+) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let fixture = tempfile::tempdir()?;
+    let left = fixture.path().join("left");
+    let right = fixture.path().join("right");
+    let recovery = fixture.path().join("recovery");
+    let journal = fixture.path().join("history");
+    fs::create_dir(&left)?;
+    fs::create_dir(&right)?;
+    fs::DirBuilder::new().mode(0o700).create(&recovery)?;
+    let source = left.join("report");
+    let destination = right.join("report");
+    fs::write(&source, b"reviewed source")?;
+    fs::write(&destination, b"original")?;
+    fs::write(left.join("unselected"), b"another new file")?;
+    let compare = env!("CARGO_BIN_EXE_pairfinder-compare");
+    let fileops = env!("CARGO_BIN_EXE_pairfinder-fileops");
+    let run = |command: &mut Command| -> std::io::Result<Value> {
+        let output = command.output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).map_err(std::io::Error::other)
+    };
+    let preview = || {
+        let preview = run(Command::new(compare).arg(&left).arg(&right))?;
+        assert!(preview["entries"][0]["copy"].is_null());
+        let candidates = preview["entries"][0]["replacements"]
+            .as_array()
+            .expect("reviewed replacements");
+        assert_eq!(candidates.len(), 2);
+        let candidate = &candidates[0];
+        assert_eq!(candidate["direction"], "left_to_right");
+        assert_eq!(
+            candidate["destination"],
+            destination.canonicalize()?.to_str().unwrap()
+        );
+        Ok::<_, std::io::Error>(candidate["evidence"].as_str().unwrap().to_owned())
+    };
+    let review = |evidence: &str| {
+        run(Command::new(compare)
+            .args(["--review-replacement", evidence])
+            .arg(&recovery))
+    };
+    let replace = |evidence: &str, approval: &str| {
+        run(Command::new(compare)
+            .args(["--replace-copy", evidence, approval])
+            .arg(&recovery)
+            .arg(&journal))
+    };
+
+    let evidence = preview()?;
+    assert_eq!(
+        run(Command::new(compare).args(["--copy", &evidence]))?["status"],
+        "blocked"
+    );
+    let approval = review(&evidence)?;
+    assert_eq!(approval["status"], "ready");
+    assert_eq!(fs::read(&destination)?, b"original");
+    assert!(!journal.exists());
+    assert_eq!(fs::read_dir(&recovery)?.count(), 0);
+    let approval = approval["approval"].as_str().unwrap();
+
+    fs::write(&destination, b"destination changed after review")?;
+    assert_eq!(replace(&evidence, approval)?["status"], "blocked");
+    assert_eq!(fs::read(&destination)?, b"destination changed after review");
+    assert_eq!(fs::read_dir(&recovery)?.count(), 0);
+
+    let stale = preview()?;
+    fs::write(&source, b"updated source")?;
+    assert_eq!(review(&stale)?["status"], "blocked");
+    let evidence = preview()?;
+    let approval = review(&evidence)?;
+    let approval = approval["approval"].as_str().unwrap();
+    assert_eq!(replace(&evidence, approval)?["status"], "replaced");
+    assert_eq!(fs::read(&destination)?, b"updated source");
+    assert_eq!(fs::read(&source)?, b"updated source");
+    assert!(!right.join("unselected").exists());
+
+    let history = run(Command::new(fileops)
+        .arg("--journal")
+        .arg(&journal)
+        .arg("history"))?;
+    let record = &history[0];
+    let original_id = record["original_recovery_id"].as_str().unwrap();
+    assert_eq!(
+        fs::read(recovery.join(original_id).join("item"))?,
+        b"destination changed after review"
+    );
+    let undo = || {
+        Command::new(fileops)
+            .arg("--journal")
+            .arg(&journal)
+            .args(["undo", record["id"].as_str().unwrap()])
+            .output()
+    };
+    assert!(undo()?.status.success());
+    assert_eq!(fs::read(&destination)?, b"destination changed after review");
+
+    let evidence = preview()?;
+    let approval = review(&evidence)?;
+    let approval = approval["approval"].as_str().unwrap();
+    assert_eq!(replace(&evidence, approval)?["status"], "replaced");
+    let history = run(Command::new(fileops)
+        .arg("--journal")
+        .arg(&journal)
+        .arg("history"))?;
+    let record = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["status"] == "ready")
+        .unwrap();
+    fs::write(&destination, b"newer work")?;
+    let blocked = Command::new(fileops)
+        .arg("--journal")
+        .arg(&journal)
+        .args(["undo", record["id"].as_str().unwrap()])
+        .output()?;
+    assert!(!blocked.status.success());
+    assert_eq!(fs::read(&destination)?, b"newer work");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn saved_pair_replacement_requires_its_direction_and_current_locations() -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let fixture = tempfile::tempdir()?;
+    let left = fixture.path().join("left");
+    let right = fixture.path().join("right");
+    let recovery = fixture.path().join("recovery");
+    let journal = fixture.path().join("history");
+    fs::create_dir(&left)?;
+    fs::create_dir(&right)?;
+    fs::DirBuilder::new().mode(0o700).create(&recovery)?;
+    fs::write(left.join("report"), b"original")?;
+    fs::write(right.join("report"), b"reviewed source")?;
+    let compare = env!("CARGO_BIN_EXE_pairfinder-compare");
+    let run = |command: &mut Command| -> std::io::Result<Value> {
+        let output = command.output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).map_err(std::io::Error::other)
+    };
+    let save = |direction| {
+        run(Command::new(compare)
+            .arg("--save-pair")
+            .arg(&left)
+            .arg(&right)
+            .arg(direction))
+        .map(|pair| pair.to_string())
+    };
+    let saved = save("right_to_left")?;
+    let wrong_direction = save("left_to_right")?;
+    let recheck = |options: &[&str]| {
+        run(Command::new(compare)
+            .args(["--recheck-pair", &saved])
+            .args(options))
+    };
+    let scheduled = recheck(&["--scheduled-preview"])?;
+    assert!(scheduled["entries"][0]["replacements"].is_null());
+    let excluded = recheck(&["--exclude", "report"])?;
+    assert!(excluded["entries"][0]["replacements"].is_null());
+    let fresh = recheck(&[])?;
+    let replacements = fresh["entries"][0]["replacements"].as_array().unwrap();
+    assert_eq!(replacements.len(), 1);
+    assert_eq!(replacements[0]["direction"], "right_to_left");
+    let evidence = replacements[0]["evidence"].as_str().unwrap();
+    let review = |saved: &str| {
+        run(Command::new(compare)
+            .args(["--review-replacement", evidence])
+            .arg(&recovery)
+            .args(["--pair", saved]))
+    };
+    assert_eq!(review(&wrong_direction)?["status"], "blocked");
+    let protected = run(Command::new(compare)
+        .args(["--review-replacement", evidence])
+        .arg(&recovery)
+        .args(["--pair", &saved])
+        .arg("--protect")
+        .arg(&left))?;
+    assert_eq!(protected["status"], "blocked");
+    let reviewed = review(&saved)?;
+    let approval = reviewed["approval"].as_str().unwrap();
+    let away = fixture.path().join("away");
+    fs::rename(&right, &away)?;
+    fs::create_dir(&right)?;
+    fs::write(right.join("report"), b"unapproved volume contents")?;
+    let blocked = run(Command::new(compare)
+        .args(["--replace-copy", evidence, approval])
+        .arg(&recovery)
+        .arg(&journal)
+        .args(["--pair", &saved]))?;
+    assert_eq!(blocked["status"], "blocked");
+    assert_eq!(fs::read(left.join("report"))?, b"original");
+    assert_eq!(fs::read_dir(&recovery)?.count(), 0);
+    assert!(!journal.exists());
+    Ok(())
+}
