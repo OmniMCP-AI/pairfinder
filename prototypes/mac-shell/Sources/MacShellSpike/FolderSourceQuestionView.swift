@@ -8,6 +8,7 @@ struct FolderSourceQuestionView: View {
     let close: () -> Void
 
     @State private var worker = ListingWorker()
+    @State private var session = FolderTextSession()
     @State private var scope: String?
     @State private var prompt = ""
     @State private var progress: String?
@@ -19,6 +20,7 @@ struct FolderSourceQuestionView: View {
         let path: [UInt8]
         let line: Int
         let text: String
+        let revision: String
 
         var location: String { "\(questionPathLabel(Data(path))), line \(line)" }
     }
@@ -57,6 +59,22 @@ struct FolderSourceQuestionView: View {
         let passage: Passage
     }
 
+    private struct Request: Encodable {
+        let question: String?
+        let citation: Location?
+    }
+
+    private struct Location: Encodable {
+        let path: [UInt8]
+        let line: Int
+        let revision: String
+    }
+
+    private struct Reply<Value: Decodable>: Decodable {
+        let result: Value?
+        let error: String?
+    }
+
     private var folderIsCurrent: Bool { isFolderCurrent() }
 
     var body: some View {
@@ -81,6 +99,7 @@ struct FolderSourceQuestionView: View {
                 HStack {
                     TextField("When is the launch?", text: $prompt)
                         .accessibilityLabel("Question for folder text")
+                        .disabled(progress != nil)
                         .onSubmit(ask)
                     Button("Ask", action: ask)
                         .disabled(progress != nil || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -114,7 +133,7 @@ struct FolderSourceQuestionView: View {
     private func answerView(_ result: Answer) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Read \(result.read) text files · \(result.unreadable) unreadable · \(result.skipped) skipped")
+                Text("Checked \(result.read) text files · \(result.unreadable) unreadable · \(result.skipped) skipped")
                     .foregroundStyle(.secondary)
                 if result.limited || result.skipped > 0 || result.unreadable > 0 {
                     Text(result.limited
@@ -193,7 +212,15 @@ struct FolderSourceQuestionView: View {
 
     private func allow() {
         guard folderIsCurrent, scope == nil, progress == nil else { return }
-        read("scope", [], progress: "Checking folder access…") { (grant: String) in scope = grant }
+        progress = "Checking folder access…"
+        error = nil
+        worker.submit(executable: executable, arguments: [Data("scope".utf8), root],
+                      inheritEnvironment: false) { response in
+            guard folderIsCurrent else { revoke(); return }
+            progress = nil
+            do { scope = try JSONDecoder().decode(String.self, from: response.get()) }
+            catch { self.error = error.localizedDescription }
+        }
     }
 
     private func ask() {
@@ -201,47 +228,31 @@ struct FolderSourceQuestionView: View {
         let question = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
         clearResult()
-        let bytes = Data(question.utf8)
-        guard bytes.count <= 512 else {
+        guard question.utf8.count <= 512 else {
             error = "Enter a question of up to 512 bytes."
             return
         }
-        let input = Pipe()
-        do {
-            // The bounded question fits in the pipe before the helper starts.
-            try input.fileHandleForWriting.write(contentsOf: bytes)
-        } catch {
-            self.error = error.localizedDescription
-            return
-        }
-        read("answer", [Data(scope.utf8)], input: input, progress: "Reading text sources…") { (result: Answer) in
+        send(Request(question: question, citation: nil), scope: scope, progress: "Checking text sources…") { (result: Answer) in
             answer = result
         }
     }
 
     private func open(_ cite: Citation) {
         guard folderIsCurrent, let scope, progress == nil else { return }
-        let args = [Data(scope.utf8), Data(cite.path), Data(String(cite.line).utf8)]
-        read("passage", args, progress: "Checking cited lines…") { (passage: Passage) in
-            let index = cite.line - passage.firstLine
-            guard passage.line == cite.line, passage.lines.indices.contains(index),
-                  passage.lines[index] == cite.text else {
-                answer = nil
-                error = "The cited line changed. Ask again for current evidence."
-                return
-            }
+        let location = Location(path: cite.path, line: cite.line, revision: cite.revision)
+        send(Request(question: nil, citation: location), scope: scope, progress: "Checking cited lines…") { (passage: Passage) in
             openPassage = OpenPassage(citation: cite, passage: passage)
         }
     }
 
-    private func read<Value: Decodable>(_ action: String, _ args: [Data], input: Pipe? = nil,
-                                        progress message: String, apply: @escaping (Value) -> Void) {
+    private func send<Value: Decodable>(_ request: Request, scope: String, progress message: String,
+                                        apply: @escaping (Value) -> Void) {
+        let data: Data
+        do { data = try JSONEncoder().encode(request) }
+        catch { self.error = error.localizedDescription; return }
         progress = message
         error = nil
-        worker.submit(executable: executable, arguments: [Data(action.utf8), root] + args,
-                      input: input, inheritEnvironment: false, onStart: {
-            try? input?.fileHandleForWriting.close()
-        }) { response in
+        session.send(data, executable: executable, root: root, scope: scope) { response in
             guard folderIsCurrent else {
                 revoke()
                 return
@@ -250,16 +261,19 @@ struct FolderSourceQuestionView: View {
             do {
                 let decoder = JSONDecoder()
                 decoder.keyDecodingStrategy = .convertFromSnakeCase
-                apply(try decoder.decode(Value.self, from: response.get()))
+                let reply = try decoder.decode(Reply<Value>.self, from: response.get())
+                if let result = reply.result { apply(result) }
+                else { self.error = reply.error ?? "The folder text query returned no result." }
             } catch {
-                if action == "passage" { answer = nil }
                 self.error = error.localizedDescription
             }
+            if self.error != nil && request.citation != nil { answer = nil }
         }
     }
 
     private func clearResult() {
         worker.cancel()
+        if progress != nil { session.cancel() }
         progress = nil
         error = nil
         answer = nil
@@ -268,6 +282,7 @@ struct FolderSourceQuestionView: View {
 
     private func revoke() {
         clearResult()
+        session.cancel()
         scope = nil
         prompt = ""
     }

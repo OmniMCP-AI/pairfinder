@@ -2,9 +2,9 @@
 
 use serde_json::Value;
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStdout, Command, Output, Stdio};
 
 const CLI: &str = env!("CARGO_BIN_EXE_pairfinder-query");
 
@@ -41,6 +41,89 @@ fn json(output: Output) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+struct TextSession {
+    child: Child,
+    output: BufReader<ChildStdout>,
+}
+
+impl TextSession {
+    fn start(root: &Path, scope: &str) -> Self {
+        let mut child = Command::new(CLI)
+            .arg("session")
+            .arg(root)
+            .arg(scope)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        Self { child, output }
+    }
+
+    fn request(&mut self, command: Value) -> Value {
+        let input = self.child.stdin.as_mut().unwrap();
+        writeln!(input, "{command}").unwrap();
+        let mut response = String::new();
+        assert!(self.output.read_line(&mut response).unwrap() > 0);
+        serde_json::from_str(&response).unwrap()
+    }
+}
+
+impl Drop for TextSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn refreshes_index_and_revalidates_citations_within_one_grant() {
+    use serde_json::json;
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("authorized");
+    fs::create_dir(&root).unwrap();
+    let notes = root.join("notes.md");
+    fs::write(&notes, "Launch date: 12 June\nOwner: Hana\n").unwrap();
+    let grant = json(query("scope", &root, &[]));
+    let mut session = TextSession::start(&root, grant.as_str().unwrap());
+    let question = json!({"question": "What is the launch date?"});
+
+    let first = session.request(question.clone());
+    let citation = &first["result"]["citations"][0];
+    assert_eq!(citation["text"], "Launch date: 12 June");
+    let open = json!({"citation": citation});
+    assert_eq!(
+        session.request(open.clone())["result"]["lines"][0],
+        citation["text"]
+    );
+
+    let follow_up = session.request(json!({"question": "Who is the owner?"}));
+    assert_eq!(follow_up["result"]["citations"][0]["text"], "Owner: Hana");
+
+    // Even an unchanged cited line should reopen only the original revision.
+    fs::write(&notes, "Launch date: 12 June\nOwner: Delia\n").unwrap();
+    assert!(session.request(open.clone())["error"].is_string());
+    let follow_up = session.request(json!({"question": "Who is the owner?"}));
+    assert_eq!(follow_up["result"]["citations"][0]["text"], "Owner: Delia");
+
+    let revoked = fixture.path().join("revoked.md");
+    fs::rename(&notes, &revoked).unwrap();
+    symlink(&revoked, &notes).unwrap();
+    let after_removal = session.request(question.clone());
+    assert_eq!(after_removal["result"]["citations"], json!([]));
+    assert_eq!(after_removal["result"]["sufficient"], false);
+    assert!(session.request(open)["error"].is_string());
+
+    fs::rename(&root, fixture.path().join("revoked-folder")).unwrap();
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("new.md"), "Launch date: 26 June\n").unwrap();
+    let after_replacement = session.request(question);
+    assert!(after_replacement["error"].is_string());
+    assert!(after_replacement["result"].is_null());
 }
 
 #[test]
