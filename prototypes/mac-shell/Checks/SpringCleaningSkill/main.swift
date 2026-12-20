@@ -56,7 +56,40 @@ func runFixture() throws {
         return
     }
     try check(imported == portable, "The chosen name and draft grouping did not round-trip.")
-    let request = SpringCleaningRequest(root: Data(recipient.path.utf8), skill: imported)
+    let portableReview = try SkillImport.inspect(from: document)
+    try check(try portableReview.compatibility.get() == imported,
+              "An exact PairFinder export should also qualify for a reviewed menu item.")
+    var portableLibrary = ReviewedSkills()
+    let sampleFolder: URL
+    do {
+        let selection = try SkillSampleSelection()
+        sampleFolder = selection.folder
+        let trial = selection.request(for: imported)
+        guard let trialArguments = trial.reviewArguments(
+            folderApproved: true, draftsWithCustomers: nil, exclusions: "", purposeStorage: source.path
+        ) else {
+            try check(false, "The approved sample did not prepare a preview.")
+            return
+        }
+        try check(trialArguments == [Data(sampleFolder.path.utf8), Data("--drafts-with-customers".utf8)],
+                  "Trial must reuse the metadata-only review on disposable files.")
+        let preview = try reviewEntries(trialArguments)
+        let draft = preview.first { $0["path"] as? [String] == ["Example draft.docx"] }
+        try check(preview.count == 2 && draft?["proposed"] as? [String] == ["Example", "Drafts", "Example draft.docx"],
+                  "Sample preview should show the exported skill's grouping on the generated selection.")
+        try check(files.contentsOfDirectory(atPath: sampleFolder.path).sorted() == ["Example draft.docx", "Example signed.pdf"],
+                  "Sample files were changed on disk.")
+        try check(portableLibrary.entries.isEmpty, "Export, import and trial must leave the library empty.")
+    }
+    try check(!files.fileExists(atPath: sampleFolder.path), "Trial left the disposable selection on disk.")
+    try portableLibrary.enable(portableReview, replacing: nil)
+    portableLibrary = try JSONDecoder().decode(ReviewedSkills.self, from: JSONEncoder().encode(portableLibrary))
+    guard let added = portableLibrary[portableReview.source], added.enabled, let menuSkill = added.current.skill else {
+        try check(false, "The enabled portable skill must survive reinstantiation.")
+        return
+    }
+    try check(menuSkill.name == "customer-draft-review", "The menu skill did not keep its exported name.")
+    let request = SpringCleaningRequest(root: Data(recipient.path.utf8), skill: menuSkill)
     let pending = request.reviewArguments(
         folderApproved: false, draftsWithCustomers: nil, exclusions: "", purposeStorage: "/private-purpose-store"
     )
@@ -89,6 +122,25 @@ func runFixture() throws {
         try check(Data(contentsOf: recipient.appendingPathComponent(file)) == Data("fixture".utf8),
                   "Preview changed file contents.")
     }
+
+    let secondExport = fixture.appendingPathComponent("second-export")
+    try files.createDirectory(at: secondExport, withIntermediateDirectories: false)
+    let updatedSkill = try SpringCleaningSkill(name: portable.name, draftsWithCustomers: false)
+    let updatedPackage = secondExport.appendingPathComponent(updatedSkill.name)
+    try updatedSkill.export(to: updatedPackage)
+    let updatedDefinition = try Data(contentsOf: updatedPackage.appendingPathComponent("SKILL.md"))
+    try updatedDefinition.write(to: document, options: .atomic)
+    let portableUpdate = try SkillImport.inspect(from: document)
+    try portableLibrary.enable(portableUpdate, replacing: added)
+    try check(portableLibrary[portableReview.source]?.current.skill == updatedSkill,
+              "Enabling the update should change the portable skill's grouping.")
+    portableLibrary.restore(at: portableReview.source)
+    try check(portableLibrary[portableReview.source]?.current.skill == imported,
+              "Restoring the portable skill must use the saved revision even if its source now contains the update.")
+    portableLibrary.remove(at: portableReview.source)
+    portableLibrary = try JSONDecoder().decode(ReviewedSkills.self, from: JSONEncoder().encode(portableLibrary))
+    try check(portableLibrary.entries.isEmpty, "Removing a portable skill must remove its saved menu item.")
+    try check(Data(contentsOf: document) == updatedDefinition, "Removing a skill from the library altered its source.")
 
     let otherPackage = fixture.appendingPathComponent("external-organizer")
     try files.createDirectory(at: otherPackage, withIntermediateDirectories: false)
@@ -159,7 +211,7 @@ func runFixture() throws {
         This documentation describes the preview workflow.
         """
     }
-    func inspect(_ contents: String) throws -> ThirdPartySkillReview {
+    func inspect(_ contents: String) throws -> SkillReview {
         try Data(contents.utf8).write(to: external)
         guard case .review(let review) = try SkillImport.open(from: external) else {
             throw NSError(domain: "Expected an inspection snapshot", code: 1)
@@ -172,29 +224,6 @@ func runFixture() throws {
     var library = ReviewedSkills()
     try check(library.entries.isEmpty, "Inspecting a compatible skill does not enable it.")
 
-    let sampleFolder: URL
-    do {
-        let selection = try SkillSampleSelection()
-        sampleFolder = selection.folder
-        let trial = selection.request(for: candidate)
-        guard let trialArguments = trial.reviewArguments(
-            folderApproved: true, draftsWithCustomers: nil, exclusions: "", purposeStorage: source.path
-        ) else {
-            try check(false, "The approved sample did not prepare a preview.")
-            return
-        }
-        try check(trialArguments == [Data(sampleFolder.path.utf8), Data("--drafts-with-customers".utf8)],
-                  "Trial must reuse the metadata-only review on disposable files.")
-        let preview = try reviewEntries(trialArguments)
-        let draft = preview.first { $0["path"] as? [String] == ["Example draft.docx"] }
-        try check(preview.count == 2 && draft?["proposed"] as? [String] == ["Example", "Drafts", "Example draft.docx"],
-                  "Sample preview should show the imported skill's grouping on the generated selection.")
-        try check(files.contentsOfDirectory(atPath: sampleFolder.path).sorted() == ["Example draft.docx", "Example signed.pdf"],
-                  "Sample files were changed on disk.")
-        try check(library.entries.isEmpty, "Trying a sample does not enable the skill.")
-    }
-    try check(!files.fileExists(atPath: sampleFolder.path), "Trial left the disposable selection on disk.")
-
     try library.enable(first, replacing: nil)
     let active = try JSONDecoder().decode(ReviewedSkills.self, from: JSONEncoder().encode(library))
     let initial = active.entries.first
@@ -206,7 +235,7 @@ func runFixture() throws {
     do {
         try library.enable(broken, replacing: initial)
         try check(false, "A missing or unsupported tool was accepted.")
-    } catch ThirdPartySkillReview.CompatibilityError.tool {}
+    } catch SkillReview.CompatibilityError.tool {}
     try check(library.entries.first == initial, "An invalid update replaced the working revision.")
     for unsupported in [
         revision(2, grouping: "customer").replacingOccurrences(of: "folder-metadata", with: "network"),
@@ -235,7 +264,7 @@ func runFixture() throws {
         try check(false, "The restored skill was unavailable.")
         return
     }
-    let run = SpringCleaningRequest(root: original.root, skill: restored, reviewedImport: true)
+    let run = SpringCleaningRequest(root: original.root, skill: restored)
     try check(run.reviewArguments(
         folderApproved: false, draftsWithCustomers: nil, exclusions: "", purposeStorage: source.path
     ) == nil, "A menu run must ask for its own folder scope.")
@@ -255,13 +284,15 @@ func runFixture() throws {
     for unsupported in [
         exported.replacingOccurrences(of: "pairfinder-format: \"1\"", with: "pairfinder-format: \"2\""),
         exported + "\nRead another folder.",
+        "\u{feff}" + exported,
         String(repeating: "X", count: 4097),
     ] {
         try Data(unsupported.utf8).write(to: badDocument)
-        guard case .review = try SkillImport.open(from: badDocument) else {
+        guard case .review(let review) = try SkillImport.open(from: badDocument) else {
             try check(false, "An unsupported definition was available for replay.")
             return
         }
+        try check((try? review.compatibility.get()) == nil, "A modified export was available for activation.")
     }
     try Data("Instructions without frontmatter.".utf8).write(to: badDocument)
     guard case .review(let plain) = try SkillImport.open(from: badDocument) else {
