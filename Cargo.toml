@@ -17,6 +17,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 similar = "2.7"
 tempfile = "3"
+# The streaming central-directory API is currently under zip::unstable.
+zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
 rmcp = { version = "3.16", optional = true, default-features = false, features = ["server", "client", "macros", "transport-io"] }
