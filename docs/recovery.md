@@ -64,6 +64,11 @@ sync and atomic exclusive rename. Missing volumes, access failures and full
 filesystems return errors; callers must offer another protected same-volume
 destination or cancellation and communicate ambiguous outcomes.
 
+Local tests confirmed source preservation when using a missing or unprotected
+Recovery directory and when a journal write fails. A disposable disk-image
+check also exercised a different-volume Recovery directory before and after
+detaching the volume.
+
 Enumeration uses the open recovery directory and reports damaged records
 individually alongside healthy records. Names outside the recovery ID pattern
 are ignored. Before enumeration and mutations the API checks whether the chosen
