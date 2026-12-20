@@ -12,7 +12,7 @@ mod folder_copy;
 mod rename_review;
 mod replacement;
 
-pub use folder_copy::copy_folder;
+pub use folder_copy::{copy_folder, copy_folder_with_cancellation};
 pub use rename_review::{capture_rename_source, review_rename};
 pub use replacement::ReplacementConfirmation;
 

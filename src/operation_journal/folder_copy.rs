@@ -3,7 +3,10 @@ use super::{
     StagedCopy,
 };
 use crate::recovery::{mounts::reject_mounts_in, open_dir, private_directory_metadata};
-use crate::{finish_staged_file, stage_file_data, CollisionPolicy, CopyOutcome};
+use crate::{
+    check_copy_cancelled, finish_staged_file, stage_file_data_with_cancellation, CollisionPolicy,
+    CopyOutcome,
+};
 use rustix::fs::{
     fchmod, fstat, mkdirat, openat, readlinkat, statat, symlinkat, AtFlags, Dir, FileType, Mode,
     OFlags,
@@ -25,9 +28,22 @@ impl OperationJournal {
         destination: &Path,
         policy: CollisionPolicy,
     ) -> io::Result<CopyOutcome> {
+        self.copy_folder_with_cancellation(source, destination, policy, None)
+    }
+
+    /// Copy a folder, checking for cancellation during staging and before publication.
+    /// Once published, finish recording Undo and report the actual result.
+    pub fn copy_folder_with_cancellation(
+        &self,
+        source: &Path,
+        destination: &Path,
+        policy: CollisionPolicy,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> io::Result<CopyOutcome> {
+        check_copy_cancelled(cancelled)?;
         self.protect(source)?;
         self.protect(destination)?;
-        copy(Some(self), source, destination, policy)
+        copy(Some(self), source, destination, policy, cancelled)
     }
 }
 
@@ -43,7 +59,18 @@ pub fn copy_folder(
     destination: &Path,
     policy: CollisionPolicy,
 ) -> io::Result<CopyOutcome> {
-    copy(None, source, destination, policy)
+    copy_folder_with_cancellation(source, destination, policy, None)
+}
+
+/// Like [`copy_folder`], with an optional cancellation check during private staging and
+/// immediately before publication. A blocked filesystem call can delay a check.
+pub fn copy_folder_with_cancellation(
+    source: &Path,
+    destination: &Path,
+    policy: CollisionPolicy,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> io::Result<CopyOutcome> {
+    copy(None, source, destination, policy, cancelled)
 }
 
 fn copy(
@@ -51,7 +78,9 @@ fn copy(
     source: &Path,
     destination: &Path,
     policy: CollisionPolicy,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> io::Result<CopyOutcome> {
+    check_copy_cancelled(cancelled)?;
     let input = open_dir(source)?;
     let (parent, name) = split_open(destination)?;
     let before = FileState::metadata(&fstat(&input)?);
@@ -73,8 +102,10 @@ fn copy(
     let stage_dir = open_dir(stage.path())?;
     private_directory_metadata(&stage_dir)?;
     let data = make_directory(&stage_dir, c"data")?;
-    let source_tree = inspect(&input, Some(&data), &before, &mut Vec::new())?;
-    if source_tree != tree_state(&input)? || before != entry_state_at_path(source)? {
+    let source_tree = inspect(&input, Some(&data), &before, &mut Vec::new(), cancelled)?;
+    if source_tree != tree_state_with_cancellation(&input, cancelled)?
+        || before != entry_state_at_path(source)?
+    {
         return Err(io::Error::other("source folder changed while copying"));
     }
     reject_mounts_in(&source.canonicalize()?)?;
@@ -83,9 +114,19 @@ fn copy(
     let staged = StagedCopy {
         directory: stage_dir.as_fd(),
         entry: FileState::metadata(&fstat(&data)?),
-        tree: journal.map(|_| tree_state(&data)).transpose()?,
+        tree: journal
+            .map(|_| tree_state_with_cancellation(&data, cancelled))
+            .transpose()?,
     };
-    publish_copy(journal, source, destination, policy, &parent, staged, None)
+    publish_copy(
+        journal,
+        source,
+        destination,
+        policy,
+        &parent,
+        staged,
+        cancelled,
+    )
 }
 
 fn entry_state_at_path(path: &Path) -> io::Result<FileState> {
@@ -131,6 +172,14 @@ fn make_directory(parent: &File, name: &CStr) -> io::Result<File> {
 }
 
 pub(super) fn tree_state(directory: &File) -> io::Result<[u8; 32]> {
+    tree_state_with_cancellation(directory, None)
+}
+
+fn tree_state_with_cancellation(
+    directory: &File,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> io::Result<[u8; 32]> {
+    check_copy_cancelled(cancelled)?;
     let root = fstat(directory)?;
     if FileType::from_raw_mode(root.st_mode) != FileType::Directory {
         return Err(io::Error::other("copied folder is no longer a directory"));
@@ -140,6 +189,7 @@ pub(super) fn tree_state(directory: &File) -> io::Result<[u8; 32]> {
         None,
         &FileState::metadata(&root),
         &mut Vec::new(),
+        cancelled,
     )
 }
 
@@ -148,7 +198,9 @@ fn inspect(
     output: Option<&File>,
     before: &FileState,
     ancestors: &mut Vec<Identity>,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> io::Result<[u8; 32]> {
+    check_copy_cancelled(cancelled)?;
     // Each level holds descriptors to keep traversal inside the opened folders.
     if ancestors.len() >= 128 {
         return Err(io::Error::other("folder tree is too deep to copy safely"));
@@ -159,6 +211,7 @@ fn inspect(
     ancestors.push(before.identity.clone());
     let mut names = Vec::new();
     for entry in Dir::read_from(directory)? {
+        check_copy_cancelled(cancelled)?;
         let entry = entry?;
         let name = entry.file_name();
         if !matches!(name.to_bytes(), b"." | b"..") {
@@ -168,6 +221,7 @@ fn inspect(
     names.sort_unstable();
     let mut digest = Sha256::new();
     for name in names {
+        check_copy_cancelled(cancelled)?;
         let stat = statat(directory, &name, AtFlags::SYMLINK_NOFOLLOW)?;
         let state = FileState::metadata(&stat);
         if state.identity.device != before.identity.device {
@@ -188,11 +242,17 @@ fn inspect(
                 let copy = output
                     .map(|output| make_directory(output, &name))
                     .transpose()?;
-                digest.update(inspect(&child, copy.as_ref(), &state, ancestors)?);
+                digest.update(inspect(
+                    &child,
+                    copy.as_ref(),
+                    &state,
+                    ancestors,
+                    cancelled,
+                )?);
             }
             FileType::RegularFile => {
                 if let Some(output) = output {
-                    copy_file(directory, output, &name, &state)?;
+                    copy_file(directory, output, &name, &state, cancelled)?;
                 }
             }
             FileType::Symlink => {
@@ -229,7 +289,13 @@ fn inspect(
     Ok(digest.finalize().into())
 }
 
-fn copy_file(parent: &File, output: &File, name: &CStr, before: &FileState) -> io::Result<()> {
+fn copy_file(
+    parent: &File,
+    output: &File,
+    name: &CStr,
+    before: &FileState,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> io::Result<()> {
     let input = File::from(openat(
         parent,
         name,
@@ -245,7 +311,7 @@ fn copy_file(parent: &File, output: &File, name: &CStr, before: &FileState) -> i
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::RUSR | Mode::WUSR,
     )?);
-    stage_file_data(&input, &staged)?;
+    stage_file_data_with_cancellation(&input, &staged, cancelled)?;
     finish_staged_file(&staged, before.mode)?;
     if FileState::of(&fstat(&input)?)? != *before {
         return Err(changed());

@@ -20,6 +20,9 @@ struct FinderChecks {
         let conflict = destination.appendingPathComponent(file.lastPathComponent)
         try existingData.write(to: conflict)
 
+        try await checkCopyCancellation(in: root, sources: [file, second])
+        if CommandLine.arguments.contains("--check-copy-cancel") { return }
+
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         precondition(FinderTransfer.write([file, second, destination], to: pasteboard))
@@ -229,6 +232,34 @@ struct FinderChecks {
             FileAction(kind: .copy, source: file.path, destinationFolder: destination, initialName: file.name)
                 .submit(name: file.name, keepBoth: keepBoth, on: worker) { continuation.resume(with: $0) }
         }
+    }
+
+    @MainActor
+    private static func checkCopyCancellation(in root: URL, sources: [URL]) async throws {
+        let manager = FileManager.default
+        let receiving = root.appendingPathComponent("Cancelled Copy", isDirectory: true)
+        try manager.createDirectory(at: receiving, withIntermediateDirectories: false)
+        let journal = root.appendingPathComponent("Cancelled Copy Journal", isDirectory: true)
+        guard case .files(let files) = try FinderTransfer.prepare(sources, openFolder: false) else {
+            preconditionFailure("Expected to review a file batch")
+        }
+        let existing = receiving.appendingPathComponent(sources[0].lastPathComponent)
+        let original = Data("keep existing".utf8)
+        try original.write(to: existing)
+
+        let batch = FileActionBatch(journal: journal)
+        await withCheckedContinuation { continuation in
+            batch.start(FileTransfer(files: files, destination: path(receiving)).actions,
+                        keepBoth: true, recordUndo: true) { continuation.resume() }
+            batch.cancelBatch()
+        }
+        precondition(batch.phase == .finished)
+        precondition(batch.messages == ["Cancelled \(FileAction.display(files[0].path))"])
+        let names = try manager.contentsOfDirectory(atPath: receiving.path)
+        let preserved = try Data(contentsOf: existing)
+        precondition(names == [existing.lastPathComponent] && preserved == original)
+        let history = try JSONDecoder().decode([ManualChange].self, from: await operation(["history"], journal: journal))
+        precondition(history.isEmpty)
     }
 
     @MainActor
