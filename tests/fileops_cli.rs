@@ -11,6 +11,54 @@ use std::{
 };
 
 #[test]
+fn reviewed_copy_rejects_a_replaced_source_or_destination_folder() -> io::Result<()> {
+    for mode in ["--journal", "--protect-journal"] {
+        for replaced in ["source", "output"] {
+            let tree = tempfile::tempdir()?;
+            let root = tree.path();
+            fs::write(root.join("source"), b"reviewed source")?;
+            fs::create_dir(root.join("output"))?;
+            let run = |args: &[&str]| {
+                Command::new(env!("CARGO_BIN_EXE_pairfinder-fileops"))
+                    .current_dir(root)
+                    .args([mode, "history"])
+                    .args(args)
+                    .output()
+            };
+            let captured = run(&["review-copy", "source", "output"])?;
+            assert!(captured.status.success(), "{:?}", captured.stderr);
+            let review: String = serde_json::from_slice(&captured.stdout)?;
+            fs::rename(root.join(replaced), root.join("original"))?;
+            if replaced == "source" {
+                fs::write(root.join("source"), b"replacement")?;
+            } else {
+                fs::create_dir(root.join("output"))?;
+            }
+
+            let result = run(&[
+                "copy",
+                "--reviewed",
+                &review,
+                "--keep-both",
+                "source",
+                "output/copy",
+            ])?;
+            assert!(!result.status.success());
+            let message = String::from_utf8_lossy(&result.stderr);
+            assert!(message.contains("since the copy review"), "{message}");
+            assert_eq!(fs::read_dir(root.join("output"))?.count(), 0);
+            if replaced == "output" {
+                assert_eq!(fs::read_dir(root.join("original"))?.count(), 0);
+            }
+            if mode == "--journal" {
+                assert_eq!(run(&["history"])?.stdout, b"[]\n");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn regular_copy_reports_staged_bytes_before_its_outcome() -> io::Result<()> {
     let tree = tempfile::tempdir()?;
     let root = tree.path();

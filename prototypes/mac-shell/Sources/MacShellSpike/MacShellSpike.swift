@@ -412,6 +412,7 @@ private struct ShellView: View {
     @State private var recoveryRequest: RecoveryRequest?
     @State private var recoveryFolder: Data?
     @State private var fileAction: FileAction?
+    @State private var copyReviewWorker = ListingWorker()
     @State private var fileNameBatch: FileNameBatch?
     @State private var fileTransfer: FileTransfer?
     @State private var incomingTransfer: UUID?
@@ -861,6 +862,7 @@ private struct ShellView: View {
             left.stop()
             right.stop()
             previewWorker.cancel()
+            copyReviewWorker.cancel()
             textDiffWorker.cancel()
             cleaningWorker.cancel()
         }
@@ -1230,9 +1232,7 @@ private struct ShellView: View {
             if item.directory {
                 copyToPane(selected, destination: destination)
             } else {
-                fileAction = FileAction(kind: .copy, source: item.path,
-                                        destinationFolder: destination, initialName: item.rawName,
-                                        sourceHost: model.smbShare?.host)
+                reviewCopy(item, from: model, to: receivingPane)
             }
         }
         menu.addAction("Move to Other Pane…") {
@@ -1284,6 +1284,20 @@ private struct ShellView: View {
     private func copyToPane(_ items: [Item], destination: Data) {
         let files = items.map { FinderTransfer.File(path: $0.path, name: $0.rawName) }
         fileTransfer = FileTransfer(files: files, destination: destination)
+    }
+
+    private func reviewCopy(_ item: Item, from source: PaneModel, to target: PaneModel) {
+        let sourceGeneration = source.generation
+        let targetGeneration = target.generation
+        FileAction.reviewCopy(source: item.path, destinationFolder: target.navigation.rawPath,
+                              initialName: item.rawName, sourceHost: source.smbShare?.host, on: copyReviewWorker) { result in
+            guard source.generation == sourceGeneration, target.generation == targetGeneration,
+                  window?.attachedSheet == nil, fileAction == nil, fileTransfer == nil, incomingTransfer == nil else { return }
+            switch result {
+            case .success(let action): fileAction = action
+            case .failure(let error): source.error = error.localizedDescription
+            }
+        }
     }
 
     private func reviewMove(_ items: [Item], from source: PaneModel, to target: PaneModel, kind: FileAction.Kind) {

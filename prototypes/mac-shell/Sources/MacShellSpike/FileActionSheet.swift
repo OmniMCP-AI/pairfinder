@@ -30,6 +30,26 @@ struct FileAction: Identifiable {
     let initialName: Data
     var sourceIdentity: FinderTransfer.FileIdentity? = nil
     var sourceHost: String? = nil
+    var copyReview: String? = nil
+
+    static func reviewCopy(
+        source: Data, destinationFolder: Data, initialName: Data, sourceHost: String?,
+        journal: URL? = nil, on worker: ListingWorker,
+        completion: @escaping (Result<FileAction, Error>) -> Void
+    ) {
+        do {
+            try FileOperations.submit(worker: worker, arguments: [Data("review-copy".utf8), source, destinationFolder],
+                                      withHistory: false, journal: journal) { result in
+                completion(Result {
+                    let review = try JSONDecoder().decode(String.self, from: result.get())
+                    return FileAction(kind: .copy, source: source, destinationFolder: destinationFolder,
+                                      initialName: initialName, sourceHost: sourceHost, copyReview: review)
+                })
+            }
+        } catch {
+            completion(.failure(error))
+        }
+    }
 
     static func isValidName(_ leaf: Data) -> Bool {
         !leaf.isEmpty && !leaf.contains(0) && !leaf.contains(47)
@@ -51,6 +71,7 @@ struct FileAction: Identifiable {
         let progress = kind == .copy ? onProgress : nil
         if progress != nil { arguments.append(Data("--progress".utf8)) }
         if cancelInput != nil { arguments.append(Data("--cancel-stdin".utf8)) }
+        if let copyReview { arguments += [Data("--reviewed".utf8), Data(copyReview.utf8)] }
         arguments.append(Data((keepBoth ? "--keep-both" : "--skip").utf8))
         if let source { arguments.append(source) }
         arguments.append(destination(named: name))

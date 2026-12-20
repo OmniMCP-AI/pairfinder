@@ -5,7 +5,7 @@ use pairfinder_core::copy_file;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use pairfinder_core::operation_journal::{
     capture_rename_source, copy_folder_with_cancellation, protect_journal_path, review_rename,
-    OperationJournal,
+    ManualCopyReview, OperationJournal,
 };
 #[cfg(unix)]
 use pairfinder_core::{copy_file_with_progress, CopyCancelled, CopyProgress};
@@ -25,6 +25,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "pairfinder-fileops create|create-folder --skip|--keep-both DESTINATION
 pairfinder-fileops copy|move|rename --skip|--keep-both SOURCE DESTINATION
+pairfinder-fileops review-copy SOURCE DESTINATION_FOLDER
+pairfinder-fileops copy [--progress] [--cancel-stdin] --reviewed REVIEW --skip|--keep-both SOURCE DESTINATION
 pairfinder-fileops --journal DIR create|create-folder --skip|--keep-both DESTINATION
 pairfinder-fileops --journal DIR copy|move|rename --skip|--keep-both SOURCE DESTINATION
 pairfinder-fileops --journal DIR --batch ID STEP create|create-folder|copy|move|rename ...
@@ -238,6 +240,15 @@ fn operation(
     let [action, tail @ ..] = args else {
         return Err(invalid());
     };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if action == "review-copy" {
+        let [source, destination_folder] = tail else {
+            return Err(invalid());
+        };
+        let review = ManualCopyReview::capture(Path::new(source), Path::new(destination_folder))?;
+        let token = serde_json::to_string(&review)?;
+        return writeln!(io::stdout(), "{}", serde_json::to_string(&token)?);
+    }
     #[cfg(unix)]
     let (tail, report_progress, cancelled): (_, _, Option<&dyn Fn() -> bool>) = {
         let mut tail = tail;
@@ -254,6 +265,18 @@ fn operation(
                 None
             };
         (tail, report_progress, cancelled)
+    };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let (tail, review) = match tail {
+        [flag, review, tail @ ..] if action == "copy" && flag == "--reviewed" => {
+            let invalid_review = || io::Error::other("Invalid copy review. Open a new review.");
+            let review = serde_json::from_str::<ManualCopyReview>(
+                review.to_str().ok_or_else(invalid_review)?,
+            )
+            .map_err(|_| invalid_review())?;
+            (tail, Some(review))
+        }
+        _ => (tail, None),
     };
     let [policy, paths @ ..] = tail else {
         return Err(invalid());
@@ -305,6 +328,29 @@ fn operation(
         }
         (Some("copy"), [source, destination]) => {
             let destination = validate(Path::new(destination))?;
+            #[cfg(unix)]
+            let report = copy_progress_reporter();
+            #[cfg(unix)]
+            let progress = report_progress.then_some(&report as &CopyProgress<'_>);
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Some(review) = review {
+                let source = std::path::absolute(source)?;
+                let journal = match journal {
+                    Some(JournalMode::Record(journal)) => Some(journal),
+                    Some(JournalMode::Protect(root)) => {
+                        protect_journal_path(root, &source)?;
+                        None
+                    }
+                    None => None,
+                };
+                if journal.is_none() {
+                    warn();
+                }
+                return write_copy(
+                    review.copy(journal, &source, &destination, policy, cancelled, progress),
+                    destination,
+                );
+            }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if std::fs::symlink_metadata(source)?.is_dir() {
                 let source = validate(Path::new(source))?;
@@ -322,10 +368,6 @@ fn operation(
                 };
                 return write_copy(outcome, destination);
             }
-            #[cfg(unix)]
-            let report = copy_progress_reporter();
-            #[cfg(unix)]
-            let progress = report_progress.then_some(&report as &CopyProgress<'_>);
             let unrecorded_copy = || {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 if let Some(JournalMode::Protect(root)) = journal {
