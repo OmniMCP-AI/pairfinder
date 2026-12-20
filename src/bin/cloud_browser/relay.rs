@@ -16,6 +16,8 @@ use tokio::process::Command;
 const MAX_UPLOAD: u64 = 512 * 1024 * 1024;
 const TRANSFER_PROPERTY: &str = "pairfinder-relay-id";
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
+// rclone's documented exit status for --error-on-no-transfer.
+const RCLONE_NO_TRANSFER: i32 = 9;
 const DESTINATION: &str =
     "Choose a unique, accessible Google Drive subfolder and save it again if it has moved.";
 const SOURCE: &str = "Choose an accessible regular file directly on a mounted SMB share. If the file changed, review it again.";
@@ -181,13 +183,24 @@ impl Bridge {
             // rclone's standard path encoding as the Drive encoding passes
             // the reviewed UTF-8 filename through unchanged.
             "--drive-encoding=Slash,Ctl,Del,Dot",
+            // Shared and starred views replace the parent-ID predicate on a
+            // root lookup. The transfer must search the same live namespace
+            // as the exact-name check above, regardless of remote settings.
+            "--drive-shared-with-me=false",
+            "--drive-starred-only=false",
+            "--drive-trashed-only=false",
             "--drive-skip-shortcuts",
             "--drive-skip-gdocs",
             "--drive-import-formats=",
         ]);
-        self.read_command(command, None, 0, &mut io::sink(), TRANSFER_TIMEOUT)
+        let (_, status) = self
+            .run_command(command, None, 0, &mut io::sink(), TRANSFER_TIMEOUT, None)
             .await
             .map_err(unconfirmed)?;
+        let skipped = status.code() == Some(RCLONE_NO_TRANSFER);
+        if !status.success() && !skipped {
+            return Err(UNCERTAIN);
+        }
         // Use the same scoped selector again before reporting an upload to this path.
         if self
             .relay_destination(remote, folder)
@@ -201,6 +214,13 @@ impl Bridge {
             .relay_copy_rows(remote, id, &name)
             .await
             .map_err(unconfirmed)?;
+        if skipped {
+            return Err(if rows.is_empty() {
+                UNCERTAIN
+            } else {
+                COLLISION
+            });
+        }
         let uploaded = match rows.as_slice() {
             [uploaded] => uploaded,
             [] => return Err(UNCERTAIN),

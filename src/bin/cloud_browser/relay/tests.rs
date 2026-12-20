@@ -56,6 +56,10 @@ backend:query)
         exit 0
         ;;
     esac
+    if [ -f concurrent-entry ]; then
+        printf '%s' '[{{"id":"concurrent-id","name":"{NAME}","mimeType":"text/plain","parents":["reports-id"]}}]'
+        exit 0
+    fi
     if [ ! -f uploaded ]; then
         printf '%s' 'null'
         exit 0
@@ -91,8 +95,23 @@ copyto:*)
     *" --ignore-existing --error-on-no-transfer --immutable "*) ;;
     *) exit 3 ;;
     esac
+    if [ "$mode" = configured-scope ]; then
+        # A remote configured to show starred or shared files searches
+        # outside the reviewed parent unless copyto disables those views.
+        for setting in shared-with-me starred-only trashed-only; do
+            case " $* " in
+            *" --drive-$setting=false "*) ;;
+            *) printf 'replaced' > out-of-scope-file; exit 1 ;;
+            esac
+        done
+    fi
     case "$mode" in
     collision|native-document|revoked) touch invalid-write; exit 1 ;;
+    late-collision|late-collision-unknown)
+        printf '%s' 'another writer wrote this' > concurrent-entry
+        if [ "$mode" = late-collision ]; then exit 9; else exit 1; fi
+        ;;
+    skipped) exit 9 ;;
     interrupted) exit 1 ;;
     waiting)
         if [ -f upload-pid ]; then
@@ -133,6 +152,7 @@ esac
 
     fn prepare(&self, mode: &str) {
         let _ = fs::remove_file(self.directory.path().join("uploaded"));
+        let _ = fs::remove_file(self.directory.path().join("concurrent-entry"));
         fs::write(self.directory.path().join("mode"), mode).unwrap();
     }
 
@@ -157,9 +177,42 @@ esac
     }
 }
 
+async fn assert_upload_uses_reviewed_folder(fixture: &mut Fixture) {
+    fixture.prepare("configured-scope");
+    let existing = fixture.directory.path().join("out-of-scope-file");
+    fs::write(&existing, "contents outside the reviewed folder").unwrap();
+    let result = fixture.bridge.request(&fixture.upload_arguments()).await;
+    assert_eq!(
+        fs::read_to_string(existing).unwrap(),
+        "contents outside the reviewed folder"
+    );
+    assert_eq!(result.unwrap(), json!({"uploaded": NAME}));
+}
+
+async fn assert_late_collision_requires_skipped_upload_and_scoped_match(fixture: &mut Fixture) {
+    let upload = fixture.upload_arguments();
+    for (mode, expected) in [
+        ("late-collision", COLLISION),
+        ("late-collision-unknown", UNCERTAIN),
+        ("skipped", UNCERTAIN),
+    ] {
+        fixture.prepare(mode);
+        assert_eq!(
+            fixture.bridge.request(&upload).await.unwrap_err(),
+            expected,
+            "{mode}"
+        );
+        assert!(!fixture.directory.path().join("uploaded").exists());
+    }
+}
+
 #[tokio::test]
 async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
+    // Cancellation sends a process-wide signal. Run the relay cases together
+    // so it cannot interrupt another fixture's command.
     let mut fixture = Fixture::new();
+    assert_upload_uses_reviewed_folder(&mut fixture).await;
+    assert_late_collision_requires_skipped_upload_and_scoped_match(&mut fixture).await;
     fixture.prepare("");
     let review = fixture.arguments("relay-review");
     assert_eq!(
