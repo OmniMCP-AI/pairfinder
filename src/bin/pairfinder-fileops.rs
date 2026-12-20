@@ -252,8 +252,12 @@ fn operation(
             let destination = validate(Path::new(destination))?;
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if let Some(JournalMode::Record(journal)) = journal {
-                if std::fs::symlink_metadata(&source)?.is_file() {
+                let kind = std::fs::symlink_metadata(&source)?.file_type();
+                if kind.is_file() {
                     return write_move(journal.move_file(&source, &destination, policy)?);
+                }
+                if kind.is_dir() {
+                    return write_move(journal.move_folder(&source, &destination, policy)?);
                 }
             }
             warn();

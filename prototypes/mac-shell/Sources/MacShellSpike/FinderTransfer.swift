@@ -8,6 +8,7 @@ enum FinderTransfer {
     }
 
     struct FileIdentity: Equatable, Sendable {
+        let kind: mode_t
         let device: dev_t
         let inode: ino_t
         let birthSeconds: Int
@@ -88,9 +89,11 @@ enum FinderTransfer {
         return .files(files)
     }
 
-    static func regularFileIdentity(at path: Data) -> FileIdentity? {
-        guard let info = try? fileInfo(at: path), info.st_mode & S_IFMT == S_IFREG else { return nil }
-        return FileIdentity(device: info.st_dev, inode: info.st_ino,
+    static func movableIdentity(at path: Data) -> FileIdentity? {
+        guard let info = try? fileInfo(at: path) else { return nil }
+        let kind = info.st_mode & S_IFMT
+        guard kind == S_IFREG || kind == S_IFDIR else { return nil }
+        return FileIdentity(kind: kind, device: info.st_dev, inode: info.st_ino,
                             birthSeconds: info.st_birthtimespec.tv_sec,
                             birthNanoseconds: info.st_birthtimespec.tv_nsec)
     }

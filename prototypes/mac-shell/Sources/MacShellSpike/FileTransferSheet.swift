@@ -105,7 +105,7 @@ struct FileTransferSheet: View {
         guard recordUndo else { return "PairFinder cannot undo these changes." }
         switch request.kind {
         case .copy: return "Manual Change History can move unchanged copies to same-volume Recovery."
-        case .move: return "Only same-volume regular-file moves can be undone."
+        case .move: return "Undo same-volume file and folder moves in Manual Change History. Symbolic link changes are unrecorded."
         }
     }
 
@@ -135,7 +135,7 @@ struct FileTransferSheet: View {
                 Text("Keep both").tag(true)
             }
             .disabled(batch.phase != .ready)
-            Toggle(request.kind == .copy ? "Record undo" : "Record undo for regular files", isOn: $recordUndo)
+            Toggle("Record undo", isOn: $recordUndo)
                 .disabled(batch.phase != .ready)
             Text(undoDetail).foregroundStyle(.secondary)
             FileActionBatchProgress(batch: batch, total: request.files.count)

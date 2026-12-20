@@ -71,6 +71,47 @@ fn undo_uses_a_completed_keep_both_move_after_restart() -> io::Result<()> {
 }
 
 #[test]
+fn folder_rename_records_undo_without_overwriting_a_new_original_path() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    fs::create_dir_all(root.join("source/nested"))?;
+    fs::write(root.join("source/nested/report"), b"draft")?;
+
+    let renamed = journal_command(root, &["rename", "--skip", "source", "renamed"])?;
+    assert!(
+        renamed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&renamed.stderr)
+    );
+    let id = completed_operation_id(root)?;
+    fs::write(root.join("renamed/nested/report"), b"later edit")?;
+    fs::create_dir(root.join("source"))?;
+    fs::write(root.join("source/new-file"), b"new original path")?;
+
+    assert!(!journal_command(root, &["undo", &id])?.status.success());
+    assert_eq!(
+        fs::read(root.join("source/new-file"))?,
+        b"new original path"
+    );
+    assert_eq!(fs::read(root.join("renamed/nested/report"))?, b"later edit");
+    fs::rename(root.join("source"), root.join("independent"))?;
+
+    let restored = journal_command(root, &["undo", &id])?;
+    assert!(
+        restored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    assert_eq!(fs::read(root.join("source/nested/report"))?, b"later edit");
+    assert_eq!(
+        fs::read(root.join("independent/new-file"))?,
+        b"new original path"
+    );
+    assert!(!root.join("renamed").exists());
+    Ok(())
+}
+
+#[test]
 fn undo_recovers_only_the_new_keep_both_file_after_restart() -> io::Result<()> {
     let tree = tempfile::tempdir()?;
     let recovery = create_recovery(tree.path())?;

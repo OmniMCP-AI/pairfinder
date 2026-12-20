@@ -854,7 +854,7 @@ private struct ShellView: View {
         }
         menu.addItem(.separator())
         if selected.count > 1 {
-            menu.addAction("Rename \(selected.count) Files…", enabled: regularFiles) { renameFiles(selected, in: model) }
+            menu.addAction("Rename \(selected.count) Items…") { renameItems(selected, in: model) }
             menu.addAction("Copy \(selected.count) Items to Other Pane…") {
                 transfer(selected, to: destination, kind: .copy)
             }
@@ -901,7 +901,7 @@ private struct ShellView: View {
         }
     }
 
-    private func renameFiles(_ items: [Item], in model: PaneModel) {
+    private func renameItems(_ items: [Item], in model: PaneModel) {
         let generation = model.generation
         let destination = model.navigation.rawPath
         let files = items.map { FinderTransfer.File(path: $0.path, name: $0.rawName) }
@@ -909,8 +909,8 @@ private struct ShellView: View {
             let request = FileNameBatch(kind: .rename, destination: destination, files: files)
             DispatchQueue.main.async {
                 guard model.generation == generation, window?.attachedSheet == nil, fileNameBatch == nil else { return }
-                guard request.hasRegularSources else {
-                    model.error = "Batch rename requires accessible regular files."
+                guard request.hasMovableSources else {
+                    model.error = "Batch rename requires accessible regular files or folders."
                     return
                 }
                 fileNameBatch = request

@@ -9,7 +9,7 @@ struct FileNameBatch: Identifiable {
 
         init(file: FinderTransfer.File? = nil) {
             self.file = file
-            sourceIdentity = file.flatMap { FinderTransfer.regularFileIdentity(at: $0.path) }
+            sourceIdentity = file.flatMap { FinderTransfer.movableIdentity(at: $0.path) }
         }
 
         var name: Data { editedName.map { Data($0.utf8) } ?? file?.name ?? Data() }
@@ -29,11 +29,11 @@ struct FileNameBatch: Identifiable {
         rows = kind == .rename ? files.map { Row(file: $0) } : [Row(), Row()]
     }
 
-    var hasRegularSources: Bool { rows.allSatisfy { $0.sourceIdentity != nil } }
+    var hasMovableSources: Bool { rows.allSatisfy { $0.sourceIdentity != nil } }
 
     var title: String {
         switch kind {
-        case .rename: "Rename Files"
+        case .rename: "Rename Items"
         case .createFolder: "New Folders"
         default: "New Files"
         }
@@ -51,7 +51,7 @@ struct FileNameBatch: Identifiable {
             let originals = Set(changedRows.compactMap { $0.file.map { nameKey($0.name) } })
             for (row, name) in zip(changedRows, names) {
                 if originals.contains(name), row.file.map({ nameKey($0.name) }) != name {
-                    return "A new name is also an original name in this batch. Rename those files in separate batches."
+                    return "A new name is also an original name in this batch. Rename those items in separate batches."
                 }
             }
         }
@@ -91,7 +91,7 @@ struct FileNameBatchSheet: View {
     private var undoDetail: String {
         guard recordUndo else { return "PairFinder cannot undo these changes." }
         return isRename
-            ? "Undo each regular-file rename in Manual Change History."
+            ? "Undo each file or folder rename in Manual Change History."
             : "Manual Change History can move each unchanged item to same-volume Recovery."
     }
 

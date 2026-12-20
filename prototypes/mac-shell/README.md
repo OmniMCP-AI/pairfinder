@@ -243,20 +243,21 @@ marked in the collection window.
 In the toolbar’s **New** menu, choose **New File** or **New Folder** for one item,
 or **New Files…** or **New Folders…** to enter one name per row in the active pane.
 From a row, choose **Rename**, **Copy to Other Pane**, or **Move to Other Pane**.
-Select multiple regular files to edit their names with **Rename Files**. Leave a
-name alone to omit that file from the batch. You can also select multiple rows to
+Select multiple regular files or folders to edit their names with **Rename Items**.
+Leave a name alone to omit that item from the batch. You can also select multiple rows to
 copy or move them to the other pane. Choose **Skip** or **Keep Both** for collisions.
-Use separate operations when a rename needs the original name of another file
+Use separate operations when a rename needs the original name of another item
 in the batch.
 The app runs the batch in order and lists each result, including failures.
 **Stop After Current** lets the active operation finish. Use
 **Recovery → Manual Change History** to undo each completed change, including
-recorded creations, file and folder copies, or same-volume regular-file moves and
+recorded creations, file and folder copies, or same-volume file and folder moves and
 renames after restart. To undo a creation or copy, first choose a private
 Recovery folder on the same volume as the item to undo. Undo moves the unchanged
 item into Recovery, where it can be restored. Undoing a copy leaves its source
-in place. Edited files and folders with new contents stay in place. Moves and
-renames require that the original name is free. History keeps any interrupted
+in place. Undoing a move or rename requires the original name to be free.
+An unchanged moved folder carries its current contents when it is restored.
+History keeps any interrupted
 operation and its paths for inspection. Keep the affected entries and their
 parents stable during the operation, including Undo. Recorded copies, moves,
 and renames require a filesystem with exclusive rename.

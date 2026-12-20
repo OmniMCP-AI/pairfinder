@@ -1,4 +1,4 @@
-//! Recovery records for local creates, copies and same-volume regular-file moves.
+//! Recovery records for local creates, copies and same-volume moves of regular files and folders.
 //!
 //! Callers authorize canonical paths and keep their parent directories under
 //! their control throughout a request. Directory handles pin the parents, but
@@ -367,13 +367,40 @@ impl OperationJournal {
         destination: &Path,
         policy: CollisionPolicy,
     ) -> io::Result<MoveOutcome> {
+        self.move_entry(source, destination, policy, FileType::RegularFile)
+    }
+
+    /// Move or rename a folder on the same volume and record undo.
+    /// Edits inside the moved folder travel with it if the user undoes the move.
+    pub fn move_folder(
+        &self,
+        source: &Path,
+        destination: &Path,
+        policy: CollisionPolicy,
+    ) -> io::Result<MoveOutcome> {
+        self.move_entry(source, destination, policy, FileType::Directory)
+    }
+
+    fn move_entry(
+        &self,
+        source: &Path,
+        destination: &Path,
+        policy: CollisionPolicy,
+        kind: FileType,
+    ) -> io::Result<MoveOutcome> {
         self.protect(source)?;
         self.protect(destination)?;
         let (source_dir, source_name) = split_open(source)?;
         let (destination_dir, _) = split_open(destination)?;
-        let before = file_state(&source_dir, source_name)?;
+        let before = entry_state(&source_dir, source_name)?;
+        if FileType::from_raw_mode(before.mode as _) != kind {
+            return Err(io::Error::other("source entry type changed"));
+        }
         if before.identity.device != Identity::of(&fstat(&destination_dir)?).device {
             return Err(io::Error::other("journaled moves require the same volume"));
+        }
+        if kind == FileType::Directory {
+            crate::recovery::mounts::reject_mounts_in(source)?;
         }
 
         for number in 1..=10_000 {
@@ -565,7 +592,7 @@ impl OperationJournal {
         ))
     }
 
-    /// Undo a completed regular-file move or rename after reauthorizing its paths.
+    /// Undo a completed file or folder move or rename after reauthorizing its paths.
     pub fn undo(
         &self,
         id: &str,
@@ -635,8 +662,18 @@ impl OperationJournal {
             Err(Errno::NOENT) => {}
             Err(error) => return Err(error.into()),
         }
-        if Some(file_state(&destination_dir, destination_name)?) != record.file {
-            return Err(io::Error::other("moved file changed since the operation"));
+        let expected = record
+            .file
+            .as_ref()
+            .ok_or_else(|| io::Error::other("missing recorded file state"))?;
+        if &entry_state(&destination_dir, destination_name)? != expected {
+            return Err(io::Error::other(
+                if FileType::from_raw_mode(expected.mode as _) == FileType::Directory {
+                    "moved folder changed since the operation"
+                } else {
+                    "moved file changed since the operation"
+                },
+            ));
         }
         record.status = OperationStatus::Undoing;
         self.save(id, &record, true)?;
@@ -752,8 +789,14 @@ impl OperationJournal {
                 .file
                 .as_mut()
                 .ok_or_else(|| io::Error::other("missing recorded file state"))?;
-            if &file_state(from, name)? != expected {
-                return Err(io::Error::other("source file changed before rename"));
+            if FileType::from_raw_mode(expected.mode as _) == FileType::Directory {
+                let path = if reversing { &destination } else { &source };
+                crate::recovery::mounts::reject_mounts_in(path)?;
+            } else if FileType::from_raw_mode(expected.mode as _) != FileType::RegularFile {
+                return Err(io::Error::other("invalid move record"));
+            }
+            if &entry_state(from, name)? != expected {
+                return Err(io::Error::other("source item changed before rename"));
             }
             renameat_with(from, name, to, target, RenameFlags::NOREPLACE)?;
             #[cfg(test)]
@@ -762,16 +805,16 @@ impl OperationJournal {
                     "simulated journal interruption after rename",
                 ));
             }
-            let after = file_state(to, target)?;
+            let after = entry_state(to, target)?;
             expected.changed = after.changed;
             if &after != expected {
-                return Err(io::Error::other("source file changed during rename"));
+                return Err(io::Error::other("source item changed during rename"));
             }
             from.sync_all()?;
             to.sync_all()?;
             check_parents()?;
-            if &file_state(to, target)? != expected {
-                return Err(io::Error::other("file changed after rename"));
+            if &entry_state(to, target)? != expected {
+                return Err(io::Error::other("item changed after rename"));
             }
             record.status = if reversing {
                 OperationStatus::Undone

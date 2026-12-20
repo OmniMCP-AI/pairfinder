@@ -210,6 +210,7 @@ struct FinderChecks {
         struct HistoryEntry: Decodable {
             let id: String
             let status: String
+            let source: String
         }
 
         let manager = FileManager.default
@@ -222,19 +223,22 @@ struct FinderChecks {
         let existing = folder.appendingPathComponent("draft.txt")
         let untouched = folder.appendingPathComponent("keep.txt")
         let renamed = folder.appendingPathComponent("draft (2).txt")
+        let originalFolder = folder.appendingPathComponent("Source Folder", isDirectory: true)
+        let renamedFolder = folder.appendingPathComponent("Renamed Folder", isDirectory: true)
         try Data("will disappear".utf8).write(to: missing)
         try Data("will move away".utf8).write(to: replaced)
         try Data("source contents".utf8).write(to: source)
         try Data("existing contents".utf8).write(to: existing)
         try Data("untouched contents".utf8).write(to: untouched)
-        let files = [missing, replaced, source, untouched].map { file in
+        try manager.createDirectory(at: originalFolder, withIntermediateDirectories: false)
+        try Data("folder contents".utf8).write(to: originalFolder.appendingPathComponent("inside.txt"))
+        let files = [missing, replaced, source, untouched, originalFolder].map { file in
             let bytes = path(file)
             let separator = bytes.lastIndex(of: 47)!
             return FinderTransfer.File(path: bytes, name: Data(bytes.suffix(from: separator + 1)))
         }
-        precondition(FinderTransfer.regularFileIdentity(at: path(folder)) == nil)
         var draft = FileNameBatch(kind: .rename, destination: path(folder), files: files)
-        precondition(draft.hasRegularSources && draft.actions.isEmpty)
+        precondition(draft.hasMovableSources && draft.actions.isEmpty)
         draft.rows[0].editedName = replaced.lastPathComponent
         draft.rows[1].editedName = missing.lastPathComponent
         precondition(draft.actions.isEmpty)
@@ -245,7 +249,8 @@ struct FinderChecks {
         }
         draft.rows[0].editedName = "unavailable.txt"
         draft.rows[2].editedName = "draft.txt"
-        precondition(draft.validationError == nil && draft.actions.count == 3)
+        draft.rows[4].editedName = renamedFolder.lastPathComponent
+        precondition(draft.validationError == nil && draft.actions.count == 4)
         try manager.removeItem(at: missing)
         try manager.moveItem(at: replaced, to: folder.appendingPathComponent("moved aside.txt"))
         try Data("new path occupant".utf8).write(to: replaced)
@@ -253,22 +258,27 @@ struct FinderChecks {
         await withCheckedContinuation { continuation in
             batch.start(draft.actions, keepBoth: true, recordUndo: true) { continuation.resume() }
         }
-        precondition(batch.phase == .finished && batch.messages.count == 3)
+        precondition(batch.phase == .finished && batch.messages.count == 4)
         precondition(batch.messages[0].contains("gone.txt") && batch.messages[1].contains("was replaced"))
         precondition(batch.messages[2].hasPrefix("Renamed "))
+        precondition(batch.messages[3].hasPrefix("Renamed "))
         let replacement = try Data(contentsOf: replaced)
         precondition(replacement == Data("new path occupant".utf8))
         precondition(!manager.fileExists(atPath: folder.appendingPathComponent("must not move.txt").path))
         let renamedContents = try Data(contentsOf: renamed)
         let existingContents = try Data(contentsOf: existing)
         let untouchedContents = try Data(contentsOf: untouched)
+        let renamedFolderContents = try Data(contentsOf: renamedFolder.appendingPathComponent("inside.txt"))
         precondition(renamedContents == Data("source contents".utf8) && !manager.fileExists(atPath: source.path))
+        precondition(renamedFolderContents == Data("folder contents".utf8) && !manager.fileExists(atPath: originalFolder.path))
         precondition(existingContents == Data("existing contents".utf8) && untouchedContents == Data("untouched contents".utf8))
 
         let historyData = try await operation(["history"], journal: journal)
         let history = try JSONDecoder().decode([HistoryEntry].self, from: historyData)
-        precondition(history.count == 1 && history[0].status == "ready")
-        let undo = ["undo", history[0].id]
+        precondition(history.count == 2 && history.allSatisfy { $0.status == "ready" })
+        let fileChange = history.first { URL(fileURLWithPath: $0.source).lastPathComponent == source.lastPathComponent }!
+        let folderChange = history.first { URL(fileURLWithPath: $0.source).lastPathComponent == originalFolder.lastPathComponent }!
+        let undo = ["undo", fileChange.id]
         try Data("new original".utf8).write(to: source)
         let blockedUndo = try? await operation(undo, journal: journal)
         let blockedSource = try Data(contentsOf: source)
@@ -279,6 +289,9 @@ struct FinderChecks {
         let undone = try JSONDecoder().decode(FileActionResult.self, from: undoneData)
         let restored = try Data(contentsOf: source)
         precondition(undone.status == "undone" && restored == renamedContents && !manager.fileExists(atPath: renamed.path))
+        _ = try await operation(["undo", folderChange.id], journal: journal)
+        let restoredFolder = try Data(contentsOf: originalFolder.appendingPathComponent("inside.txt"))
+        precondition(restoredFolder == renamedFolderContents && !manager.fileExists(atPath: renamedFolder.path))
 
         let rawName = Data([0x66, 0xff])
         let rawPath = path(folder) + Data([47]) + rawName

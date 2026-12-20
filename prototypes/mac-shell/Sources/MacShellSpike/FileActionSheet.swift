@@ -15,16 +15,9 @@ struct FileAction: Identifiable {
             }
         }
 
-        var undoLabel: String {
-            switch self {
-            case .move, .rename: "Record undo for regular files"
-            default: "Record undo"
-            }
-        }
-
         var undoDetail: String {
             switch self {
-            case .move, .rename: "Undo same-volume regular-file changes in Manual Change History."
+            case .move, .rename: "Undo same-volume file and folder changes in Manual Change History. Symbolic link changes are unrecorded."
             default: "Manual Change History can move this unchanged item to a same-volume Recovery folder."
             }
         }
@@ -57,7 +50,7 @@ struct FileAction: Identifiable {
         let perform = { [arguments] in
             do {
                 if let sourceIdentity, let source,
-                   FinderTransfer.regularFileIdentity(at: source) != sourceIdentity {
+                   FinderTransfer.movableIdentity(at: source) != sourceIdentity {
                     throw CocoaError(.fileReadNoSuchFile, userInfo: [
                         NSLocalizedDescriptionKey: "The source is missing or was replaced since this batch opened."
                     ])
@@ -178,7 +171,7 @@ struct FileActionSheet: View {
                     : "PairFinder will save the existing file in Recovery before publishing the copy.")
                     .foregroundStyle(.secondary)
             } else {
-                Toggle(action.kind.undoLabel, isOn: $recordUndo)
+            Toggle("Record undo", isOn: $recordUndo)
                     .disabled(running || succeeded)
                 Text(recordUndo
                     ? action.kind.undoDetail
