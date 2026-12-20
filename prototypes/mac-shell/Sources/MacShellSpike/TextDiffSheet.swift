@@ -44,6 +44,18 @@ struct TextDiffRequest: Identifiable {
         }
     }
 
+    static func selectedPair(left: Item, right: Item) -> TextDiffRequest {
+        let types = [left, right].map { $0.fileURL.pathExtension.lowercased() }
+        let source: Source
+        if types.allSatisfy({ $0 == "docx" || $0 == "odt" }) {
+            let format: BodyText = types.contains("odt") ? .includesOpenDocument : .word
+            source = .documentFiles(left: left.path, right: right.path, bodyText: format)
+        } else {
+            source = .files(left: left.path, right: right.path)
+        }
+        return TextDiffRequest(source: source, leftName: left.name, rightName: right.name)
+    }
+
     static var executable: String {
         AdapterLocator.executable("pairfinder-diff", override: "PAIRFINDER_DIFF")
     }

@@ -598,10 +598,7 @@ private struct ShellView: View {
             }
             Button("Text Diff…") {
                 guard let files = selectedFiles else { return }
-                textDiffRequest = TextDiffRequest(
-                    source: .files(left: files.left.path, right: files.right.path),
-                    leftName: files.left.name, rightName: files.right.name
-                )
+                textDiffRequest = TextDiffRequest.selectedPair(left: files.left, right: files.right)
             }
             .disabled(selectedFiles == nil)
             .help("Select a file in each pane to compare their text")

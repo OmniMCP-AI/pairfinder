@@ -1074,7 +1074,8 @@ to compare extracted body text. If either file is OpenDocument Text (.odt),
 select a local ODT or DOCX in the other pane and choose
 **Compare → Document Body Text Diff…**. The files can have different names and
 live in different folders. The preview reports omissions for each affected file
-and leaves both originals intact.
+and leaves both originals intact. **Text Diff…** in the browser also opens the
+document body comparison for these selections.
 
 Space in a file pane toggles the preview beside the two panes. It follows the
 active pane's selection and shows file size and modification time. Local text,

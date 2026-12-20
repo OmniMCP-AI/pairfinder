@@ -291,20 +291,16 @@ struct ComparisonSheet: View {
                 if let (left, right) = selectedPair, openedPair == nil {
                     let leftType = left.fileURL.pathExtension.lowercased()
                     let rightType = right.fileURL.pathExtension.lowercased()
+                    let textDiff = TextDiffRequest.selectedPair(left: left, right: right)
                     if leftType == "json" || rightType == "json" {
                         Button("JSON Fields…") { comparedFieldFormat = .json }.disabled(saving)
                     } else if leftType == "csv" || rightType == "csv" {
                         Button("CSV Cells…") { comparedFieldFormat = .csv }.disabled(saving)
                     } else if leftType == "pdf", rightType == "pdf" {
                         Button("PDF Overlay…") { pdfOverlayOpen = true }.disabled(saving)
-                    } else if ["docx", "odt"].contains(leftType), ["docx", "odt"].contains(rightType) {
-                        let bodyText: TextDiffRequest.BodyText = leftType == "odt" || rightType == "odt"
-                            ? .includesOpenDocument : .word
+                    } else if let bodyText = textDiff.bodyText {
                         Button("\(bodyText.title)…") {
-                            documentDiff = TextDiffRequest(
-                                source: .documentFiles(left: left.path, right: right.path, bodyText: bodyText),
-                                leftName: left.name, rightName: right.name
-                            )
+                            documentDiff = textDiff
                         }
                         .disabled(saving)
                     } else {
