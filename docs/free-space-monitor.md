@@ -26,4 +26,11 @@ controls. The app stores history locally under Application Support. Windows shar
 and coalesce samples while a request is running. The state adapter serializes updates across app
 instances using an app-owned lock file beside the state.
 
-Other volumes, system notifications and the personalized Review workflow are still open.
+**Review a Folder** opens a no-write Spring Cleaning preview for a folder you select. To measure
+the net free-space change, record a baseline, then refresh after the operation you want to check.
+Both readings must refer to the same startup volume and capacity. The delta includes background
+volume activity. A same-volume move into Recovery leaves the file on that volume and is credited
+with no reclaimed space. The baseline is held in the open monitor window and clears with its history.
+
+Other volumes, system notifications, and folder suggestions based on authorized review history
+remain open.

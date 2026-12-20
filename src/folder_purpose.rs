@@ -40,14 +40,14 @@ impl PurposeStore {
 
     pub fn get(&self, folder: impl AsRef<Path>) -> io::Result<Option<EffectivePurpose>> {
         let folder = self.folder(folder.as_ref())?;
-        self.with_records(false, |records| {
-            Ok(folder.ancestors().find_map(|path| {
-                records.purposes.get(path).map(|purpose| EffectivePurpose {
-                    source: path.to_path_buf(),
-                    purpose: purpose.clone(),
-                })
-            }))
-        })
+        // Writers replace the entire record file atomically.
+        let records = self.read_records()?;
+        Ok(folder.ancestors().find_map(|path| {
+            records.purposes.get(path).map(|purpose| EffectivePurpose {
+                source: path.to_path_buf(),
+                purpose: purpose.clone(),
+            })
+        }))
     }
 
     /// Set or edit an explicitly approved purpose for an existing folder.
@@ -59,7 +59,7 @@ impl PurposeStore {
             ));
         }
         let folder = self.folder(folder.as_ref())?;
-        self.with_records(true, |records| {
+        self.update_records(|records| {
             records.purposes.insert(folder, purpose.to_owned());
             Ok(())
         })
@@ -68,7 +68,7 @@ impl PurposeStore {
     /// Remove only this folder's explicit choice, restoring inheritance.
     pub fn reset(&self, folder: impl AsRef<Path>) -> io::Result<()> {
         let folder = self.folder(folder.as_ref())?;
-        self.with_records(true, |records| {
+        self.update_records(|records| {
             records.purposes.remove(&folder);
             Ok(())
         })
@@ -77,7 +77,7 @@ impl PurposeStore {
     /// Forget explicit choices at and below this folder.
     pub fn forget_tree(&self, folder: impl AsRef<Path>) -> io::Result<()> {
         let folder = self.folder(folder.as_ref())?;
-        self.with_records(true, |records| {
+        self.update_records(|records| {
             records
                 .purposes
                 .retain(|path, _| !path.starts_with(&folder));
@@ -96,26 +96,9 @@ impl PurposeStore {
         Ok(folder)
     }
 
-    #[cfg(unix)]
-    fn with_records<T>(
-        &self,
-        write: bool,
-        f: impl FnOnce(&mut Records) -> io::Result<T>,
-    ) -> io::Result<T> {
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::os::unix::io::AsRawFd;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(self.directory.join("purposes.lock"))?;
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+    fn read_records(&self) -> io::Result<Records> {
         let path = self.directory.join("purposes.json");
-        let mut records = match File::open(&path) {
+        match File::open(&path) {
             Ok(file) => {
                 let mut bytes = Vec::new();
                 file.take(1_000_001).read_to_end(&mut bytes)?;
@@ -138,38 +121,50 @@ impl PurposeStore {
                         "invalid purpose store",
                     ));
                 }
-                records
+                Ok(records)
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Records {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Records {
                 version: 1,
                 ..Records::default()
-            },
-            Err(e) => return Err(e),
-        };
-        let result = f(&mut records)?;
-        if write {
-            let bytes = serde_json::to_vec(&records).map_err(io::Error::other)?;
-            if bytes.len() > 1_000_000 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "purpose store is too large",
-                ));
-            }
-            let mut temp = tempfile::NamedTempFile::new_in(&self.directory)?;
-            temp.write_all(&bytes)?;
-            temp.as_file().sync_all()?;
-            temp.persist(&path).map_err(|e| e.error)?;
-            File::open(&self.directory)?.sync_all()?;
+            }),
+            Err(e) => Err(e),
         }
-        Ok(result)
+    }
+
+    #[cfg(unix)]
+    fn update_records(&self, f: impl FnOnce(&mut Records) -> io::Result<()>) -> io::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(self.directory.join("purposes.lock"))?;
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut records = self.read_records()?;
+        f(&mut records)?;
+        let path = self.directory.join("purposes.json");
+        let bytes = serde_json::to_vec(&records).map_err(io::Error::other)?;
+        if bytes.len() > 1_000_000 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "purpose store is too large",
+            ));
+        }
+        let mut temp = tempfile::NamedTempFile::new_in(&self.directory)?;
+        temp.write_all(&bytes)?;
+        temp.as_file().sync_all()?;
+        temp.persist(&path).map_err(|e| e.error)?;
+        File::open(&self.directory)?.sync_all()?;
+        Ok(())
     }
 
     #[cfg(not(unix))]
-    fn with_records<T>(
-        &self,
-        _write: bool,
-        _f: impl FnOnce(&mut Records) -> io::Result<T>,
-    ) -> io::Result<T> {
+    fn update_records(&self, _f: impl FnOnce(&mut Records) -> io::Result<()>) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "purpose storage is not supported on this platform",

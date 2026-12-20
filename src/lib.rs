@@ -10,6 +10,8 @@ mod mcp_server;
 pub mod operation_journal;
 #[cfg(unix)]
 pub mod recovery;
+#[cfg(unix)]
+pub mod spring_cleaning;
 pub mod text_diff;
 
 use std::fs;

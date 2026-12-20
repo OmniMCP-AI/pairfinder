@@ -157,6 +157,8 @@ private struct ShellView: View {
     @State private var lastActive = PreviewPaneFocus()
     @State private var previewWorker = PreviewWorker()
     @State private var purposeFolder: String?
+    @State private var cleaningRequest: SpringCleaningRequest?
+    @State private var cleaningWorker = ListingWorker()
     @State private var compareOpen = false
     @State private var textDiffRequest: TextDiffRequest?
     @State private var textDiffWorker = ListingWorker()
@@ -200,6 +202,10 @@ private struct ShellView: View {
             }
             .help(space.message)
             Button("Workspaces") { workspacesOpen = true }
+            Button("Spring Cleaning…") {
+                cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath)
+            }
+            .help("Review the active folder using local filenames and metadata")
             Button("Compare") { compareOpen = true }
             Button("Recovery") {
                 let item = activeModel.selection.count == 1 ? activeModel.selectedItem : nil
@@ -220,6 +226,9 @@ private struct ShellView: View {
             }
             .disabled(selectedFiles == nil)
             .help("Select a file in each pane to compare their text")
+        }
+        .sheet(item: $cleaningRequest) { request in
+            SpringCleaningSheet(request: request, worker: cleaningWorker)
         }
         .sheet(item: $textDiffRequest) { request in
             TextDiffSheet(request: request, worker: textDiffWorker)
@@ -306,6 +315,7 @@ private struct ShellView: View {
             right.stop()
             previewWorker.cancel()
             textDiffWorker.cancel()
+            cleaningWorker.cancel()
         }
     }
 
