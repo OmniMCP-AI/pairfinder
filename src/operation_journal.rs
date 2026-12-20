@@ -1228,11 +1228,22 @@ fn operation_id() -> io::Result<String> {
     Ok(format!("{:020}-{}", stamp.as_nanos(), std::process::id()))
 }
 
+#[derive(Debug)]
+pub struct UnconfirmedOperation(String);
+
+impl std::fmt::Display for UnconfirmedOperation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl std::error::Error for UnconfirmedOperation {}
+
 fn uncertain(id: &str, path: &Path, error: io::Error) -> io::Error {
-    io::Error::other(format!(
+    io::Error::other(UnconfirmedOperation(format!(
         "operation {id} could not be confirmed; inspect {}: {error}",
         path.display()
-    ))
+    )))
 }
 
 fn entry_state(dir: &File, name: &std::ffi::OsStr) -> io::Result<FileState> {

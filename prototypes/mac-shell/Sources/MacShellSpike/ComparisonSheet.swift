@@ -5,6 +5,7 @@ import SwiftUI
 
 private struct ComparisonCopy: Decodable {
     let direction: CopyDirection
+    let source: String
     let destination: String
     let evidence: String
 }
@@ -85,6 +86,7 @@ struct ComparisonSheet: View {
     let refresh: () -> Void
     @ObservedObject var imageOverlay: ImageOverlayModel
     var runOnAppear = false
+    var initialPair: SavedComparisonPair? = nil
     @Environment(\.dismiss) private var dismiss
     @AppStorage(SavedComparisonPair.storageKey) private var savedPairData = Data()
     @AppStorage(Self.outcomeKey) private var outcomeData = Data()
@@ -161,7 +163,8 @@ struct ComparisonSheet: View {
         .onChange(of: direction) { _ in selected.removeAll() }
         .onAppear {
             visible = true
-            if runOnAppear, report == nil { compare() }
+            if let initialPair, openedPair == nil { openPair(initialPair) }
+            else if runOnAppear, report == nil { compare() }
         }
         .onDisappear {
             visible = false
@@ -284,7 +287,7 @@ struct ComparisonSheet: View {
                     }
                     .disabled(loading || saving)
                 }
-                if showCopyResults, outcomes.contains(where: { $0.status == "replaced" }) {
+                if showCopyResults {
                     Button("Manual Change History…") { showHistory = true }
                 }
 
@@ -395,7 +398,11 @@ struct ComparisonSheet: View {
             Text(direction.label).foregroundStyle(.secondary)
             Text("PairFinder rechecks each source and creates only new files at these destinations. Review the outcomes before retrying any skipped copy.")
             List(copies.indices, id: \.self) { index in
-                Text(copies[index].destination).textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 4) {
+                    LabeledContent("Source", value: copies[index].source)
+                    LabeledContent("New copy", value: copies[index].destination)
+                }
+                .textSelection(.enabled)
             }
             if applying { ProgressView("Copying… \(copyProgress) of \(copies.count)") }
             HStack {
@@ -421,6 +428,11 @@ struct ComparisonSheet: View {
     }
 
     private func openPair(_ pair: SavedComparisonPair) {
+        guard savedPairs.contains(pair) else {
+            invalidateReport()
+            error = "This saved pair changed. Reopen the saved pair for a fresh review."
+            return
+        }
         openedPair = pair
         direction = pair.direction
         recursive = pair.recursive
@@ -565,20 +577,23 @@ struct ComparisonSheet: View {
         }
         do {
             let journal = try FileOperations.journalURL()
-            var protections = [Data("--protect".utf8), Data(journal.path.utf8)]
+            if openedPair != nil {
+                try FileManager.default.createDirectory(at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
+            }
+            var copyOptions = [Data((openedPair == nil ? "--protect" : "--journal").utf8), Data(journal.path.utf8)]
             if let recoveryFolder {
-                protections += [Data("--protect".utf8), recoveryFolder]
+                copyOptions += [Data("--protect".utf8), recoveryFolder]
             }
             applying = true
             copyProgress = 0
-            applyNext(copies, at: 0, protections: protections)
+            applyNext(copies, at: 0, copyOptions: copyOptions)
         } catch {
             self.error = error.localizedDescription
             review = nil
         }
     }
 
-    private func applyNext(_ copies: [ComparisonCopy], at index: Int, protections: [Data]) {
+    private func applyNext(_ copies: [ComparisonCopy], at index: Int, copyOptions: [Data]) {
         guard index < copies.count else {
             applying = false
             report = nil
@@ -595,14 +610,19 @@ struct ComparisonSheet: View {
             id: id, status: "inspect", destination: item.destination,
             message: "Check the destination to confirm the copy outcome."
         )])
-        let arguments = [Data("--copy".utf8), Data(item.evidence.utf8)] + pairArguments + protections
+        let arguments = [Data("--copy".utf8), Data(item.evidence.utf8)] + pairArguments + copyOptions
         let stop: (ComparisonCopyOutcome) -> Void = { outcome in
             let skipped = copies.dropFirst(index + 1).map { remaining in
                 ComparisonCopyOutcome(id: UUID(), status: "blocked", destination: remaining.destination,
                                       message: "Copy stopped before this file.")
             }
             storeOutcomes([outcome] + skipped)
-            applyNext(copies, at: copies.count, protections: protections)
+            applyNext(copies, at: copies.count, copyOptions: copyOptions)
+        }
+        if let openedPair, !savedPairs.contains(openedPair) {
+            stop(ComparisonCopyOutcome(id: id, status: "stopped", destination: item.destination,
+                                       message: "This saved pair changed. Reopen it for a fresh review."))
+            return
         }
         worker.submit(executable: executable, arguments: arguments) { result in
             do {
@@ -613,7 +633,7 @@ struct ComparisonSheet: View {
                     return
                 }
                 storeOutcomes([outcome])
-                applyNext(copies, at: index + 1, protections: protections)
+                applyNext(copies, at: index + 1, copyOptions: copyOptions)
             } catch {
                 // The helper may have published the active item before it stopped.
                 let interrupted = ComparisonCopyOutcome(
@@ -712,7 +732,14 @@ struct ComparisonSheet: View {
 
     private func compare() {
         guard let seconds = UInt64(tolerance) else { return }
-        if openedPair != nil, openedPair?.scope == nil { return }
+        if let pair = openedPair ?? initialPair {
+            guard savedPairs.contains(pair) else {
+                invalidateReport()
+                error = "This saved pair changed. Reopen the saved pair for a fresh review."
+                return
+            }
+            guard pair.scope != nil else { return }
+        }
         generation += 1
         let request = generation
         loading = true

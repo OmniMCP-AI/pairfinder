@@ -257,29 +257,12 @@ impl ReviewedCopy {
         require_missing(&destination, name)?;
         self.check_source(&source, name)?;
 
-        let input = File::from(fs::openat(
-            &source,
-            name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?);
-        if FileState::from(fs::fstat(&input)?) != self.file {
-            return Err(io::Error::other("source changed before copying"));
-        }
         let stage = Stage::new(&destination)?;
         let staged = stage.create_data()?;
-        crate::stage_file_data(&input, &staged)?;
-        staged.set_times(FileTimes::new().set_modified(input.metadata()?.modified()?))?;
-        crate::finish_staged_file(&staged, self.file.mode)?;
+        let staged_state = self.stage_data(&source, name, &staged)?;
         self.source.open_parent(path)?;
         self.destination.open_parent(path)?;
         self.check_source(&source, name)?;
-        let staged_state = FileState::from(fs::fstat(&staged)?);
-        if staged_state.size != self.file.size {
-            return Err(io::Error::other(
-                "staged copy size differs from the reviewed source",
-            ));
-        }
         fs::renameat_with(
             &stage.directory,
             "data",
@@ -290,6 +273,60 @@ impl ReviewedCopy {
         Ok(self
             .destination
             .confirm_publication(path, &destination, staged_state))
+    }
+
+    /// Publish a confirmed copy with a durable Manual Change History record.
+    pub fn apply_recorded(
+        &self,
+        journal: &crate::operation_journal::OperationJournal,
+        check_scope: impl Fn() -> io::Result<()>,
+    ) -> io::Result<crate::CopyOutcome> {
+        if self.replaced_file.is_some() {
+            return Err(io::Error::other(
+                "replacement requires separate confirmation",
+            ));
+        }
+        let relative = self.relative_path()?;
+        let name = relative.file_name().unwrap();
+        let (source, destination) = self.paths()?;
+        journal.write_file_copy(
+            &source,
+            &destination,
+            |staged| {
+                self.stage_data(&self.source.open_parent(relative)?, name, staged)
+                    .map(drop)
+            },
+            |parent| {
+                check_scope()?;
+                self.destination.open_parent(relative)?;
+                if identity(parent)? != self.destination.parent_identity {
+                    return Err(io::Error::other("destination changed since comparison"));
+                }
+                self.check_source(&self.source.open_parent(relative)?, name)
+            },
+        )
+    }
+
+    fn stage_data(&self, source: &OwnedFd, name: &OsStr, staged: &File) -> io::Result<FileState> {
+        let input = File::from(fs::openat(
+            source,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        if FileState::from(fs::fstat(&input)?) != self.file {
+            return Err(io::Error::other("source changed before copying"));
+        }
+        crate::stage_file_data(&input, staged)?;
+        staged.set_times(FileTimes::new().set_modified(input.metadata()?.modified()?))?;
+        crate::finish_staged_file(staged, self.file.mode)?;
+        let staged_state = FileState::from(fs::fstat(staged)?);
+        if staged_state.size != self.file.size {
+            return Err(io::Error::other(
+                "staged copy size differs from the reviewed source",
+            ));
+        }
+        Ok(staged_state)
     }
 
     fn check_source(&self, parent: &OwnedFd, name: &OsStr) -> io::Result<()> {

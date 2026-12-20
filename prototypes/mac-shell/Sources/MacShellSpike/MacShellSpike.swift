@@ -313,7 +313,9 @@ struct MacShellSpike: App {
             .handlesExternalEvents(matching: [])
         Window("Tag Collections", id: "tag-collections") { TagCollectionsView() }
             .handlesExternalEvents(matching: [])
-        Window("Scheduled Reviews", id: "scheduled-reviews") { ScheduledReviewsWindow(model: schedule) }
+        Window("Scheduled Reviews", id: "scheduled-reviews") {
+            ScheduledReviewsWindow(model: schedule).environmentObject(space)
+        }
             .handlesExternalEvents(matching: [])
         Settings { BrowserSettingsView(preferences: browserPreferences) }
             .handlesExternalEvents(matching: [])

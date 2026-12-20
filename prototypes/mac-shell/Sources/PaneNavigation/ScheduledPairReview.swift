@@ -11,6 +11,7 @@ public struct ScheduledPairReview {
         public struct Entry: Decodable {
             public struct Impact: Decodable {
                 public let direction: CopyDirection
+                public let source: String
                 public let destination: String
             }
 

@@ -3,8 +3,11 @@ import SwiftUI
 
 struct ScheduledPairReviewView: View {
     @ObservedObject var model: ScheduledReviewsModel
+    @EnvironmentObject private var space: SpaceModel
     @AppStorage(SavedComparisonPair.storageKey) private var savedPairData = Data()
     @State private var proposedPair: SavedComparisonPair?
+    @State private var pairToReview: SavedComparisonPair?
+    @StateObject private var overlay = ImageOverlayModel()
 
     private var availablePairs: [SavedComparisonPair] {
         let pairs = (try? JSONDecoder().decode([SavedComparisonPair].self, from: savedPairData)) ?? []
@@ -38,13 +41,18 @@ struct ScheduledPairReviewView: View {
                 Text(message).foregroundStyle(.red).textSelection(.enabled)
             }
             if model.pairReview.isChecking { ProgressView("Checking the saved folders…") }
-            if let preview = model.pairReview.preview {
-                impact(preview)
+            if let pair = model.pairReview.pair, let preview = model.pairReview.preview {
+                impact(preview, for: pair)
             } else {
                 Spacer()
             }
         }
         .padding()
+        .sheet(item: $pairToReview) { pair in
+            ComparisonSheet(leftPath: pair.left, rightPath: pair.right, selectedPair: nil,
+                            recoveryFolder: nil, refresh: { space.sample() }, imageOverlay: overlay,
+                            initialPair: pair)
+        }
         .alert("Schedule a read-only recheck?", isPresented: Binding(
             get: { proposedPair != nil },
             set: { if !$0 { proposedPair = nil } }
@@ -71,7 +79,7 @@ struct ScheduledPairReviewView: View {
         .textSelection(.enabled)
     }
 
-    private func impact(_ preview: ScheduledPairReview.Preview) -> some View {
+    private func impact(_ preview: ScheduledPairReview.Preview, for pair: SavedComparisonPair) -> some View {
         let candidates = preview.entries.filter { $0.copy != nil }.count
         let entries = preview.entries.filter { $0.status != "Equal" }
         return VStack(alignment: .leading, spacing: 8) {
@@ -85,7 +93,8 @@ struct ScheduledPairReviewView: View {
             if !preview.complete {
                 Text("Some entries could not be inspected or were outside the scan.").foregroundStyle(.secondary)
             }
-            Text("For copy approval, open this saved pair in Compare Folders.").foregroundStyle(.secondary)
+            Button("Open Fresh Copy Review…") { pairToReview = pair }
+                .disabled(!availablePairs.contains(pair))
             List {
                 ForEach(preview.errors.indices, id: \.self) { index in
                     let failure = preview.errors[index]
@@ -95,8 +104,11 @@ struct ScheduledPairReviewView: View {
                     let entry = entries[index]
                     VStack(alignment: .leading, spacing: 4) {
                         LabeledContent(entry.path, value: entry.status)
-                        if let effect = entry.copy?.destination ?? entry.copyIssue {
-                            Text(effect).foregroundStyle(.secondary)
+                        if let copy = entry.copy {
+                            LabeledContent("Source", value: copy.source)
+                            LabeledContent("New copy", value: copy.destination)
+                        } else if let issue = entry.copyIssue {
+                            Text(issue).foregroundStyle(.secondary)
                         }
                     }
                     .textSelection(.enabled)

@@ -62,7 +62,14 @@ fn saved_pair_rechecks_direction_and_rejects_a_disconnected_or_replaced_root() -
         triggered["entries"][0]["copy"]["direction"],
         "right_to_left"
     );
-    assert!(triggered["entries"][0]["copy"]["destination"].is_string());
+    assert_eq!(
+        triggered["entries"][0]["copy"]["source"],
+        right.canonicalize()?.join("arrived").to_str().unwrap()
+    );
+    assert_eq!(
+        triggered["entries"][0]["copy"]["destination"],
+        left.canonicalize()?.join("arrived").to_str().unwrap()
+    );
     assert!(triggered["entries"][0]["copy"].get("evidence").is_none());
     assert!(triggered["entries"][1]["copy"].is_null());
     assert!(!left.join("arrived").exists());
@@ -116,6 +123,89 @@ fn saved_pair_rechecks_direction_and_rejects_a_disconnected_or_replaced_root() -
     assert_eq!(completed["status"], "copied");
     assert!(completed["undo"].is_string());
     assert_eq!(fs::read(left.join("arrived"))?, b"edited after preview");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_saved_pair_copy_can_be_recovered_from_history_without_its_process_output(
+) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path().canonicalize()?;
+    let left = root.join("left");
+    let right = root.join("right");
+    let journal = root.join("history");
+    let recovery = root.join("recovery");
+    fs::create_dir(&left)?;
+    fs::create_dir(&right)?;
+    fs::DirBuilder::new().mode(0o700).create(&recovery)?;
+    let source = left.join("report");
+    let destination = right.join("report");
+    fs::write(&source, b"approved draft")?;
+    let compare = env!("CARGO_BIN_EXE_pairfinder-compare");
+    let fileops = env!("CARGO_BIN_EXE_pairfinder-fileops");
+    let saved = Command::new(compare)
+        .arg("--save-pair")
+        .arg(&left)
+        .arg(&right)
+        .arg("left_to_right")
+        .output()?;
+    assert!(saved.status.success());
+    let saved = String::from_utf8(saved.stdout).unwrap();
+    let preview = Command::new(compare)
+        .args(["--recheck-pair", saved.trim()])
+        .output()?;
+    assert!(preview.status.success());
+    let preview: Value = serde_json::from_slice(&preview.stdout)?;
+    let evidence = preview["entries"][0]["copy"]["evidence"].as_str().unwrap();
+    let mut copy = Command::new(compare);
+    copy.args(["--copy", evidence, "--pair", saved.trim(), "--journal"])
+        .arg(&journal);
+    fs::write(&destination, b"concurrent edit")?;
+    let blocked = copy.output()?;
+    assert!(blocked.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&blocked.stdout)?["status"],
+        "blocked"
+    );
+    assert_eq!(fs::read(&destination)?, b"concurrent edit");
+    fs::remove_file(&destination)?;
+
+    // Like a client interrupted before consuming the receipt, reopen only the journal.
+    assert!(copy.stdout(std::process::Stdio::null()).status()?.success());
+    let history = Command::new(fileops)
+        .arg("--journal")
+        .arg(&journal)
+        .arg("history")
+        .output()?;
+    assert!(history.status.success());
+    let records: Vec<Value> = serde_json::from_slice(&history.stdout)?;
+    assert_eq!(records.len(), 1);
+    let record = &records[0];
+    assert_eq!(record["source"], source.to_str().unwrap());
+    assert_eq!(record["destination"], destination.to_str().unwrap());
+    assert_eq!(record["status"], "ready");
+    let undone = Command::new(fileops)
+        .arg("--journal")
+        .arg(&journal)
+        .args(["undo", record["id"].as_str().unwrap()])
+        .arg(&recovery)
+        .output()?;
+    assert!(
+        undone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&undone.stderr)
+    );
+    assert!(!destination.exists());
+    assert_eq!(fs::read(source)?, b"approved draft");
+    let item = fs::read_dir(&recovery)?
+        .next()
+        .unwrap()?
+        .path()
+        .join("item");
+    assert_eq!(fs::read(item)?, b"approved draft");
     Ok(())
 }
 

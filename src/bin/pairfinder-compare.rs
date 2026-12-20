@@ -1,5 +1,7 @@
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use pairfinder_core::operation_journal::{OperationJournal, ReplacementConfirmation};
+use pairfinder_core::operation_journal::{
+    OperationJournal, ReplacementConfirmation, UnconfirmedOperation,
+};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use pairfinder_core::recovery::Recovery;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -19,14 +21,14 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 const USAGE: &str = "pairfinder-compare LEFT RIGHT [--recursive] [--verify-contents] [--tolerance-seconds SECONDS] [--exclude RELATIVE_PATH]
-pairfinder-compare --copy EVIDENCE [--protect PATH]
+pairfinder-compare --copy EVIDENCE [--journal JOURNAL] [--protect PATH]
 pairfinder-compare --review-replacement EVIDENCE RECOVERY_FOLDER [--protect PATH]
 pairfinder-compare --replace-copy EVIDENCE APPROVAL RECOVERY_FOLDER JOURNAL [--protect PATH]
 pairfinder-compare --undo-copy RECEIPT RECOVERY_FOLDER [--protect PATH]
 On macOS:
 pairfinder-compare --save-pair LEFT RIGHT DIRECTION
 pairfinder-compare --recheck-pair SAVED_PAIR [comparison options] [--scheduled-preview]
-Add --pair SAVED_PAIR before --protect when copying or replacing from a saved pair.";
+Add --pair SAVED_PAIR first when copying or replacing from a saved pair.";
 
 fn main() {
     if let Err(error) = run() {
@@ -64,12 +66,18 @@ fn run() -> io::Result<()> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if left == "--copy" {
         let evidence: ReviewedCopy = serde_json::from_str(right.to_str().ok_or_else(invalid)?)?;
-        #[cfg(target_os = "macos")]
         let mut args = args.peekable();
         #[cfg(target_os = "macos")]
         let pair = saved_pair_arg(&mut args)?;
+        let journal = if args.peek().is_some_and(|flag| flag == "--journal") {
+            args.next();
+            Some(PathBuf::from(args.next().ok_or_else(invalid)?))
+        } else {
+            None
+        };
         return apply_copy(
             evidence,
+            journal.as_deref(),
             &protected_roots(args)?,
             #[cfg(target_os = "macos")]
             pair.as_ref(),
@@ -255,6 +263,7 @@ fn copy_details(
     authorize_copy(&source, &destination, &[])?;
     let mut details = json!({
         "direction": copy.direction,
+        "source": display_absolute(&source),
         "destination": display_absolute(&destination),
     });
     #[cfg(target_os = "macos")]
@@ -327,42 +336,68 @@ fn authorize_path(path: &Path, protected: &[PathBuf]) -> io::Result<()> {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn apply_copy(
     copy: ReviewedCopy,
+    journal: Option<&Path>,
     protected: &[PathBuf],
     #[cfg(target_os = "macos")] saved: Option<&SavedCopyPair>,
 ) -> io::Result<()> {
+    use pairfinder_core::operation_journal::protect_journal_path;
+    use pairfinder_core::CopyOutcome;
+
     let (source, destination) = copy.paths()?;
-    let apply = || authorize_copy(&source, &destination, protected).and_then(|()| copy.apply());
-    #[cfg(not(target_os = "macos"))]
-    let outcome = apply();
-    #[cfg(target_os = "macos")]
-    let outcome = if let Some(pair) = saved {
-        let check = || check_saved_copy(pair, &copy);
-        let stopped = |error: io::Error| {
-            write_output(json!({
-                "status": "stopped",
-                "destination": display_absolute(&destination),
-                "message": error.to_string(),
-            }))
-        };
-        if let Err(error) = check() {
-            return stopped(error);
+    let check_scope = || -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        if let Some(pair) = saved {
+            check_saved_copy(pair, &copy)?;
         }
-        let result = apply();
-        if result.is_err() {
-            if let Err(error) = check() {
-                return stopped(error);
+        Ok(())
+    };
+    let stopped = |error: io::Error| {
+        write_output(json!({
+            "status": "stopped",
+            "destination": display_absolute(&destination),
+            "message": error.to_string(),
+        }))
+    };
+    if let Err(error) = check_scope() {
+        return stopped(error);
+    }
+    let outcome = (|| -> io::Result<_> {
+        authorize_copy(&source, &destination, protected)?;
+        if let Some(journal) = journal {
+            let journal = local_destination::mutable_path(journal)?;
+            authorize_path(&journal, protected)?;
+            protect_journal_path(&journal, &source)?;
+            protect_journal_path(&journal, &destination)?;
+            let outcome = copy.apply_recorded(&OperationJournal::open(&journal)?, check_scope)?;
+            return match outcome {
+                CopyOutcome::Copied(_) => Ok(("copied", None, None)),
+                CopyOutcome::Skipped(_) => Err(io::Error::other("destination already exists")),
+            };
+        }
+        match copy.apply()? {
+            CopyConfirmation::Copied(receipt) => {
+                Ok(("copied", None, Some(serde_json::to_string(&receipt)?)))
+            }
+            CopyConfirmation::NeedsInspection(error) => {
+                Ok(("inspect", Some(error.to_string()), None))
             }
         }
-        result
-    } else {
-        apply()
-    };
+    })();
     let (status, message, undo) = match outcome {
-        Ok(CopyConfirmation::Copied(receipt)) => {
-            ("copied", None, Some(serde_json::to_string(&receipt)?))
+        Ok(result) => result,
+        Err(error)
+            if error
+                .get_ref()
+                .is_some_and(|cause| cause.is::<UnconfirmedOperation>()) =>
+        {
+            ("inspect", Some(error.to_string()), None)
         }
-        Ok(CopyConfirmation::NeedsInspection(error)) => ("inspect", Some(error.to_string()), None),
-        Err(error) => ("blocked", Some(error.to_string()), None),
+        Err(error) => {
+            if let Err(scope_error) = check_scope() {
+                return stopped(scope_error);
+            }
+            ("blocked", Some(error.to_string()), None)
+        }
     };
     write_output(json!({
         "status": status,

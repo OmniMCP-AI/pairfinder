@@ -18,8 +18,9 @@ final class ScheduledPairReviewTests: XCTestCase {
             Data("--verify-contents".utf8), Data("--exclude".utf8), Data("skip".utf8),
             Data("--scheduled-preview".utf8)
         ])
-        let output = Data(#"{"complete":true,"entries":[{"path":"new","status":"Only on right","copy":{"direction":"right_to_left","destination":"/left/new"}}],"errors":[]}"#.utf8)
+        let output = Data(#"{"complete":true,"entries":[{"path":"new","status":"Only on right","copy":{"direction":"right_to_left","source":"/right/new","destination":"/left/new"}}],"errors":[]}"#.utf8)
         schedule.finish(request, result: .success(output), at: now, savedPairs: [pair], isStopped: false)
+        XCTAssertEqual(schedule.preview?.entries.first?.copy?.source, "/right/new")
         XCTAssertEqual(schedule.preview?.entries.first?.copy?.destination, "/left/new")
         XCTAssertEqual(schedule.nextRun, now.addingTimeInterval(3600))
         XCTAssertNil(schedule.start(at: now.addingTimeInterval(10), savedPairs: [pair], isStopped: false))

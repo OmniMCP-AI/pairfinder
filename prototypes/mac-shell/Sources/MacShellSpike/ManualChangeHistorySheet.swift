@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import PaneNavigation
 import SwiftUI
@@ -84,10 +85,12 @@ struct ManualChangeHistorySheet: View {
     @State private var confirmUndo = false
     @State private var batchUndo: BatchUndo?
     @State private var undoErrors: [String: String] = [:]
+    @State private var chosenRecoveryRoot: Data?
 
     private var busy: Bool { running || batchUndo != nil }
+    private var undoRecoveryRoot: Data? { chosenRecoveryRoot ?? recoveryRoot }
 
-    private let chooseRecovery = "Choose a private folder on the same volume in Recovery, then reopen Manual Change History."
+    private let chooseRecovery = "Choose a private Recovery folder on the same volume, then review the change again."
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -125,6 +128,14 @@ struct ManualChangeHistorySheet: View {
                 ProgressView()
             }
             if let message { Text(message).textSelection(.enabled) }
+            if groups?.contains(where: { $0.undoable.contains(where: \.needsRecoverySelection) }) == true {
+                HStack {
+                    Button("Choose Recovery Folder…", action: chooseRecoveryFolder).disabled(busy)
+                    if let undoRecoveryRoot {
+                        Text(FileAction.display(undoRecoveryRoot)).textSelection(.enabled)
+                    }
+                }
+            }
             HStack {
                 Button("Refresh") { load() }.disabled(busy)
                 Spacer()
@@ -201,7 +212,7 @@ struct ManualChangeHistorySheet: View {
     }
 
     private func reviewUndo(_ items: [ManualChange]) {
-        if recoveryRoot == nil && items.contains(where: \.needsRecoverySelection) {
+        if undoRecoveryRoot == nil && items.contains(where: \.needsRecoverySelection) {
             message = chooseRecovery
             return
         }
@@ -236,7 +247,7 @@ struct ManualChangeHistorySheet: View {
     }
 
     private func undo(_ item: ManualChange) {
-        if item.needsRecoverySelection && recoveryRoot == nil {
+        if item.needsRecoverySelection && undoRecoveryRoot == nil {
             message = chooseRecovery
             return
         }
@@ -256,11 +267,25 @@ struct ManualChangeHistorySheet: View {
 
     private func submitUndo(_ item: ManualChange, completion: @escaping (Result<Data, Error>) -> Void) {
         var arguments = [Data("undo".utf8), Data(item.id.utf8)]
-        if item.needsRecoverySelection, let recoveryRoot {
-            arguments.append(recoveryRoot)
+        if item.needsRecoverySelection, let undoRecoveryRoot {
+            arguments.append(undoRecoveryRoot)
         }
         undoErrors[item.id] = nil
         submit(arguments, completion: completion)
+    }
+
+    private func chooseRecoveryFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = false
+        panel.resolvesAliases = false
+        panel.message = "Choose an existing private folder on the same volume as the copies you want to undo."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        chosenRecoveryRoot = url.withUnsafeFileSystemRepresentation { pointer in
+            pointer.map { Data(bytes: $0, count: strlen($0)) }
+        }
+        message = nil
     }
 
     private func submit(_ arguments: [Data], completion: @escaping (Result<Data, Error>) -> Void) {
