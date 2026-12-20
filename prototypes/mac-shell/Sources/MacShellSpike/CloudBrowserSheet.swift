@@ -19,6 +19,7 @@ struct CloudReply: Decodable {
     let entries: [DriveEntry]?
     let remote: String?
     let folder: String?
+    let location: String?
     let preview: String?
     let truncated: Bool?
     let downloaded: String?
@@ -255,6 +256,9 @@ struct CloudBrowserSheet: View {
                         .disabled(folder == prefix)
                     Button("Refresh") { browse(folder) }
                 }
+                if let location = locationLabel(listing.location) {
+                    Text(location).foregroundStyle(.secondary)
+                }
                 List(selection: $selection) {
                     ForEach(listing.entries ?? []) { entry in
                         Label(entry.name, systemImage: entry.directory ? "folder" : "doc").tag(entry.id)
@@ -334,6 +338,17 @@ struct CloudBrowserSheet: View {
     private func clearSelection() {
         selection = nil
         pending = nil
+    }
+
+    private func locationLabel(_ location: String?) -> String? {
+        switch location {
+        case "my_drive": return "My Drive"
+        case "shared_drive": return "Shared Drive"
+        case "shared_drive_folder": return "Configured folder in a Shared Drive"
+        case "configured_folder": return "Configured Drive folder"
+        case "shared_with_me": return "Shared with Me"
+        default: return nil
+        }
     }
 
     private func browsePrefix() {

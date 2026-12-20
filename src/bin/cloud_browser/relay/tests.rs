@@ -46,6 +46,7 @@ backend:query)
     [ "$3" = 'Team Work:' ] && [ "$4" = "'reports-id' in parents and trashed = false and name = '{NAME}'" ] || exit 4
     case "$mode" in
     revoked) exit 1 ;;
+    incomplete-search) printf '%s\n' 'ERROR : search result INCOMPLETE' >&2 ;;
     collision)
         printf '%s' '[{{"id":"existing-id","name":"{NAME}","mimeType":"text/plain","parents":["reports-id"]}}]'
         exit 0
@@ -69,6 +70,9 @@ backend:query)
     replacement) object_id=replacement-id; marker= ;;
     esac
     row=$(printf '{{"id":"%s","name":"{NAME}","mimeType":"text/plain","parents":["%s"],"size":"5","sha256Checksum":"%s","properties":{{"pairfinder-relay-id":"%s"}}}}' "$object_id" "$parent" "$digest" "$marker")
+    if [ "$mode" = incomplete-verification ]; then
+        printf '%s\n' 'ERROR : search result INCOMPLETE' >&2
+    fi
     if [ "$mode" = duplicate ]; then
         printf '[%s,{{"id":"concurrent-id","name":"{NAME}","mimeType":"text/plain","parents":["reports-id"]}}]' "$row"
     else
@@ -76,6 +80,9 @@ backend:query)
     fi
     ;;
 lsjson:'Team Work:')
+    if [ "$mode" = incomplete-folder ]; then
+        printf '%s\n' 'ERROR : search result INCOMPLETE' >&2
+    fi
     printf '%s' '[{{"Name":"Reports","ID":"reports-id","IsDir":true,"Size":-1}}]'
     ;;
 copyto:*)
@@ -162,6 +169,14 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     assert!(!fixture.directory.path().join("uploaded").exists());
 
     let upload = fixture.upload_arguments();
+    for mode in ["incomplete-folder", "incomplete-search"] {
+        fixture.prepare(mode);
+        let error = fixture.bridge.request(&review).await.unwrap_err();
+        assert!(error.contains("couldn’t verify"), "{mode}: {error}");
+        let error = fixture.bridge.request(&upload).await.unwrap_err();
+        assert!(error.contains("couldn’t verify"), "{mode}: {error}");
+        assert!(!fixture.directory.path().join("uploaded").exists());
+    }
     fixture.prepare("native-document");
     let error = fixture.bridge.request(&review).await.unwrap_err();
     assert!(error.contains("already exists"));
@@ -185,6 +200,7 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
         "revoked",
         "interrupted",
         "duplicate",
+        "incomplete-verification",
         "wrong-hash",
         "wrong-parent",
         "replacement",

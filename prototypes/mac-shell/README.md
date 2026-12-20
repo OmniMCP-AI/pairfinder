@@ -708,6 +708,10 @@ PairFinder discovers configured Drive remote names through `rclone listremotes
 folder one level at a time and never synchronizes a drive.
 
 Pick a remote, optionally enter a relative folder path, and choose **Browse**.
+The folder header identifies the configured location, such as My Drive or a
+configured folder in a Shared Drive. PairFinder reads the location from the
+selected remote's [redacted rclone configuration](https://rclone.org/commands/rclone_config_redacted/).
+The remote name and path stay visible when that configuration cannot be classified.
 **Up** stops at that path. Switching remotes clears the previous folder and
 preview and cancels its request. Folder listings are limited to 5,000 entries
 and 2 MiB of metadata. Shortcuts, Google Docs exports, ambiguous duplicate
@@ -746,7 +750,8 @@ upload uses network data and applicable Drive storage and upload quotas.
 
 Each review uses a new copy name containing a random identifier. PairFinder
 checks the exact name in Drive, including names of Google Docs and shortcuts,
-and stops on an observed collision. Only one upload for a review can run on
+and stops on an observed collision or a reported folder or search error.
+Only one upload for a review can run on
 this Mac at a time. Drive permits duplicate names and rclone
 checks the name separately from uploading. A concurrent same-named creation
 can lead to a duplicate or the update of that object. A folder moved during

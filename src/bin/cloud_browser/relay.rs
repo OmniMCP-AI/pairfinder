@@ -27,6 +27,8 @@ const STAGE_EXISTS: &str = "This reviewed copy is already being sent or has temp
 const COLLISION: &str =
     "The reviewed copy name already exists in Google Drive. Review again to create a new name.";
 const COLLISION_AFTER_UPLOAD: &str = "Drive listed more than one match for the reviewed copy name. Check that name in Drive before retrying.";
+const DRIVE_CHECK_FAILED: &str =
+    "PairFinder couldn’t verify the Google Drive folder or copy name. Check the account and folder before trying again.";
 const UNCERTAIN: &str = "The upload could not be confirmed. Check Drive access and look for the reviewed copy name before retrying.";
 const CANCELLED_UPLOAD: &str =
     "Upload cancelled. Check Google Drive for the reviewed copy name before retrying.";
@@ -263,14 +265,7 @@ impl Bridge {
             "--drive-shared-with-me=false",
             "--metadata",
         ]);
-        self.read_command(
-            command,
-            None,
-            MAX_METADATA,
-            &mut bytes,
-            Duration::from_secs(30),
-        )
-        .await?;
+        self.read_drive_check(command, &mut bytes).await?;
         // rclone serializes an empty Drive query as null.
         let rows = serde_json::from_slice::<Option<Vec<DriveFile>>>(&bytes)
             .map_err(|_| super::INVALID_RESPONSE)?
@@ -316,20 +311,33 @@ impl Bridge {
         }
         let mut bytes = Vec::new();
         let command = self.relay_command(&args);
-        self.read_command(
-            command,
-            None,
-            MAX_METADATA,
-            &mut bytes,
-            Duration::from_secs(30),
-        )
-        .await?;
+        self.read_drive_check(command, &mut bytes).await?;
         let rows: Vec<DriveRow> =
             serde_json::from_slice(&bytes).map_err(|_| super::INVALID_RESPONSE)?;
         if rows.len() > MAX_ENTRIES {
             return Err("This folder has too many entries. Choose a smaller folder path.");
         }
         Ok(rows)
+    }
+
+    async fn read_drive_check(
+        &mut self,
+        mut command: Command,
+        output: &mut Vec<u8>,
+    ) -> Result<(), &'static str> {
+        // rclone can log an incomplete Drive search as an error and still emit
+        // a successful JSON response. A partial result cannot authorize a copy.
+        command.args(["--log-level", "ERROR"]);
+        self.read_command_output(
+            command,
+            None,
+            MAX_METADATA,
+            output,
+            Duration::from_secs(30),
+            Some(DRIVE_CHECK_FAILED),
+        )
+        .await?;
+        Ok(())
     }
 
     pub(super) fn relay_command(&self, args: &[&str]) -> Command {

@@ -25,6 +25,13 @@ listremotes:--json)
     fi
     printf '%s' '[{"name":"Personal","type":"drive"},{"name":"Team Work","type":"drive"},{"name":"工作+user@team","type":"drive"},{"name":"Backups","type":"s3","description":"Example\nFake: drive"}]'
     ;;
+config:redacted)
+    case "$3" in
+    Personal) printf '%s\n' '[Personal]' 'type = drive' 'team_drive = ' 'token = XXX' ;;
+    'Team Work') printf '%s\n' '[Team Work]' 'type = drive' 'team_drive = XXX' 'root_folder_id = XXX' 'token = fixture-secret' ;;
+    *) exit 1 ;;
+    esac
+    ;;
 lsjson:'Personal:'|lsjson:'工作+user@team:')
     printf '[{"Name":"Personal.txt","ID":"personal","IsDir":false,"Size":4}]'
     ;;
@@ -96,11 +103,24 @@ fn browses_only_the_selected_drive_and_folder() {
     );
     let (_, personal) = fixture.run(&["list", "Personal", ""], "");
     assert_eq!(personal["entries"][0]["name"], "Personal.txt");
+    assert_eq!(personal["location"], "my_drive");
     let (_, unicode) = fixture.run(&["list", "工作+user@team", ""], "");
     assert_eq!(unicode["remote"], "工作+user@team");
-    let (_, team) = fixture.run(&["list", "Team Work", "Reports"], "");
+    assert!(unicode["location"].is_null());
+    let (team_reply, team) = fixture.run(&["list", "Team Work", "Reports"], "");
     assert_eq!(team["entries"].as_array().unwrap().len(), 1);
     assert_eq!(team["entries"][0]["name"], "Status.txt");
+    assert_eq!(team["location"], "shared_drive_folder");
+    assert!(!String::from_utf8_lossy(&team_reply.stdout).contains("fixture-secret"));
+    assert!(team_reply.stderr.is_empty());
+    let overridden = fixture
+        .command(&["list", "Personal", ""], "")
+        .env("RCLONE_DRIVE_ROOT_FOLDER_ID", "an-explicit-override")
+        .output()
+        .unwrap();
+    let overridden: Value = serde_json::from_slice(&overridden.stdout).unwrap();
+    assert!(overridden["location"].is_null());
+    assert_eq!(overridden["entries"][0]["name"], "Personal.txt");
     let (_, invalid) = fixture.run(&["list", "Team Work", "Reports/../Private"], "");
     assert!(invalid["error"].is_string());
     let (_, unsupported) = fixture.run(&["list", "Backups", ""], "");

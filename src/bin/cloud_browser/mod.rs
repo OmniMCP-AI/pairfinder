@@ -54,6 +54,67 @@ struct ConfiguredRemote {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DriveLocation {
+    MyDrive,
+    SharedDrive,
+    SharedDriveFolder,
+    ConfiguredFolder,
+    SharedWithMe,
+}
+
+impl DriveLocation {
+    fn from_redacted_config(remote: &str, config: &str) -> Option<Self> {
+        let mut lines = config.lines();
+        if lines.next()? != format!("[{remote}]") {
+            return None;
+        }
+        let mut options = BTreeMap::new();
+        for line in lines {
+            if line.starts_with('[') {
+                return None;
+            }
+            if let Some((key, value)) = line.split_once(" = ") {
+                if matches!(
+                    key,
+                    "type" | "team_drive" | "root_folder_id" | "shared_with_me" | "scope"
+                ) && options.insert(key, value.trim()).is_some()
+                {
+                    return None;
+                }
+            }
+        }
+        if options.get("type") != Some(&"drive") {
+            return None;
+        }
+        let configured = |key| options.get(key).is_some_and(|value| !value.is_empty());
+        let shared_with_me = match options.get("shared_with_me").copied().unwrap_or("") {
+            "" | "false" => false,
+            "true" => true,
+            _ => return None,
+        };
+        let app_folder = options.get("scope").is_some_and(|scope| {
+            scope
+                .split(',')
+                .any(|scope| scope.trim() == "drive.appfolder")
+        });
+        Some(
+            match (
+                shared_with_me,
+                configured("team_drive"),
+                configured("root_folder_id") || app_folder,
+            ) {
+                (true, _, _) => Self::SharedWithMe,
+                (false, true, true) => Self::SharedDriveFolder,
+                (false, true, false) => Self::SharedDrive,
+                (false, false, true) => Self::ConfiguredFolder,
+                (false, false, false) => Self::MyDrive,
+            },
+        )
+    }
+}
+
+#[derive(Serialize)]
 struct Entry {
     name: String,
     id: String,
@@ -155,7 +216,10 @@ impl Bridge {
         match (operation, extra) {
             (Some("list" | "relay-list"), []) => {
                 let entries = self.list(&target, relay).await?;
-                Ok(json!({"entries": entries, "remote": remote, "folder": folder}))
+                let location = self.drive_location(remote, relay).await?;
+                Ok(
+                    json!({"entries": entries, "remote": remote, "folder": folder, "location": location}),
+                )
             }
             (Some("preview"), [name, id, sha256]) => {
                 let selection = selection(&target, name, id, sha256)?;
@@ -204,6 +268,55 @@ impl Bridge {
             return Err("The selected Google Drive remote is no longer configured in rclone.");
         }
         Ok(())
+    }
+
+    async fn drive_location(
+        &mut self,
+        remote: &str,
+        relay: bool,
+    ) -> Result<Option<DriveLocation>, &'static str> {
+        // Backend and remote environment options can override the file's scope.
+        // Relay commands already discard those overrides.
+        let settings = ["TEAM_DRIVE", "ROOT_FOLDER_ID", "SHARED_WITH_ME", "SCOPE"];
+        if !relay
+            && env::vars_os().any(|(key, _)| {
+                key.to_str().is_some_and(|key| {
+                    key.strip_prefix("RCLONE_DRIVE_")
+                        .is_some_and(|name| settings.contains(&name))
+                        || key.strip_prefix("RCLONE_CONFIG_").is_some_and(|name| {
+                            settings.iter().any(|setting| {
+                                name.strip_suffix(setting)
+                                    .is_some_and(|prefix| prefix.ends_with('_'))
+                            })
+                        })
+                })
+            })
+        {
+            return Ok(None);
+        }
+        let args = ["config", "redacted", remote];
+        let command = if relay {
+            self.relay_command(&args)
+        } else {
+            self.rclone_command(&args)
+        };
+        let mut config = Vec::new();
+        match self
+            .read_command(
+                command,
+                None,
+                16 * 1024,
+                &mut config,
+                Duration::from_secs(2),
+            )
+            .await
+        {
+            Ok(_) => Ok(std::str::from_utf8(&config)
+                .ok()
+                .and_then(|text| DriveLocation::from_redacted_config(remote, text))),
+            Err(CANCELLED) => Err(CANCELLED),
+            Err(_) => Ok(None),
+        }
     }
 
     async fn accounts(&mut self, relay: bool) -> Result<BTreeSet<String>, &'static str> {
@@ -460,11 +573,24 @@ impl Bridge {
 
     async fn read_command(
         &mut self,
+        command: Command,
+        input: Option<&[u8]>,
+        limit: u64,
+        output: &mut impl Write,
+        duration: Duration,
+    ) -> Result<u64, &'static str> {
+        self.read_command_output(command, input, limit, output, duration, None)
+            .await
+    }
+
+    async fn read_command_output(
+        &mut self,
         mut command: Command,
         input: Option<&[u8]>,
         limit: u64,
         output: &mut impl Write,
         duration: Duration,
+        fail_on_stderr: Option<&'static str>,
     ) -> Result<u64, &'static str> {
         let mut child = command
             .stdin(if input.is_some() {
@@ -473,12 +599,25 @@ impl Bridge {
                 Stdio::null()
             })
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(if fail_on_stderr.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .kill_on_drop(true)
             .spawn()
             .map_err(|_| "Can’t start rclone. Check that rclone is installed and executable.")?;
         let mut stdout = child.stdout.take().unwrap();
-        let work = async {
+        let stderr = child.stderr.take().zip(fail_on_stderr);
+        let reject_diagnostics = async {
+            if let Some((mut stderr, error)) = stderr {
+                if !matches!(stderr.read(&mut [0u8; 1]).await, Ok(0)) {
+                    return Err(error);
+                }
+            }
+            Ok(())
+        };
+        let read_output = async {
             if let Some(input) = input {
                 child
                     .stdin
@@ -506,6 +645,8 @@ impl Bridge {
             }
             Ok(total)
         };
+        let work =
+            async { tokio::try_join!(read_output, reject_diagnostics).map(|(total, ())| total) };
         let result = tokio::select! {
             biased;
             _ = self.terminate.recv() => Err(CANCELLED),
