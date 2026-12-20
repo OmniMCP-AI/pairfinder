@@ -724,7 +724,11 @@ private struct ShellView: View {
             OpenWithSheet(file: item.fileURL, name: item.name)
         }
         .sheet(item: $zipItem) { item in
-            ZIPBrowserSheet(path: item.path, name: item.name)
+            ZIPBrowserSheet(path: item.path, name: item.name) {
+                left.reload()
+                right.reload()
+                space.sample()
+            }
         }
         .sheet(item: $videoItem) { item in
             VideoInspectionSheet(file: item.fileURL)

@@ -1,4 +1,5 @@
 use serde::Serialize;
+use std::collections::HashMap;
 use std::env;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
@@ -12,6 +13,10 @@ const MAX_ENTRIES: usize = 5_000;
 const MAX_NAME_BYTES: usize = 512 * 1024;
 const MAX_READ_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PREVIEW_BYTES: u64 = 128 * 1024;
+const MAX_EXPORT_BYTES: u64 = 16 * 1024 * 1024;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod local_destination;
 
 #[derive(Serialize)]
 struct Listing {
@@ -27,6 +32,7 @@ struct Entry {
     size: u64,
     modified: Option<String>,
     preview_unavailable: Option<&'static str>,
+    export_unavailable: Option<&'static str>,
 }
 
 // Bound both metadata scans and reads of a selected member, including repeated seeks.
@@ -69,17 +75,30 @@ fn run() -> io::Result<()> {
         [command, path] if command == "list" => write_json(&list(Path::new(path))?),
         [command, path, revision, id] if command == "preview" => {
             let revision = revision.to_str().ok_or_else(invalid_member)?;
-            let id = id
-                .to_str()
-                .and_then(|value| value.parse().ok())
-                .ok_or_else(invalid_member)?;
-            write_json(&preview(Path::new(path), revision, id)?)
+            write_json(&preview(Path::new(path), revision, member_id(id)?)?)
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        [command, path, revision, id, destination, folder_id, journal] if command == "export" => {
+            export(
+                Path::new(path),
+                revision.to_str().ok_or_else(invalid_member)?,
+                member_id(id)?,
+                Path::new(destination),
+                folder_id.to_str().ok_or_else(changed_folder)?,
+                Path::new(journal),
+            )
         }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "expected: pairfinder-zip list archive | preview archive revision member-id",
+            "expected: pairfinder-zip list archive | preview archive revision member-id | export archive revision member-id destination folder-device:folder-inode journal",
         )),
     }
+}
+
+fn member_id(id: &std::ffi::OsStr) -> io::Result<usize> {
+    id.to_str()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(invalid_member)
 }
 
 fn write_json(value: &impl Serialize) -> io::Result<()> {
@@ -90,16 +109,30 @@ fn write_json(value: &impl Serialize) -> io::Result<()> {
 
 fn list(path: &Path) -> io::Result<Listing> {
     let (mut archive, revision) = open_archive(path)?;
-    let mut entries = Vec::with_capacity(archive.len());
-    let mut name_bytes = 0;
     let files = archive.files().map_err(zip_error)?;
+    let (entries, _) = scan(files, None)?;
+    check_revision(
+        path,
+        &files.reader_mut().file.get_ref().metadata()?,
+        &revision,
+    )?;
+    Ok(Listing { revision, entries })
+}
+
+fn scan(
+    files: &mut ZipIterableFiles<ArchiveReader>,
+    selected: Option<usize>,
+) -> io::Result<(Vec<Entry>, Option<ZipFileEntry<'static>>)> {
+    let mut entries: Vec<Entry> = Vec::with_capacity(files.len());
+    let mut seen = HashMap::<String, usize>::new();
+    let mut selected_entry = None;
+    let mut name_bytes = 0;
     for (id, entry) in files.enumerate() {
         let entry = entry.map_err(zip_error)?;
+        let original_name = entry.name().map_err(zip_error)?;
         let mut name = String::new();
-        for character in entry.name().map_err(zip_error)?.chars() {
-            if character.is_control()
-                || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            {
+        for character in original_name.chars() {
+            if hidden_character(character) {
                 name.extend(character.escape_default());
             } else {
                 name.push(character);
@@ -111,6 +144,12 @@ fn list(path: &Path) -> io::Result<Listing> {
                 "ZIP member names exceed the 512 KiB listing limit.",
             ));
         }
+        let mut export_unavailable = export_issue(&entry, &original_name);
+        if let Some(previous) = seen.insert(name.clone(), id) {
+            let reason = Some("Duplicate ZIP member names cannot be exported.");
+            entries[previous].export_unavailable = reason;
+            export_unavailable = reason;
+        }
         entries.push(Entry {
             id,
             name,
@@ -118,14 +157,13 @@ fn list(path: &Path) -> io::Result<Listing> {
             size: entry.size(),
             modified: entry.last_modified().map(|date| date.to_string()),
             preview_unavailable: preview_issue(&entry),
+            export_unavailable,
         });
+        if selected == Some(id) {
+            selected_entry = Some(entry);
+        }
     }
-    check_revision(
-        path,
-        &files.reader_mut().file.get_ref().metadata()?,
-        &revision,
-    )?;
-    Ok(Listing { revision, entries })
+    Ok((entries, selected_entry))
 }
 
 fn preview(path: &Path, expected_revision: &str, id: usize) -> io::Result<String> {
@@ -145,20 +183,9 @@ fn preview(path: &Path, expected_revision: &str, id: usize) -> io::Result<String
         return Err(io::Error::other(reason));
     }
 
-    let size = entry.size();
     let reader = files.reader_mut();
     let mut bytes = Vec::new();
-    entry
-        .with_reader(reader, ZipReadOptions::default())
-        .map_err(zip_error)?
-        .take(size + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| io::Error::other(format!("Unable to preview ZIP member: {error}")))?;
-    if bytes.len() as u64 != size {
-        return Err(io::Error::other(
-            "Corrupt ZIP member: its size differs from the listing.",
-        ));
-    }
+    read_member(entry, reader, &mut bytes)?;
     check_revision(path, &reader.file.get_ref().metadata()?, &revision)?;
     let text = String::from_utf8(bytes).map_err(|_| unsupported_text())?;
     if text
@@ -168,6 +195,77 @@ fn preview(path: &Path, expected_revision: &str, id: usize) -> io::Result<String
         return Err(unsupported_text());
     }
     Ok(text)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn export(
+    path: &Path,
+    expected_revision: &str,
+    id: usize,
+    destination: &Path,
+    folder_id: &str,
+    journal: &Path,
+) -> io::Result<()> {
+    use pairfinder_core::{operation_journal::OperationJournal, CopyOutcome};
+    use std::os::unix::fs::MetadataExt;
+
+    let path = std::path::absolute(path)?;
+    let (mut archive, revision) = open_archive(&path)?;
+    if revision != expected_revision {
+        return Err(changed_archive());
+    }
+    let files = archive.files().map_err(zip_error)?;
+    let (entries, entry) = scan(files, Some(id))?;
+    let entry = entry.ok_or_else(invalid_member)?;
+    if let Some(reason) = entries[id].export_unavailable {
+        return Err(io::Error::other(reason));
+    }
+    let destination = local_destination::mutable_path(destination)?;
+    let journal = OperationJournal::open(&local_destination::mutable_path(journal)?)?;
+    let reader = files.reader_mut();
+    let archive_file = reader.file.get_ref().try_clone()?;
+    let outcome = journal.write_file_copy(
+        &path,
+        &destination,
+        |staged| read_member(entry, reader, staged),
+        |parent| {
+            let folder = parent.metadata()?;
+            if format!("{}:{}", folder.dev(), folder.ino()) != folder_id {
+                return Err(changed_folder());
+            }
+            check_revision(&path, &archive_file.metadata()?, &revision)
+        },
+    )?;
+    match outcome {
+        CopyOutcome::Copied(path) => write_json(&serde_json::json!({
+            "status": "exported",
+            "path_bytes": path.as_os_str().as_encoded_bytes(),
+        })),
+        CopyOutcome::Skipped(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "An item already exists at this destination. Choose another name or folder.",
+        )),
+    }
+}
+
+fn read_member(
+    entry: ZipFileEntry<'_>,
+    reader: &mut ArchiveReader,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    let size = entry.size();
+    let mut member = entry
+        .with_reader(reader, ZipReadOptions::default())
+        .map_err(zip_error)?
+        .take(size + 1);
+    let count = io::copy(&mut member, output)
+        .map_err(|error| io::Error::other(format!("Unable to copy ZIP member: {error}")))?;
+    if count != size {
+        return Err(io::Error::other(
+            "Corrupt ZIP member: its size differs from the listing.",
+        ));
+    }
+    Ok(())
 }
 
 fn next_entry(files: &mut ZipIterableFiles<ArchiveReader>) -> io::Result<ZipFileEntry<'static>> {
@@ -189,6 +287,39 @@ fn preview_issue(entry: &ZipFileEntry<'_>) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+fn export_issue(entry: &ZipFileEntry<'_>, name: &str) -> Option<&'static str> {
+    if entry_kind(entry) != "file" {
+        Some("Only regular ZIP members can be exported.")
+    } else if entry.encrypted() {
+        Some("Encrypted ZIP members cannot be exported.")
+    } else if !matches!(
+        entry.compression(),
+        CompressionMethod::Stored | CompressionMethod::Deflated
+    ) {
+        Some("This ZIP member uses an unsupported compression method.")
+    } else if entry.size() > MAX_EXPORT_BYTES || entry.compressed_size() > MAX_EXPORT_BYTES {
+        Some("Export is limited to ZIP members up to 16 MiB.")
+    } else if name.contains(['\\', ':'])
+        || name.chars().any(hidden_character)
+        || name
+            .split('/')
+            .any(|component| matches!(component, "" | "." | ".."))
+    {
+        Some("This ZIP member has an unsafe path.")
+    } else {
+        None
+    }
+}
+
+fn hidden_character(character: char) -> bool {
+    character.is_control() || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn changed_folder() -> io::Error {
+    io::Error::other("The destination folder changed. Choose it again.")
 }
 
 fn invalid_member() -> io::Error {

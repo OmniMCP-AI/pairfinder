@@ -117,6 +117,7 @@ fn copy(
         tree: journal
             .map(|_| tree_state_with_cancellation(&data, cancelled))
             .transpose()?,
+        revalidate: None,
     };
     publish_copy(
         journal,
