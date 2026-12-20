@@ -30,3 +30,6 @@ jobs:
           swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
             -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/main.swift -o "$check_dir/worker-check"
           TMPDIR="$check_dir" "$check_dir/worker-check"
+          swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/ImageOverlay/main.swift -o "$check_dir/overlay-check"
+          TMPDIR="$check_dir" "$check_dir/overlay-check"
