@@ -85,7 +85,7 @@ enum FinderTransfer {
         return .files(files)
     }
 
-    private static func path(for url: URL) -> Data? {
+    static func path(for url: URL) -> Data? {
         guard url.isFileURL, url.host.map({ $0.isEmpty || $0.lowercased() == "localhost" }) ?? true,
               url.user == nil, url.password == nil, url.port == nil, url.query == nil, url.fragment == nil,
               !url.absoluteString.contains("%00") else { return nil }

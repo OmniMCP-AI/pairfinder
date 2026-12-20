@@ -71,6 +71,11 @@ file before asking about its size. Organization opens the Spring Cleaning
 review. Model-backed questions remain on the roadmap. Set `PAIRFINDER_QUERY` to
 use a custom folder-query adapter path.
 
+With file rows selected and focused, use the application’s **Services** menu
+for installed send-only services that accept file URLs or file paths. The
+service receives the selected files when you choose its command. Live
+handoffs from this menu still need macOS release acceptance.
+
 Choose **Spring Cleaning → Review Folder…** to open a read-only review of the active folder.
 It checks filenames and metadata for up to 1,000 entries and six levels on the
 selected local volume. Set exclusions as relative paths, one per line, then

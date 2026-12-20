@@ -242,7 +242,11 @@ private struct ShellView: View {
                     .frame(minWidth: 220, idealWidth: 320, maxWidth: 500)
             }
         }
-        .background(WindowReader { window = $0 })
+        .background(WindowReader(onWindow: { window = $0 }, serviceSelection: {
+            guard let window, NSApp.keyWindow === window, window.attachedSheet == nil,
+                  Self.isPaneResponder(window.firstResponder), let pane = focus else { return [] }
+            return (pane == .left ? left : right).selectedItems.map(\.fileURL)
+        }))
         .toolbar {
             Button {
                 openWindow(id: "free-space")
@@ -771,17 +775,37 @@ private struct QuickLookView: NSViewRepresentable {
 
 private struct WindowReader: NSViewRepresentable {
     let onWindow: (NSWindow?) -> Void
-    func makeNSView(context: Context) -> WindowView { WindowView(onWindow: onWindow) }
-    func updateNSView(_ view: WindowView, context: Context) { view.onWindow = onWindow }
+    let serviceSelection: () -> [URL]
+
+    func makeNSView(context: Context) -> WindowView {
+        let view = WindowView(onWindow: onWindow)
+        view.services.selection = serviceSelection
+        return view
+    }
+
+    func updateNSView(_ view: WindowView, context: Context) {
+        view.onWindow = onWindow
+        view.services.selection = serviceSelection
+    }
+
+    static func dismantleNSView(_ view: WindowView, coordinator: ()) {
+        view.services.detach()
+        view.services.selection = { [] }
+    }
 
     final class WindowView: NSView {
         var onWindow: (NSWindow?) -> Void
+        let services = PaneServicesResponder()
         init(onWindow: @escaping (NSWindow?) -> Void) { self.onWindow = onWindow; super.init(frame: .zero) }
         required init?(coder: NSCoder) { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             let current = window
-            DispatchQueue.main.async { self.onWindow(current) }
+            services.attach(to: current?.contentView)
+            if current != nil {
+                NSApp.registerServicesMenuSendTypes([.fileURL, PaneServicesResponder.filenames], returnTypes: [])
+            }
+            DispatchQueue.main.async { [weak self] in self?.onWindow(current) }
         }
     }
 }
