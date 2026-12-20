@@ -8,11 +8,13 @@ enum ProtectedConversionRecipe {
     case textToHTML
     case gzip
     case gunzip
+    case plistToJSON
 
     var title: String {
         switch self {
         case .gzip: return "Compress to Gzip"
         case .gunzip: return "Extract Gzip"
+        case .plistToJSON: return "Convert Property List to JSON"
         default: return "Convert Text to \(format)"
         }
     }
@@ -21,12 +23,13 @@ enum ProtectedConversionRecipe {
         case .textToRTF: return "RTF"
         case .textToHTML: return "HTML"
         case .gzip, .gunzip: return "Gzip"
+        case .plistToJSON: return "JSON"
         }
     }
     var outputExtension: String? {
         switch self {
         case .gzip: return "gz"
-        case .gunzip: return nil
+        case .gunzip, .plistToJSON: return nil
         default: return format.lowercased()
         }
     }
@@ -43,6 +46,7 @@ enum ProtectedConversionRecipe {
         case .textToHTML: return "preview-html"
         case .gzip: return "preview-gzip"
         case .gunzip: return "preview-gunzip"
+        case .plistToJSON: return "preview-plist-json"
         }
     }
 }
@@ -56,7 +60,7 @@ struct ProtectedConversionRequest: Identifiable {
 private struct ConversionPreview: Decodable {
     enum Content {
         case text(String, Font)
-        case html(String)
+        case sourceCode(title: String, sample: String, bytes: UInt64?)
         case gzip(original: UInt64, compressed: UInt64)
         case gunzip(compressed: UInt64, expanded: UInt64)
     }
@@ -67,7 +71,8 @@ private struct ConversionPreview: Decodable {
     let content: Content
 
     private enum CodingKeys: String, CodingKey {
-        case argv, destination, evidence, sampleRtf, sampleHtml, originalBytes, compressedBytes, expandedBytes
+        case argv, destination, evidence, sampleRtf, sampleHtml, sampleJson, jsonBytes
+        case originalBytes, compressedBytes, expandedBytes
     }
 
     init(from decoder: Decoder) throws {
@@ -84,7 +89,10 @@ private struct ConversionPreview: Decodable {
             let font = rendered.length > 0 ? rendered.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil
             content = .text(rendered.string, font.map { .custom($0.fontName, size: $0.pointSize) } ?? .body)
         } else if let html = try values.decodeIfPresent(String.self, forKey: .sampleHtml) {
-            content = .html(html)
+            content = .sourceCode(title: "HTML source preview", sample: html, bytes: nil)
+        } else if let json = try values.decodeIfPresent(String.self, forKey: .sampleJson) {
+            content = .sourceCode(title: "JSON preview sample", sample: json,
+                                  bytes: try values.decode(UInt64.self, forKey: .jsonBytes))
         } else if let expanded = try values.decodeIfPresent(UInt64.self, forKey: .expandedBytes) {
             content = .gunzip(compressed: try values.decode(UInt64.self, forKey: .compressedBytes), expanded: expanded)
         } else {
@@ -178,6 +186,9 @@ struct ProtectedConversionSheet: View {
                     .foregroundStyle(.secondary)
             case .gunzip:
                 Text("Extract a single file up to 32 MiB.").foregroundStyle(.secondary)
+            case .plistToJSON:
+                Text("Save a JSON copy of a property list up to 2 MiB. The original stays in place.")
+                    .foregroundStyle(.secondary)
             default:
                 Text("The \(recipe.format) copy will use Helvetica. The original stays in place.")
                     .foregroundStyle(.secondary)
@@ -267,8 +278,11 @@ struct ProtectedConversionSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(height: 88)
-            case let .html(sample):
-                Text("HTML source preview").font(.subheadline.weight(.semibold))
+            case let .sourceCode(title, sample, bytes):
+                Text(title).font(.subheadline.weight(.semibold))
+                if let bytes {
+                    LabeledContent("JSON size", value: "\(bytes.formatted()) bytes")
+                }
                 ScrollView {
                     Text(verbatim: sample)
                         .font(.system(.caption, design: .monospaced))

@@ -56,6 +56,99 @@ fn run(review: &Value) -> Value {
 }
 
 #[test]
+fn previews_converts_and_undoes_a_binary_property_list() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("-settings ; 雪.plist");
+    let output = fixture.path().join("settings copy.json");
+    let recovery = fixture.path().join("Recovery");
+    fs::create_dir(&recovery).unwrap();
+    fs::set_permissions(&recovery, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        &source,
+        r#"<?xml version="1.0"?><plist version="1.0"><dict><key>Name</key><string>雪</string><key>Enabled</key><true/><key>Count</key><integer>42</integer></dict></plist>"#,
+    )
+    .unwrap();
+    assert!(Command::new("/usr/bin/plutil")
+        .args(["-convert", "binary1", "--"])
+        .arg(&source)
+        .status()
+        .unwrap()
+        .success());
+    let original = fs::read(&source).unwrap();
+    assert!(original.starts_with(b"bplist00"));
+
+    let mut command = Command::new(CLI);
+    command.arg("preview-plist-json").arg(&source).arg(&output);
+    let review = response(command);
+    let expected = serde_json::json!({"Name": "雪", "Enabled": true, "Count": 42});
+    assert_eq!(
+        serde_json::from_str::<Value>(review["sampleJson"].as_str().unwrap()).unwrap(),
+        expected
+    );
+    let argv = review["argv"].as_array().unwrap();
+    assert_eq!(
+        argv[..7],
+        ["/usr/bin/plutil", "-convert", "json", "-r", "-o", "-", "--"]
+    );
+    assert_eq!(argv.len(), 8);
+    assert!(argv[7].as_str().unwrap().ends_with("-settings ; 雪.plist"));
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 2);
+
+    let mut changed_review = review.clone();
+    let mut evidence: Value = serde_json::from_str(review["evidence"].as_str().unwrap()).unwrap();
+    evidence["plist_json_bytes"] = Value::from(1);
+    changed_review["evidence"] = Value::from(evidence.to_string());
+    assert_eq!(run(&changed_review)["status"], "blocked");
+    assert!(!output.exists());
+
+    fs::write(&output, "keep my file").unwrap();
+    assert_eq!(run(&review)["status"], "blocked");
+    assert_eq!(fs::read_to_string(&output).unwrap(), "keep my file");
+    fs::remove_file(&output).unwrap();
+
+    let result = run(&review);
+    assert_eq!(result["status"], "copied", "{result}");
+    let converted = fs::read(&output).unwrap();
+    assert_eq!(review["jsonBytes"], converted.len());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&converted).unwrap(),
+        expected
+    );
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 3);
+    assert_eq!(fs::read(&source).unwrap(), original);
+
+    let mut undo = Command::new(RECOVERY);
+    undo.arg("--undo-copy")
+        .arg(result["undo"].as_str().unwrap())
+        .arg(&recovery);
+    assert_eq!(response(undo)["status"], "undone");
+    assert!(!output.exists());
+    assert_eq!(fs::read(&source).unwrap(), original);
+}
+
+#[test]
+fn refuses_a_property_list_with_values_that_json_cannot_represent() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("date.plist");
+    let output = fixture.path().join("date.json");
+    let original = r#"<?xml version="1.0"?><plist version="1.0"><dict><key>Created</key><date>2025-02-03T04:05:06Z</date></dict></plist>"#;
+    fs::write(&source, original).unwrap();
+    let rejected = Command::new(CLI)
+        .arg("preview-plist-json")
+        .arg(&source)
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("JSON-compatible values"));
+    assert!(!output.exists());
+    assert_eq!(fs::read_to_string(&source).unwrap(), original);
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn previews_extracts_and_undoes_a_multi_member_gzip() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = tempfile::tempdir().unwrap();

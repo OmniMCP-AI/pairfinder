@@ -1186,6 +1186,11 @@ private struct ShellView: View {
                                 conversionRequest = ProtectedConversionRequest(source: item.fileURL, recipe: .gunzip)
                             }
                         }
+                        if item.fileURL.pathExtension.lowercased() == "plist" {
+                            menu.addAction("Convert Property List to JSON…") {
+                                conversionRequest = ProtectedConversionRequest(source: item.fileURL, recipe: .plistToJSON)
+                            }
+                        }
                     }
                 }
             }
