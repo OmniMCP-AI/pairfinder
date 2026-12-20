@@ -21,6 +21,21 @@ jobs:
           cargo build --no-default-features --bin pairfinder-list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project prototypes/windows-shell -- --smoke target/debug/pairfinder-list.exe
+      - name: Check WinForms navigation, transfers, and recovery after relaunch
+        timeout-minutes: 2
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List
+          $fixture = Join-Path $env:RUNNER_TEMP "pairfinder-window-$([guid]::NewGuid())"
+          New-Item -ItemType Directory -Path $fixture | Out-Null
+          try {
+            foreach ($stage in 'exercise', 'restore') {
+              dotnet run --no-build --project prototypes/windows-shell -- --window-smoke target/debug/pairfinder-list.exe $fixture $stage
+              if ($LASTEXITCODE -ne 0) { throw "WinForms $stage failed with exit code $LASTEXITCODE" }
+            }
+          } finally {
+            Remove-Item -LiteralPath $fixture -Recurse -Force
+            if (Test-Path -LiteralPath $fixture) { throw "Could not remove fixture $fixture" }
+          }
   test:
     strategy:
       matrix:
