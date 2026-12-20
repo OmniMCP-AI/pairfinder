@@ -1,0 +1,114 @@
+import Darwin
+import Foundation
+import PaneNavigation
+
+struct CheckFailure: Error {
+    let message: String
+}
+
+func require(_ condition: @autoclosure () -> Bool, _ message: String) throws {
+    if !condition() { throw CheckFailure(message: message) }
+}
+
+func run() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let video = folder.appendingPathComponent("selected clip $value.mp4")
+    try Data("fixture".utf8).write(to: video)
+    let source = URL(fileURLWithPath: CommandLine.arguments[0])
+    let executable = folder.appendingPathComponent("ffprobe")
+    let spotlight = folder.appendingPathComponent("mdls")
+    try FileManager.default.copyItem(at: source, to: executable)
+    try FileManager.default.copyItem(at: source, to: spotlight)
+
+    let inspector = LocalVideoInspector(searchPath: folder.path, standardDirectories: [], spotlightDirectory: folder.path)
+    let selection = inspector.resolve(preferred: nil, unixOnly: false)
+    guard let command = selection.command else { throw CheckFailure(message: "No ffprobe discovered") }
+    try require(command.path == executable.path, "Installed tool should be discovered without registration")
+    try require(selection.alternatives.map(\.tool) == [.spotlight], "The local alternative should be available")
+    let details = try inspector.inspect(video, using: command)
+    try require(details.duration == 2.5, "Unexpected duration")
+    try require(details.width == 640 && details.height == 360, "Unexpected resolution")
+
+    let preferred = inspector.resolve(preferred: .spotlight, unixOnly: false)
+    guard let spotlightCommand = preferred.command else { throw CheckFailure(message: "No Spotlight command discovered") }
+    try require(spotlightCommand.path == spotlight.path, "Preferred tool should override the automatic choice")
+    let indexed = try inspector.inspect(video, using: spotlightCommand)
+    try require(indexed.duration == 3.5 && indexed.width == 1920 && indexed.height == 1080, "Unexpected Spotlight details")
+    let restricted = inspector.resolve(preferred: .spotlight, unixOnly: true)
+    try require(restricted.command == nil && restricted.alternatives == [command], "Unix-only should block Spotlight")
+
+    let link = folder.appendingPathComponent("linked clip.mov")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: video)
+    do {
+        _ = try inspector.inspect(link, using: command)
+        throw CheckFailure(message: "Accepted a link in place of the clip")
+    } catch LocalVideoInspector.Failure.invalidInput {}
+
+    try Data("oversize".utf8).write(to: video)
+    do {
+        _ = try inspector.inspect(video, using: command)
+        throw CheckFailure(message: "Accepted output beyond the metadata limit")
+    } catch LocalVideoInspector.Failure.excessOutput {}
+
+    try Data("timeout".utf8).write(to: video)
+    let deadline = LocalVideoInspector(searchPath: folder.path, standardDirectories: [],
+                                       spotlightDirectory: folder.path, timeLimit: 0.75)
+    do {
+        _ = try deadline.inspect(video, using: command)
+        throw CheckFailure(message: "Accepted a stalled tool")
+    } catch LocalVideoInspector.Failure.timedOut {}
+    let pidFile = folder.appendingPathComponent("inspector.pid")
+    let pid = try pid_t(String(contentsOf: pidFile, encoding: .utf8))
+    try require(pid.map { kill($0, 0) == -1 && errno == ESRCH } == true, "Timed-out CLI process survived")
+
+    try FileManager.default.removeItem(at: executable)
+    try Data("nonexecutable".utf8).write(to: executable)
+    let unavailable = inspector.resolve(preferred: .ffprobe, unixOnly: false)
+    try require(unavailable.command == nil && unavailable.alternatives == [spotlightCommand],
+                "Missing preference should disclose the alternative and await an explicit choice")
+    try require(inspector.resolve(preferred: nil, unixOnly: true).command == nil,
+                "A non-executable ffprobe should be ignored")
+    try require(inspector.resolve(preferred: nil, unixOnly: false).command == spotlightCommand,
+                "Automatic selection should use Spotlight when ffprobe is missing")
+}
+
+func runFixture() throws {
+    let args = CommandLine.arguments
+    guard let input = args.last,
+          URL(fileURLWithPath: input).lastPathComponent == "selected clip $value.mp4"
+    else { exit(2) }
+    if args[1] == "-name" {
+        print("""
+        kMDItemDurationSeconds = 3.5
+        kMDItemPixelHeight     = 1080
+        kMDItemPixelWidth      = 1920
+        """)
+        return
+    }
+    guard args.contains("mov"), args.contains("file"),
+          let references = args.firstIndex(of: "-enable_drefs"), args[references + 1] == "0"
+    else { exit(2) }
+    switch try String(contentsOfFile: input, encoding: .utf8) {
+    case "fixture":
+        print("""
+        {"streams":[{"width":640,"height":360}],"format":{"duration":"2.5"}}
+        """)
+    case "oversize":
+        print(String(repeating: "x", count: 70_000))
+    case "timeout":
+        let pidFile = URL(fileURLWithPath: input).deletingLastPathComponent().appendingPathComponent("inspector.pid")
+        try String(getpid()).write(to: pidFile, atomically: true, encoding: .utf8)
+        while true { pause() }
+    default:
+        exit(2)
+    }
+}
+
+if CommandLine.arguments.count > 1 {
+    try runFixture()
+} else {
+    try run()
+    print("Local video inspection checks passed")
+}
