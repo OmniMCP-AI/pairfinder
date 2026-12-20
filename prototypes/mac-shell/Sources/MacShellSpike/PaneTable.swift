@@ -1,0 +1,229 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+struct PaneTable: NSViewRepresentable {
+    let label: String
+    let rows: [Item]
+    let order: Int
+    let selection: Set<Item.ID>
+    let wantsFocus: Bool
+    let onFocus: () -> Void
+    let onSelect: (Set<Item.ID>) -> Void
+    let onOpen: (Item) -> Void
+    let onDrop: ([URL]) -> Bool
+    let buildMenu: ([Item], NSMenu, @escaping ([URL]) -> Void) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let table = FileTable()
+        let column = NSTableColumn(identifier: .init("Name"))
+        column.resizingMask = .autoresizingMask
+        table.addTableColumn(column)
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        table.headerView = nil
+        table.rowHeight = 22
+        table.rowSizeStyle = .custom
+        table.usesAlternatingRowBackgroundColors = true
+        table.allowsMultipleSelection = true
+        table.setAccessibilityLabel(label)
+        table.setAccessibilityIdentifier(label)
+
+        let coordinator = context.coordinator
+        table.delegate = coordinator
+        table.dataSource = coordinator
+        table.target = coordinator
+        table.doubleAction = #selector(Coordinator.openClickedRow(_:))
+        table.onFocus = { [weak coordinator] in coordinator?.view.onFocus() }
+        table.menuForEvent = { [weak coordinator, weak table] event in
+            guard let table else { return nil }
+            return coordinator?.menu(for: event, in: table)
+        }
+        table.registerForDraggedTypes([.fileURL])
+        table.setDraggingSourceOperationMask(.copy, forLocal: true)
+        table.setDraggingSourceOperationMask(.copy, forLocal: false)
+
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.documentView = table
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let table = scroll.documentView as? FileTable else { return }
+        context.coordinator.update(self, table: table)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+        var view: PaneTable
+        private var rows: [Item] = []
+        private var order: Int?
+        private var updatingSelection = false
+        private var requestedFocus = false
+        private var sharingPicker: NSSharingServicePicker?
+        private let cellID = NSUserInterfaceItemIdentifier("File")
+        private let folderIcon = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+        private let fileIcon = NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
+
+        init(_ view: PaneTable) { self.view = view }
+
+        func update(_ view: PaneTable, table: FileTable) {
+            self.view = view
+            updatingSelection = true
+            defer { updatingSelection = false }
+
+            let oldCount = rows.count
+            if order != view.order {
+                let first = table.rows(in: table.visibleRect).location
+                let anchor = first > 0 && rows.indices.contains(first) ? rows[first].id : nil
+                rows = view.rows
+                order = view.order
+                table.reloadData()
+                if let anchor, let row = rows.firstIndex(where: { $0.id == anchor }) {
+                    table.scrollRowToVisible(row)
+                }
+            } else if oldCount < view.rows.count {
+                rows = view.rows
+                table.insertRows(at: IndexSet(integersIn: oldCount..<rows.count), withAnimation: [])
+            }
+
+            if selectedIDs(in: table) != view.selection {
+                let indexes = view.selection.isEmpty ? IndexSet() : IndexSet(
+                    rows.indices.filter { view.selection.contains(rows[$0].id) }
+                )
+                table.selectRowIndexes(indexes, byExtendingSelection: false)
+            }
+
+            if view.wantsFocus && !requestedFocus {
+                DispatchQueue.main.async { [weak self, weak table] in
+                    guard let self, self.view.wantsFocus, let table, let window = table.window,
+                          window.attachedSheet == nil, window.firstResponder !== table else { return }
+                    window.makeFirstResponder(table)
+                }
+            }
+            requestedFocus = view.wantsFocus
+        }
+
+        private func selectedIDs(in table: NSTableView) -> Set<Item.ID> {
+            Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
+        }
+
+        func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+            let item = rows[row]
+            let cell = tableView.makeView(withIdentifier: cellID, owner: nil) as? NSTableCellView ?? makeCell()
+            cell.imageView?.image = item.directory ? folderIcon : fileIcon
+            cell.textField?.stringValue = item.name
+            return cell
+        }
+
+        private func makeCell() -> NSTableCellView {
+            let cell = NSTableCellView()
+            cell.identifier = cellID
+            let icon = NSImageView()
+            let name = NSTextField(labelWithString: "")
+            name.lineBreakMode = .byTruncatingMiddle
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            name.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(icon)
+            cell.addSubview(name)
+            cell.imageView = icon
+            cell.textField = name
+            NSLayoutConstraint.activate([
+                icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+                icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                icon.widthAnchor.constraint(equalToConstant: 16),
+                icon.heightAnchor.constraint(equalToConstant: 16),
+                name.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+                name.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+                name.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+            return cell
+        }
+
+        func tableViewSelectionDidChange(_ notification: Notification) {
+            guard !updatingSelection, let table = notification.object as? NSTableView else { return }
+            view.onSelect(selectedIDs(in: table))
+        }
+
+        @objc func openClickedRow(_ table: NSTableView) {
+            let row = table.clickedRow
+            if rows.indices.contains(row) { view.onOpen(rows[row]) }
+        }
+
+        func menu(for event: NSEvent, in table: NSTableView) -> NSMenu? {
+            let row = table.row(at: table.convert(event.locationInWindow, from: nil))
+            guard rows.indices.contains(row) else { return nil }
+            let selected = table.selectedRowIndexes.contains(row) ? table.selectedRowIndexes : IndexSet(integer: row)
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            view.buildMenu(selected.map { rows[$0] }, menu) { [weak self, weak table] urls in
+                guard let self, let table, rows.indices.contains(row) else { return }
+                let picker = NSSharingServicePicker(items: urls)
+                sharingPicker = picker
+                picker.show(relativeTo: table.rect(ofRow: row), of: table, preferredEdge: .maxY)
+            }
+            return menu.items.isEmpty ? nil : menu
+        }
+
+        func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+            rows.indices.contains(row) ? rows[row].fileURL as NSURL : nil
+        }
+
+        func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
+                       proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+            guard info.draggingPasteboard.availableType(from: [.fileURL]) != nil else { return [] }
+            tableView.setDropRow(-1, dropOperation: .on)
+            return .copy
+        }
+
+        func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
+                       dropOperation: NSTableView.DropOperation) -> Bool {
+            let urls = FinderTransfer.read(from: info.draggingPasteboard)
+            return !urls.isEmpty && view.onDrop(urls)
+        }
+    }
+
+    final class FileTable: NSTableView {
+        var onFocus: (() -> Void)?
+        var menuForEvent: ((NSEvent) -> NSMenu?)?
+
+        override func becomeFirstResponder() -> Bool {
+            guard super.becomeFirstResponder() else { return false }
+            onFocus?()
+            return true
+        }
+
+        override func menu(for event: NSEvent) -> NSMenu? { menuForEvent?(event) }
+    }
+}
+
+@MainActor
+private final class ActionMenuItem: NSMenuItem {
+    var run: (() -> Void)?
+    @objc func invoke() { run?() }
+}
+
+@MainActor
+extension NSMenu {
+    func addAction(_ title: String, enabled: Bool = true, perform: @escaping () -> Void) {
+        let item = ActionMenuItem(title: title, action: #selector(ActionMenuItem.invoke), keyEquivalent: "")
+        item.target = item
+        item.run = perform
+        item.isEnabled = enabled
+        addItem(item)
+    }
+
+    func addSubmenu(_ title: String, build: (NSMenu) -> Void) {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: title)
+        submenu.autoenablesItems = false
+        build(submenu)
+        item.submenu = submenu
+        addItem(item)
+    }
+}

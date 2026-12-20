@@ -4,7 +4,7 @@ import PaneNavigation
 import QuickLookUI
 import UniformTypeIdentifiers
 
-private struct Item: Identifiable, Hashable, Sendable {
+struct Item: Identifiable, Hashable, Sendable {
     let id: String
     let path: Data
     let directory: Bool
@@ -30,12 +30,13 @@ private struct RecoveryRequest: Identifiable {
 
 private final class PaneModel: ObservableObject {
     @Published private(set) var tabState: PaneTabs
-    @Published var items: [Item] = []
+    @Published private(set) var items: [Item] = []
     @Published var selection: Set<String> = []
     @Published var error: String?
     @Published var loading = false
     @Published var waiting = false
     private(set) var generation = 0
+    private(set) var rowOrder = 0
     private var partialRecord = Data()
     private var unpublishedItems: [Item] = []
     private var publication: DispatchWorkItem?
@@ -119,6 +120,7 @@ private final class PaneModel: ObservableObject {
         unpublishedItems.removeAll()
         loading = true
         error = nil
+        rowOrder += 1
         items = []
         partialRecord = Data()
         selection = []
@@ -189,6 +191,7 @@ private final class PaneModel: ObservableObject {
     @MainActor
     private func finishSorting(_ sorted: [Item], request: Int) {
         guard generation == request else { return }
+        rowOrder += 1
         items = sorted
         loading = false
         sorting = nil
@@ -263,7 +266,7 @@ private struct ShellView: View {
     @SceneStorage("PairFinder.rightTabs") private var storedRightTabs: Data?
     @SceneStorage("PairFinder.activePane") private var storedActivePane: Pane = .left
     @State private var restoredTabs = false
-    @FocusState private var focus: Pane?
+    @State private var focus: Pane?
     @FocusState private var pathFocus: Pane?
     @State private var keyMonitor: Any?
     @State private var window: NSWindow?
@@ -734,7 +737,7 @@ private struct ShellView: View {
     }
 
     private func pane(_ title: String, model: PaneModel, pane: Pane) -> some View {
-        let isFocused = focus == pane || pathFocus == pane
+        let isFocused = (pathFocus ?? focus) == pane
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("\(title)\(isFocused ? " — Active" : "")").font(.headline)
@@ -762,91 +765,80 @@ private struct ShellView: View {
             }
             if model.loading { ProgressView(model.waiting ? "Waiting for previous listing to stop or finish…" : "Listing incomplete — loading…").padding(8) }
             if let error = model.error { Text(error).foregroundColor(.red).textSelection(.enabled).padding(8) }
-            List(model.items, selection: Binding(get: { model.selection }, set: { model.selection = $0; lastActive.record(pane); focus = pane })) { item in
-                HStack {
-                    Image(systemName: item.directory ? "folder" : "doc")
-                    Text(item.name)
+            PaneTable(
+                label: "\(title) pane", rows: model.items, order: model.rowOrder, selection: model.selection,
+                wantsFocus: focus == pane && pathFocus == nil,
+                onFocus: { focusPane(pane) },
+                onSelect: { model.selection = $0 },
+                onOpen: { item in
+                    model.selection = [item.id]
+                    model.activate(item)
+                },
+                onDrop: { urls in
+                    receive(into: model, openFolder: true) { $0(urls) }
+                },
+                buildMenu: { selected, menu, share in
+                    itemMenu(selected, in: model, pane: pane, menu: menu, share: share)
                 }
-                .tag(item.id)
-                .contentShape(Rectangle())
-                .onDrag { FinderTransfer.dragProvider(for: item.fileURL) }
-            }
-            .contextMenu(forSelectionType: Item.ID.self) { ids in
-                if !ids.isEmpty {
-                    itemMenu(model.items.filter { ids.contains($0.id) }, in: model, pane: pane)
-                }
-            } primaryAction: { ids in
-                guard ids.count == 1, let id = ids.first,
-                      let item = model.items.first(where: { $0.id == id }) else { return }
-                model.selection = [id]
-                model.activate(item)
-            }
-            .onDrop(of: [.fileURL], delegate: FinderDropTarget { providers in
-                receive(into: model, openFolder: true) { completion in
-                    FinderTransfer.readDrop(providers, completion: completion)
-                }
-            })
-            .focused($focus, equals: pane)
-            .accessibilityLabel("\(title) pane\(isFocused ? ", active" : "")")
+            )
         }
         .padding(.vertical, 8)
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(isFocused ? Color.accentColor : Color.clear, lineWidth: 3))
         .frame(minWidth: 250, maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    @ViewBuilder
-    private func itemMenu(_ selected: [Item], in model: PaneModel, pane: Pane) -> some View {
-        if let item = selected.first {
-            let destination = (pane == .left ? right : left).navigation.rawPath
-            if selected.count == 1 {
-                Button("Open") { model.activate(item) }
-                if item.isZIP {
-                    Button("Browse ZIP Contents…") { zipItem = item }
-                }
-                if !item.directory {
-                    Button("Open With…") { openWithItem = item }
-                    if String(data: item.path, encoding: .utf8) != nil {
-                        if LocalVideoInspector.supports(filename: item.name) {
-                            Button("Inspect Video Details…") { videoItem = item }
-                        }
-                        if item.fileURL.pathExtension.lowercased() == "txt" {
-                            Button("Convert Text to RTF…") { conversionItem = item }
-                        }
+    private func itemMenu(_ selected: [Item], in model: PaneModel, pane: Pane,
+                          menu: NSMenu, share: @escaping ([URL]) -> Void) {
+        guard let item = selected.first else { return }
+        let destination = (pane == .left ? right : left).navigation.rawPath
+        if selected.count == 1 {
+            menu.addAction("Open") { model.activate(item) }
+            if item.isZIP { menu.addAction("Browse ZIP Contents…") { zipItem = item } }
+            if !item.directory {
+                menu.addAction("Open With…") { openWithItem = item }
+                if String(data: item.path, encoding: .utf8) != nil {
+                    if LocalVideoInspector.supports(filename: item.name) {
+                        menu.addAction("Inspect Video Details…") { videoItem = item }
+                    }
+                    if item.fileURL.pathExtension.lowercased() == "txt" {
+                        menu.addAction("Convert Text to RTF…") { conversionItem = item }
                     }
                 }
             }
-            Button("Finder Tags…") {
-                finderTagSelection = FinderTagSelection(targets: selected.map {
-                    .init(id: $0.id, name: $0.name, file: $0.fileURL)
-                })
+        }
+        menu.addAction("Finder Tags…") {
+            finderTagSelection = FinderTagSelection(targets: selected.map {
+                .init(id: $0.id, name: $0.name, file: $0.fileURL)
+            })
+        }
+        menu.addAction("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting(selected.map(\.fileURL)) }
+        menu.addAction("Share…") { share(selected.map(\.fileURL)) }
+        menu.addAction("Copy") { copy(selected, from: model) }
+        menu.addItem(.separator())
+        if selected.count > 1 {
+            let regularFiles = !selected.contains { $0.directory }
+            menu.addAction("Rename \(selected.count) Files…", enabled: regularFiles) { renameFiles(selected, in: model) }
+            menu.addAction("Copy \(selected.count) Items to Other Pane…", enabled: regularFiles) {
+                transfer(selected, to: destination, kind: .copy)
             }
-            Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting(selected.map(\.fileURL)) }
-            ShareLink(items: selected.map(\.fileURL))
-            Button("Copy") { copy(selected, from: model) }
-            Divider()
-            if selected.count > 1 {
-                Button("Rename \(selected.count) Files…") { renameFiles(selected, in: model) }
-                    .disabled(selected.contains { $0.directory })
-                Button("Copy \(selected.count) Items to Other Pane…") { transfer(selected, to: destination, kind: .copy) }
-                    .disabled(selected.contains { $0.directory })
-                Button("Move \(selected.count) Items to Other Pane…") { transfer(selected, to: destination, kind: .move) }
-                    .disabled(model.navigation.rawPath == destination)
-            } else {
-                Button("Rename…") {
-                    fileAction = FileAction(kind: .rename, source: item.path,
-                                            destinationFolder: model.navigation.rawPath, initialName: item.rawName)
-                }
-                if !item.directory {
-                    Button("Copy to Other Pane…") {
-                        fileAction = FileAction(kind: .copy, source: item.path,
-                                                destinationFolder: destination, initialName: item.rawName)
-                    }
-                }
-                Button("Move to Other Pane…") {
-                    fileAction = FileAction(kind: .move, source: item.path,
-                                            destinationFolder: destination, initialName: item.rawName)
-                }
+            menu.addAction("Move \(selected.count) Items to Other Pane…", enabled: model.navigation.rawPath != destination) {
+                transfer(selected, to: destination, kind: .move)
             }
+            return
+        }
+        menu.addAction("Rename…") {
+            fileAction = FileAction(kind: .rename, source: item.path,
+                                    destinationFolder: model.navigation.rawPath, initialName: item.rawName)
+        }
+        if !item.directory {
+            menu.addAction("Copy to Other Pane…") {
+                fileAction = FileAction(kind: .copy, source: item.path,
+                                        destinationFolder: destination, initialName: item.rawName)
+            }
+        }
+        menu.addAction("Move to Other Pane…") {
+            fileAction = FileAction(kind: .move, source: item.path,
+                                    destinationFolder: destination, initialName: item.rawName)
         }
     }
 
@@ -870,18 +862,6 @@ private struct ShellView: View {
     private func transfer(_ items: [Item], to destination: Data, kind: FileTransfer.Kind) {
         let files = items.map { FinderTransfer.File(path: $0.path, name: $0.rawName) }
         fileTransfer = FileTransfer(files: files, destination: destination, kind: kind)
-    }
-}
-
-private struct FinderDropTarget: DropDelegate {
-    let receive: ([NSItemProvider]) -> Bool
-
-    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .copy) }
-
-    func performDrop(info: DropInfo) -> Bool {
-        let providers = info.itemProviders(for: [.fileURL])
-        guard !providers.isEmpty else { return false }
-        return receive(providers)
     }
 }
 

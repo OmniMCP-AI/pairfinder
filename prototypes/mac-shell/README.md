@@ -559,7 +559,24 @@ rebuilding rows and evaluating file context menus while entries arrived.
 PairFinder now coalesces row updates and builds context menus for the invoked
 selection. In the follow-up run, the first accessibility window appeared at
 1.547 seconds. The probe reached its timeout before it could measure a usable
-row or a scroll response. The macOS UI targets in issue #10 remain open.
+row or a scroll response.
+
+After switching the panes to reusable AppKit table rows, a probe on the same
+Mac used three cold processes and the same newly populated, cache-warm APFS
+fixture. It sent a folder-open event to the development bundle and measured
+from that request. Scrolling uses the native scrollbar and was confirmed by
+reading a different visible filename. Selection through accessibility returned
+exactly one selected row in all three trials.
+
+| Trial | First accessible window | First visible file | Scroll confirmed | All 100,000 rows |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 2.459 s | 2.541 s | 2.565 s | 3.951 s |
+| 2 | 1.261 s | 1.360 s | 1.369 s | 2.623 s |
+| 3 | 0.994 s | 1.064 s | 1.083 s | 2.203 s |
+
+These end-to-end trials include opening the app and locating the table through
+accessibility. The separate timing for opening a folder in an already running
+app and the real disconnected-share check remain open in issue #10.
 
 ## Exact duplicates benchmark
 
