@@ -278,7 +278,9 @@ on the clipboard. Shift-click or Command-click to select several rows for copyin
 Drag a row out of the pane to provide its file URL to the receiving app.
 
 Use Command-V or **Paste Files** with the receiving pane active to copy files or
-folders. Dropping files or multiple items opens the same review sheet.
+folders. **Copy to Other Pane…** in the row menu opens the transfer review for a
+folder or multi-item selection. Dropping files or multiple items opens the same
+review sheet.
 Choose **Skip** or **Keep both** for conflicts, then **Copy** to start or **Cancel**
 to close the review. Use **Stop After Current** to leave the rest of a running
 batch untouched. A drop with a single folder opens it in the receiving pane.
@@ -353,9 +355,10 @@ one tree per request and streams results.
 In a file pane, choose **Send To → Manage Destinations…** to save a local
 folder or an SSH folder. SSH destinations use an OpenSSH host alias, a remote
 account and an absolute remote folder. Choose a saved destination from a
-selection’s **Send To** menu. Local copies use the standard transfer review.
-For SSH, explicitly connect, then review and confirm each file. PairFinder uses
-the configured trusted host and stages each upload before it publishes the file.
+selection’s **Send To** menu. Local destinations accept files and folders through
+the standard transfer review. For SSH, select files, connect, then review and
+confirm each file. PairFinder uses the configured trusted host and stages each
+upload before it publishes the file.
 It skips conflicts and follows the remote filesystem’s access and capacity
 limits. Canceling the connection stops the current upload and leaves source
 files in place.
