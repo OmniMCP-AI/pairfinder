@@ -26,6 +26,10 @@ public struct ComparisonImage: Sendable {
     }
 
     func featurePrint() throws -> VNFeaturePrintObservation {
+        try Self.featurePrint(of: image)
+    }
+
+    static func featurePrint(of image: CGImage) throws -> VNFeaturePrintObservation {
         let request = VNGenerateImageFeaturePrintRequest()
         request.revision = VNGenerateImageFeaturePrintRequestRevision1
         request.imageCropAndScaleOption = .scaleFit

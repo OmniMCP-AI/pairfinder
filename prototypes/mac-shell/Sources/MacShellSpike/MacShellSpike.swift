@@ -303,6 +303,7 @@ private struct ShellView: View {
     @State private var textDiffWorker = ListingWorker()
     @StateObject private var imageOverlay = ImageOverlayModel()
     @State private var photoVariantReview: PhotoVariantReviewRequest?
+    @State private var videoVariantReview: VideoVariantReviewRequest?
     @State private var openWithItem: Item?
     @State private var zipItem: Item?
     @State private var videoItem: Item?
@@ -510,6 +511,9 @@ private struct ShellView: View {
         }
         .sheet(item: $photoVariantReview) { request in
             PhotoVariantReviewSheet(request: request)
+        }
+        .sheet(item: $videoVariantReview) { request in
+            VideoVariantReviewSheet(request: request)
         }
         .sheet(item: $duplicateRequest) { request in
             ExactDuplicatesSheet(request: request)
@@ -901,6 +905,12 @@ private struct ShellView: View {
         if selected.count > 1, !selected.contains(where: \.directory), model.smbHost == nil {
             menu.addAction("Review Photo Variants…") {
                 photoVariantReview = PhotoVariantReviewRequest(files: selected.map(\.fileURL))
+            }
+            if selected.count <= VideoVariantReview.maximumFiles,
+               selected.allSatisfy({ LocalVideoInspector.supports(filename: $0.name) }) {
+                menu.addAction("Review Video Variants…") {
+                    videoVariantReview = VideoVariantReviewRequest(files: selected.map(\.fileURL))
+                }
             }
         }
         menu.addAction("Finder Tags…") {
