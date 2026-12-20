@@ -1310,6 +1310,9 @@ measured selection and layout through accessibility controls.
   native fixture opened a test file in the existing default TextEdit app and
   cancelled an **Open With** review without changing the system default.
   Both **Open** and **Open With** reported the stale location after an external
-  rename and preserved the renamed file.
+  rename and preserved the renamed file. **Open With** also rechecks the file
+  identity captured when listing compatible apps. A replacement or a link
+  pointing at a different file needs a fresh selection. Ordinary edits to the
+  selected file remain eligible.
 
 The release evidence is tracked in [issue #5](https://github.com/OmniMCP-AI/pairfinder/issues/5).

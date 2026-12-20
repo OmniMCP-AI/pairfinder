@@ -116,7 +116,7 @@ private final class PaneModel: ObservableObject {
             let file = item.fileURL
             Task { @MainActor [weak self] in
                 do {
-                    try await Task.detached { try DesktopFileOpen.check(file) }.value
+                    _ = try await Task.detached { try DesktopFileOpen.check(file) }.value
                     guard self?.generation == request else { return }
                     _ = try await NSWorkspace.shared.open(file, configuration: .init())
                 } catch {
