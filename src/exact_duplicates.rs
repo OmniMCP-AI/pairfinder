@@ -251,6 +251,19 @@ mod platform {
             Ok(dir) => scanner.walk(dir, Path::new(""), 0, &mut sizes),
             Err(error) => record_error(scanner.report, Path::new(""), error.into()),
         }
+        if !scanner.stopped()
+            && scanner.report.limit.is_none()
+            && scanner.report.skipped.unavailable == 0
+            && scanner.review.as_ref().is_some_and(|paths| {
+                sizes.values().map(Vec::len).sum::<usize>() < paths.files.len()
+            })
+        {
+            record_error(
+                scanner.report,
+                Path::new(""),
+                io::Error::other("Some reviewed paths are missing or no longer eligible"),
+            );
+        }
         let mut sampled = BTreeMap::new();
         for (size, candidates) in sizes.into_iter().filter(|(_, files)| files.len() > 1) {
             if scanner.cancelled() {

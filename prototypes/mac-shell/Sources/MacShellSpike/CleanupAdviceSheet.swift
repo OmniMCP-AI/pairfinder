@@ -1,4 +1,3 @@
-import Darwin
 import PaneNavigation
 import SwiftUI
 
@@ -184,18 +183,22 @@ struct CleanupAdviceSheet: View {
     private func scan() {
         let paths = advice.recommendations.map { $0.item.path.joined(separator: "/") }
         let request = ScanRequest(device: identity.device, inode: identity.inode, paths: paths)
-        let pipe = Pipe()
-        let writer = pipe.fileHandleForWriting
-        guard let data = try? JSONEncoder().encode(request),
-              fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+        guard let data = try? JSONEncoder().encode(request) else {
             scanMessage = "Could not start duplicate verification."
             return
         }
+        let pipe = Pipe()
+        let writer = pipe.fileHandleForWriting
         scanning = true
         groups = []
         selected = []
         let executable = AdapterLocator.executable("pairfinder-duplicates", override: "PAIRFINDER_DUPLICATES")
-        worker.submit(executable: executable, arguments: [root, Data("--review".utf8)], input: pipe) { result in
+        worker.submit(executable: executable, arguments: [root, Data("--review".utf8)], input: pipe, onStart: {
+            DispatchQueue.global(qos: .utility).async {
+                try? writer.write(contentsOf: data)
+                try? writer.close()
+            }
+        }) { result in
             scanning = false
             do {
                 let report = try JSONDecoder().decode(ScanResult.self, from: result.get())
@@ -205,10 +208,6 @@ struct CleanupAdviceSheet: View {
             } catch {
                 scanMessage = "Duplicate verification unavailable. \(error.localizedDescription)"
             }
-        }
-        DispatchQueue.global(qos: .utility).async {
-            try? writer.write(contentsOf: data)
-            try? writer.close()
         }
     }
 }

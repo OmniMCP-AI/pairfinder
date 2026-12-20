@@ -155,4 +155,9 @@ fn scoped_review_verifies_only_included_files_in_the_reviewed_folder() {
     let replaced = find_review_duplicates(&root, &cancel, (identity.0, 0), &selected);
     assert!(!replaced.complete);
     assert!(replaced.groups.is_empty());
+
+    fs::remove_file(root.join("nested/copy")).unwrap();
+    let incomplete = find_review_duplicates(&root, &cancel, identity, &selected);
+    assert!(!incomplete.complete);
+    assert!(incomplete.groups.is_empty());
 }
