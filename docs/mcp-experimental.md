@@ -36,8 +36,9 @@ already blocked in the kernel can delay that exit.
 The filesystem checks observe a live tree. Changes between observations, transient
 moves restored before validation, and same-device mounts can evade these checks.
 The final check in the server handler does not cover the transport's subsequent
-delivery of the response. Different-device mount rejection still lacks coverage
-using an actual mount.
+delivery of the response. A local macOS check used a disposable mounted disk
+image under a granted root. The stdio host rejected a direct list request into
+that volume, and a search from the granted root returned none of its contents.
 
 The SDK tests exercise a subprocess over stdio for list, search, metadata preview,
 and revocation. They exercise cancellation using a controlled reader. Embedders

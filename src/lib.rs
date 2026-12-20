@@ -1,5 +1,8 @@
 //! Portable filesystem operations for PairFinder.
 
+#[cfg(unix)]
+pub mod disk_usage;
+pub mod exact_duplicates;
 pub mod folder_purpose;
 pub mod free_space;
 #[cfg(feature = "experimental-mcp")]

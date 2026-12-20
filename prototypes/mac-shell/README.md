@@ -14,7 +14,9 @@ Set `PAIRFINDER_LIST` to an absolute adapter path to run it elsewhere. Each pane
 has an editable path, back and forward history, parent, refresh and `/Volumes`
 buttons. Tab switches panes, arrows move through rows, Return or Command-O opens
 the selection, and Command-Left/Right, Command-Up and Command-R navigate or
-refresh the active pane. Double-click also opens a selection. Directory reads
+refresh the active pane. Command-L focuses its location field. Return opens the
+typed path, and Escape discards the edit and returns focus to the rows.
+Double-click also opens a selection. Directory reads
 run outside the UI process; failures appear in the affected pane. A newer request
 supersedes a slower result. Filenames that cannot be represented as UTF-8 are
 shown in hexadecimal; their original bytes are retained for opening and history.
@@ -52,8 +54,10 @@ signed records and editable files can suggest a client-handoff purpose.
 **Review and Remember…** opens the purpose editor for explicit approval.
 Browse the original and proposed trees independently. The review keeps signed
 and editable versions, marks draft archive candidates and leaves ambiguous
-files in place. It supports “Keep drafts under each customer” and “Group drafts
-together” as offline refinements. The proposed tree is a simulation. The review
+files in place. Select a proposed file and use **Keep selected file in place**
+to remove its move from the simulation. This choice survives the supported
+offline refinements, “Keep drafts under each customer” and “Group drafts
+together”. The proposed tree is a simulation. The review
 has no apply action and content Quick Look remains available in the file panes.
 Set `PAIRFINDER_CLEANING` to use a custom review adapter path.
 
@@ -112,6 +116,22 @@ the scan. Verification uses a live filesystem view and rejects detected
 changes. Closing or cancelling the sheet cancels its comparison worker.
 Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 
+Choose **Disk Usage** to scan the active pane's folder in a separate window.
+PairFinder shows regular-file sizes as allocated blocks and logical bytes.
+The treemap scales rectangles by the selected size, with **List** available
+for all entries, including folders with zero bytes. Click a folder to scan it
+within the original root. **Back** restores the previous results, and **Stop**
+keeps the subtotal already received. Coverage gaps show sample paths and count
+skipped entries, including directories on another volume. The scan skips
+symlinks, counts each hard-linked file at its first observed path, and reads
+metadata without opening file contents. Each drill starts its own hard-link
+accounting. Allocated bytes can differ from actual free space reclaimed on
+filesystems with shared blocks.
+
+Set `PAIRFINDER_DISK_USAGE` to use a custom adapter path. The adapter reads
+one tree per request and streams results. Comparing historical scans to
+attribute growth to subtrees is still open.
+
 Choose **SSH…**, enter an existing OpenSSH host alias and choose **Connect**.
 The browser starts in the remote login directory. Select a folder to open it, or
 use **Up** and **Refresh**. OpenSSH uses the configured account, identity, agent
@@ -136,6 +156,21 @@ exposes neither a no-follow open flag nor stable inode identity, so a live path
 can change between those operations and a same-metadata replacement or edit can
 go undetected. See the [SFTP v3 protocol draft](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-02).
 Set `PAIRFINDER_SFTP` to use a custom adapter path.
+
+Choose **Exact Duplicates…** to scan the active pane’s local folder and
+subfolders. The scan groups files by size and sampled content, then compares
+candidate matches byte for byte. The sheet reports potential and verified
+duplicate bytes, counting the logical bytes beyond one file per group. It
+shows up to 100 verified groups and eight paths per group. Use **Cancel** to
+close the sheet and stop the scan.
+
+The scan skips symbolic links, hard-linked files, Finder aliases, special
+files and entries on other volumes. It reports unavailable or changed entries
+and partial coverage when it reaches the limits of 250,000 entries, 64 directory
+levels or 32 GiB of content reads. The read-only scan uses a live filesystem.
+Set `PAIRFINDER_DUPLICATES` to use a custom adapter path. Run
+`target/debug/pairfinder-duplicates /absolute/path/to/folder` for the full JSON
+report.
 
 Choose **Recovery** in the toolbar, then select an existing private folder on
 the same volume as the file with no extended ACL. **Move File to Recovery…**
@@ -215,6 +250,23 @@ The fixture had just been created; caches were warm and were not cleared. These
 measurements exclude the UI and do not establish cold launch, scrollability,
 keyboard responsiveness, or disconnected-share behavior. The release build
 succeeded with a toolchain warning that debug-info stripping failed.
+
+## Exact duplicates benchmark
+
+With Rust 1.98.0 active, use these commands from the repository root to build
+the optimized scanner and run the fixture.
+
+```sh
+cargo build --release --bin pairfinder-duplicates
+python3 tests/benchmark_duplicates.py target/release/pairfinder-duplicates
+```
+
+The scanner took **7.204 seconds** in the initial run and **5.248 seconds**
+after integration on an Apple M4 with 24 GiB RAM, macOS 27.2.1 (26B131),
+local APFS SSD storage and a Rust 1.98.0 release build. The fixture creates
+100,000 files of 4,096 bytes across 100 subfolders and checks for 100 exact
+pairs and 100 same-sample decoys. Timing begins with the just-created fixture
+in a warm filesystem cache and includes process startup and JSON serialization.
 
 ## Initial spike evidence and provisional choice
 
