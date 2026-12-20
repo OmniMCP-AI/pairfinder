@@ -99,7 +99,7 @@ impl ReviewedRename {
     }
 }
 
-/// Edited moves awaiting approval of every exact destination in the live review.
+/// Edited changes awaiting approval of every exact destination and folder in the live review.
 pub struct ReviewedRenames {
     proposed: Vec<ProposedMove>,
     batch: Batch,
@@ -114,6 +114,10 @@ impl ReviewedRenames {
         &self.proposed
     }
 
+    pub fn proposed_folders(&self) -> &[Relative] {
+        &self.batch.explicit_folders
+    }
+
     pub fn apply(
         self,
         review_id: &str,
@@ -121,9 +125,21 @@ impl ReviewedRenames {
         destinations: &[impl AsRef<[String]>],
         journal: &Path,
     ) -> io::Result<Batch> {
+        self.apply_with_folders(review_id, selected, destinations, &[], journal)
+    }
+
+    pub fn apply_with_folders(
+        self,
+        review_id: &str,
+        selected: &[usize],
+        destinations: &[impl AsRef<[String]>],
+        folders: &[Relative],
+        journal: &Path,
+    ) -> io::Result<Batch> {
         if review_id != self.id()
             || selected.len() != self.proposed.len()
             || destinations.len() != self.proposed.len()
+            || folders != self.proposed_folders()
             || self.proposed.iter().zip(selected).zip(destinations).any(
                 |((step, id), destination)| {
                     step.id != *id || step.destination != destination.as_ref()
@@ -131,10 +147,10 @@ impl ReviewedRenames {
             )
         {
             return Err(failure(
-                "Approval must match the reviewed move destinations.",
+                "Approval must match the reviewed move destinations and folders.",
             ));
         }
-        self.batch.check_reviewed_moves(journal)?;
+        self.batch.check_reviewed_steps(journal)?;
         self.batch.apply(journal)
     }
 }
@@ -146,6 +162,8 @@ pub struct Batch {
     root: Vec<u8>,
     directories: Vec<Directory>,
     steps: Vec<Step>,
+    #[serde(skip)]
+    explicit_folders: Vec<Relative>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -298,10 +316,10 @@ impl Plan {
             .root
             .to_str()
             .ok_or_else(|| failure("The full review folder cannot be shown as UTF-8."))?;
-        let batch = self.prepare_batch(&BTreeSet::from([step.id]))?;
-        batch.check_reviewed_moves(journal)?;
+        let batch = self.prepare_batch(&BTreeSet::from([step.id]), vec![])?;
+        batch.check_reviewed_steps(journal)?;
         approve(root, step)?;
-        batch.check_reviewed_moves(journal)?;
+        batch.check_reviewed_steps(journal)?;
         batch.apply_guarded(journal, check)
     }
 
@@ -401,17 +419,55 @@ impl Plan {
 
     /// Preview exactly the selected moves, including those whose destinations stayed the same.
     pub fn review_destinations(
-        mut self,
+        self,
         moves: Vec<(usize, Relative)>,
         journal: &Path,
     ) -> io::Result<ReviewedRenames> {
+        self.review_changes(moves, vec![], journal)
+    }
+
+    /// Preview the selected moves and explicitly requested folder trees without writing to disk.
+    pub fn review_changes(
+        mut self,
+        moves: Vec<(usize, Relative)>,
+        folders: Vec<Relative>,
+        journal: &Path,
+    ) -> io::Result<ReviewedRenames> {
         if self.root.to_str().is_none() {
-            return Err(failure(
-                "The full move destination cannot be shown as UTF-8.",
-            ));
+            return Err(failure("The full destination cannot be shown as UTF-8."));
         }
-        if moves.is_empty() || moves.len() > MAX_SELECTED {
-            return Err(failure("Select between 1 and 100 reviewed moves."));
+        if !(1..=MAX_SELECTED).contains(&(moves.len() + folders.len())) {
+            return Err(failure("Select between 1 and 100 reviewed changes."));
+        }
+        let mut requested = BTreeSet::new();
+        let mut explicit_folders = Vec::new();
+        let mut included = BTreeSet::new();
+        for folder in &folders {
+            if folder.is_empty()
+                || folder.len() > MAX_SELECTED
+                || !folder.iter().all(|name| valid_edited_component(name))
+            {
+                return Err(failure("Enter valid relative folder names."));
+            }
+            if !requested.insert(folder) {
+                return Err(failure("Select each proposed folder exactly once."));
+            }
+            let relative = folder.iter().collect::<PathBuf>();
+            if is_excluded(&relative, &self.exclusions) {
+                return Err(failure("The proposed folder was left out of this review."));
+            }
+            protect(&self.root.join(relative), journal)?;
+            if self.folders.contains_key(folder) {
+                return Err(failure("The proposed folder already exists."));
+            }
+            for path in prefixes(folder).chain(std::iter::once(folder.as_slice())) {
+                if !self.folders.contains_key(path) && included.insert(path) {
+                    explicit_folders.push(path.to_vec());
+                    if explicit_folders.len() > MAX_SELECTED {
+                        return Err(failure("Review up to 100 new folders at a time."));
+                    }
+                }
+            }
         }
         let mut selected = BTreeSet::new();
         for (id, destination) in moves {
@@ -443,8 +499,8 @@ impl Plan {
                 .collect();
             step.destination = destination;
         }
-        let batch = self.prepare_batch(&selected)?;
-        batch.check_reviewed_moves(journal)?;
+        let batch = self.prepare_batch(&selected, explicit_folders)?;
+        batch.check_reviewed_steps(journal)?;
         let proposed = self
             .moves
             .into_iter()
@@ -466,10 +522,14 @@ impl Plan {
             return Err(failure("Approval must select reviewed steps exactly once."));
         }
         protect(&self.root, journal)?;
-        self.prepare_batch(&unique)?.apply(journal)
+        self.prepare_batch(&unique, vec![])?.apply(journal)
     }
 
-    fn prepare_batch(&self, selected: &BTreeSet<usize>) -> io::Result<Batch> {
+    fn prepare_batch(
+        &self,
+        selected: &BTreeSet<usize>,
+        explicit_folders: Vec<Relative>,
+    ) -> io::Result<Batch> {
         let id = format!(
             "{:020}-{}",
             SystemTime::now()
@@ -484,17 +544,20 @@ impl Plan {
             root: self.root.as_os_str().as_bytes().to_vec(),
             directories: vec![],
             steps: vec![],
+            explicit_folders: vec![],
         };
+        for path in &explicit_folders {
+            for dir in prefixes(path).chain(std::iter::once(path.as_slice())) {
+                batch.track_directory(dir, &self.folders);
+            }
+            batch
+                .steps
+                .push(Step::pending(Action::Create { path: path.clone() }));
+        }
+        batch.explicit_folders = explicit_folders;
         for step in self.moves.iter().filter(|step| selected.contains(&step.id)) {
             for path in prefixes(&step.source).chain(prefixes(&step.destination)) {
-                if batch.directory(path).is_none() {
-                    let state = self.folders.get(path).cloned();
-                    batch.directories.push(Directory {
-                        path: path.to_vec(),
-                        created: state.is_none(),
-                        state,
-                    });
-                }
+                batch.track_directory(path, &self.folders);
             }
             for path in &step.creates {
                 if !batch.steps.iter().any(
@@ -826,6 +889,17 @@ impl Batch {
         self.directories.iter().find(|dir| dir.path == path)
     }
 
+    fn track_directory(&mut self, path: &[String], reviewed: &BTreeMap<Relative, FileState>) {
+        if self.directory(path).is_none() {
+            let state = reviewed.get(path).cloned();
+            self.directories.push(Directory {
+                path: path.to_vec(),
+                created: state.is_none(),
+                state,
+            });
+        }
+    }
+
     fn save(&self, journal: &OperationJournal, replace: bool) -> io::Result<()> {
         journal.save_named(&record_name(&self.id)?, self, replace)
     }
@@ -886,16 +960,21 @@ impl Batch {
         Ok(())
     }
 
-    fn check_reviewed_moves(&self, journal: &Path) -> io::Result<()> {
+    fn check_reviewed_steps(&self, journal: &Path) -> io::Result<()> {
         protect(&self.root(), journal)?;
         let mut folders = BTreeSet::new();
         let mut new_folders = BTreeSet::new();
         for dir in &self.directories {
             let key = folded(&dir.path);
             if dir.created && !new_folders.insert(key.clone()) {
-                return Err(failure("Reviewed moves have conflicting folder names."));
+                return Err(failure("Reviewed changes have conflicting folder names."));
             }
             folders.insert(key);
+        }
+        for path in &self.explicit_folders {
+            // The first absent directory in each chain must still be available.
+            // Its descendants cannot exist until it has been created.
+            self.locate(path, true)?;
         }
         let mut destinations = BTreeSet::new();
         for step in &self.steps {
@@ -965,7 +1044,7 @@ impl Batch {
         match &self.steps[index].action {
             Action::Create { path } => {
                 let path = path.clone();
-                if !self.steps.iter().any(|step| step.status == Outcome::Pending
+                if !self.explicit_folders.contains(&path) && !self.steps.iter().any(|step| step.status == Outcome::Pending
                     && matches!(&step.action, Action::Move { destination, .. } if destination.starts_with(&path))) {
                     return Err(failure("The selected files no longer need this folder."));
                 }

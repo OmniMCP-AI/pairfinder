@@ -213,7 +213,7 @@ struct SpringCleaningSheet: View {
         }
         .sheet(item: $approval, onDismiss: approvalSheetClosed) { review in
             CleaningPlanSheet(review: review, destinationPreview: $destinationPreview, checkingDestinations: $checkingDestinations,
-                reviewDestinations: { moves in reviewDestinations(review, moves: moves) },
+                reviewDestinations: { edits in reviewDestinations(review, edits: edits) },
                 apply: { selection in apply(review, selection: selection) }
             )
         }
@@ -615,16 +615,16 @@ struct SpringCleaningSheet: View {
     private var hasProposedChanges: Bool {
         guard let report else { return false }
         let projection = draft.project(root: request.root, report: report)
-        return !projection.blocked && (!projection.moves.isEmpty || !projection.tags.isEmpty)
+        return !projection.blocked && (!projection.moves.isEmpty || !projection.tags.isEmpty || !projection.creatableFolders.isEmpty)
     }
 
     private func reviewChanges() {
         guard let report, let plan = report.plan, approvalPipe != nil else { return }
         let projection = draft.project(root: request.root, report: report)
-        guard !projection.blocked, !projection.moves.isEmpty || !projection.tags.isEmpty else { return }
+        guard !projection.blocked, !projection.moves.isEmpty || !projection.tags.isEmpty || !projection.creatableFolders.isEmpty else { return }
         cancelModelRefinement()
         approval = CleaningApproval(id: reviewID, root: plan.rootDisplay, moves: projection.moves, tags: projection.tags,
-                                    revisedMoves: projection.revisedMoves, draftRevision: draftRevision)
+                                    folders: projection.creatableFolders, revisedMoves: projection.revisedMoves, draftRevision: draftRevision)
     }
 
     private func reviewArchive(_ source: CleaningPreviewSource, at index: Int) {
@@ -651,14 +651,16 @@ struct SpringCleaningSheet: View {
         if !batchRunning, checkingDestinations || destinationPreview != nil { load() }
     }
 
-    private func reviewDestinations(_ review: CleaningApproval, moves: [CleaningDestinationRequest.Move]) {
+    private func reviewDestinations(_ review: CleaningApproval, edits: CleaningDestinationRequest) {
         let eligible = Set(review.moves.map(\.id))
+        let folders = Set(review.folders.map(CleaningDraft.pathID))
         guard review.id == reviewID, review.draftRevision == draftRevision, !batchRunning, !checkingDestinations, destinationPreview == nil,
-              !moves.isEmpty, moves.count <= 100, moves.allSatisfy({ eligible.contains($0.id) }),
+              (1...100).contains(edits.moves.count + edits.folders.count),
+              edits.moves.allSatisfy({ eligible.contains($0.id) }),
+              edits.folders.allSatisfy({ folders.contains(CleaningDraft.pathID($0)) }),
               let pipe = approvalPipe else { return }
         do {
-            let request = CleaningDestinationRequest(moves: moves)
-            try pipe.fileHandleForWriting.write(contentsOf: request.message())
+            try pipe.fileHandleForWriting.write(contentsOf: edits.message())
             checkingDestinations = true
         } catch {
             cancelReview()
@@ -672,7 +674,8 @@ struct SpringCleaningSheet: View {
         if let destinationPreview {
             let checked = destinationPreview.selection
             guard selection.reviewID == checked.reviewID, selection.selected == checked.selected,
-                  selection.destinations?.map(CleaningDraft.pathID) == checked.destinations?.map(CleaningDraft.pathID) else { return }
+                  selection.destinations?.map(CleaningDraft.pathID) == checked.destinations?.map(CleaningDraft.pathID),
+                  selection.folders?.map(CleaningDraft.pathID) == checked.folders?.map(CleaningDraft.pathID) else { return }
         } else if !review.revisedMoves.isDisjoint(with: selection.selected) {
             return
         }
@@ -783,7 +786,7 @@ struct SpringCleaningSheet: View {
                     checkingDestinations = false
                 } catch {
                     cancelReview()
-                    self.error = "Unable to review the edited destinations. \(error.localizedDescription)"
+                    self.error = "Unable to review the edited changes. \(error.localizedDescription)"
                 }
             }
         }) { result in

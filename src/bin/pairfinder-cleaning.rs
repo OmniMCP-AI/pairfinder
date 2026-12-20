@@ -118,7 +118,7 @@ fn run() -> io::Result<()> {
             plan,
         };
         print_json(&preview)?;
-        if !preview.plan.moves.is_empty() || !preview.plan.tags.is_empty() {
+        if preview.plan.unavailable.is_none() {
             return finish_review(preview.plan, &journal, || {
                 let protection = read_folder_memory(&root, purpose_storage.as_deref())?
                     .map(|memory| memory.protected_draft_folders)
@@ -187,19 +187,28 @@ fn finish_review(
         struct MovePreview<'a> {
             id: &'a str,
             proposed_moves: &'a [ProposedMove],
+            proposed_folders: &'a [Vec<String>],
         }
         print_json(&MovePreview {
             id: revised.id(),
             proposed_moves: revised.proposed(),
+            proposed_folders: revised.proposed_folders(),
         })?;
         match read_request(&stdin, deadline, false)? {
             Some(ReviewRequest::ApproveRenames {
                 selected,
                 destinations,
+                folders,
                 review_id,
             }) => {
                 check_folder_memory()?;
-                print_json(&revised.apply(&review_id, &selected, &destinations, journal)?)
+                print_json(&revised.apply_with_folders(
+                    &review_id,
+                    &selected,
+                    &destinations,
+                    &folders,
+                    journal,
+                )?)
             }
             None => Ok(()),
             _ => Err(invalid_approval()),
@@ -243,12 +252,13 @@ fn finish_review(
                 journal,
             )?,
         ),
-        Some(ReviewRequest::Moves { moves }) => finish_moves(
-            plan.review_destinations(
+        Some(ReviewRequest::Moves { moves, folders }) => finish_moves(
+            plan.review_changes(
                 moves
                     .into_iter()
                     .map(|step| (step.id, step.destination))
                     .collect(),
+                folders,
                 journal,
             )?,
         ),
@@ -269,10 +279,14 @@ enum ReviewRequest {
     },
     Moves {
         moves: Vec<MoveDestination>,
+        #[serde(default)]
+        folders: Vec<Vec<String>>,
     },
     ApproveRenames {
         selected: Vec<usize>,
         destinations: Vec<Vec<String>>,
+        #[serde(default)]
+        folders: Vec<Vec<String>>,
         review_id: String,
     },
     ApproveRename {
