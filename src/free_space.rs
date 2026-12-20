@@ -185,6 +185,12 @@ impl Monitor {
         if interval < 2 * DAY || first.free <= last.free {
             return Status::Normal;
         }
+        if recent
+            .iter()
+            .any(|reading| last.at - reading.at >= 2 * DAY && reading.free == last.free)
+        {
+            return Status::Normal;
+        }
         let consumed = first.free - last.free;
         for pair in recent.windows(2) {
             let elapsed = pair[1].at - pair[0].at;

@@ -394,6 +394,26 @@ private struct ShellView: View {
                     .frame(minWidth: 220, idealWidth: 320, maxWidth: 500)
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let warning = space.warningMessage {
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        Label(warning, systemImage: "exclamationmark.circle")
+                            .font(.callout)
+                            .lineLimit(2)
+                        Spacer()
+                        Button("Review Free Space") {
+                            space.selectWarningVolume()
+                            openWindow(id: "free-space")
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    Divider()
+                }
+                .background(.bar)
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let field = browserPreferences.selectionDurationField, field.isEnabled {
                 VStack(spacing: 0) {

@@ -299,14 +299,17 @@ reveal the item in Finder, or open the system share menu. The app chooser
 queries Launch Services and leaves the system default unchanged.
 
 Choose **Inspect Video Details…** from an MP4, M4V or MOV row. The sheet shows
-the chosen executable and why it was selected. Choose **Inspect** to read
-duration and resolution from the local clip. PairFinder searches `PATH`
+the chosen executable and why it was selected. Expand **Command Details** to
+see the exact arguments. Choose **Inspect** to read duration and resolution from
+the local clip. PairFinder searches `PATH`
 and standard package-manager paths for `ffprobe`. The macOS Spotlight command
 `mdls` can supply those properties for indexed files. Choose a preferred tool
 or **Unix tools only** to exclude Spotlight. If an explicit preference cannot
 be used, select an available alternative in the sheet. Inspection requires a
 downloaded file on a local volume and times out after five seconds.
-Installation is managed outside PairFinder.
+**Offline only** is on by default. When ffprobe is unavailable, turn it off to
+show **Get ffprobe…** and confirm before opening the FFmpeg download page in your
+browser. Complete installation outside PairFinder.
 
 Use **Teach Interface…** to add a status field for the total duration of selected
 videos. Select a mix of files in the active pane, then describe the field or paste

@@ -83,13 +83,20 @@ final class SpaceModel: ObservableObject {
     }
 
     var selected: Volume? { volumes.first { $0.id == selectedID } }
-    var warning: Bool { volumes.contains(where: \.warning) }
-    var message: String {
-        if let error { return error }
+    var warning: Bool { warningMessage != nil }
+
+    var warningMessage: String? {
         let warnings = volumes.filter(\.warning)
         if warnings.count > 1 { return "Free-space warnings on \(warnings.count) volumes" }
-        if let volume = warnings.first { return "\(volume.name) — \(volume.message)" }
-        return volumes.first?.message ?? "Checking volumes…"
+        return warnings.first.map { "\($0.name) — \($0.message)" }
+    }
+
+    var message: String { error ?? warningMessage ?? volumes.first?.message ?? "Checking volumes…" }
+
+    func selectWarningVolume() {
+        if selected?.warning != true, let volume = volumes.first(where: \.warning) {
+            selectedID = volume.id
+        }
     }
 
     var canAdd: Bool { selections.count < 31 }

@@ -11,7 +11,7 @@ func require(_ condition: @autoclosure () -> Bool, _ message: String) throws {
 }
 
 func run() async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("video inspection \(UUID())")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: folder) }
     let video = folder.appendingPathComponent("selected clip $value.mp4")
@@ -27,6 +27,9 @@ func run() async throws {
     guard let command = selection.command else { throw CheckFailure(message: "No ffprobe discovered") }
     try require(command.path == executable.path, "Installed tool should be discovered without registration")
     try require(selection.alternatives.map(\.tool) == [.spotlight], "The local alternative should be available")
+    try require(selection.installation == nil, "An installed ffprobe should need no installation offer")
+    try require(command.arguments(for: video).suffix(2) == ["-i", video.path],
+                "Command details should show the selected filename as a single argument")
     let details = try inspector.inspect(video, using: command)
     try require(details.duration == 2.5, "Unexpected duration")
     try require(details.width == 640 && details.height == 360, "Unexpected resolution")
@@ -106,6 +109,20 @@ func run() async throws {
     let cancelledPID = try pid_t(String(contentsOf: pidFile, encoding: .utf8))
     try require(cancelledPID.map { kill($0, 0) == -1 && errno == ESRCH } == true, "Cancelled CLI process survived")
 
+    try Data("fixture".utf8).write(to: video)
+    let replacement = folder.appendingPathComponent("replacement probe")
+    try FileManager.default.copyItem(at: source, to: replacement)
+    try FileManager.default.removeItem(at: executable)
+    try FileManager.default.createSymbolicLink(at: executable, withDestinationURL: replacement)
+    var staleFailure: String?
+    do {
+        _ = try inspector.inspect(video, using: command)
+    } catch {
+        staleFailure = error.localizedDescription
+    }
+    try require(staleFailure == "ffprobe changed or is no longer executable. Choose the tool again.",
+                "Inspection should reject a changed executable with an actionable message")
+
     try FileManager.default.removeItem(at: executable)
     try Data("nonexecutable".utf8).write(to: executable)
     let unavailable = inspector.resolve(preferred: .ffprobe, unixOnly: false)
@@ -115,6 +132,17 @@ func run() async throws {
                 "A non-executable ffprobe should be ignored")
     try require(inspector.resolve(preferred: nil, unixOnly: false).command == spotlightCommand,
                 "Automatic selection should use Spotlight when ffprobe is missing")
+
+    let offline = inspector.resolve(preferred: .ffprobe, unixOnly: false, offlineOnly: true)
+    try require(offline.command == nil && offline.alternatives == [spotlightCommand],
+                "Offline-only should preserve allowed installed tools")
+    try require(offline.installation == .blockedOffline && offline.installation?.guide(confirmed: true) == nil,
+                "Offline-only should prevent the external installation handoff even after confirmation")
+    let online = inspector.resolve(preferred: .ffprobe, unixOnly: false, offlineOnly: false)
+    try require(online.installation?.guide(confirmed: false) == nil,
+                "Declining installation should leave no external action to perform")
+    try require(online.installation?.guide(confirmed: true)?.absoluteString == "https://ffmpeg.org/download.html",
+                "Confirming installation should offer the official FFmpeg download page")
 }
 
 func runFixture() throws {

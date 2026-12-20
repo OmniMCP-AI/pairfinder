@@ -8,9 +8,10 @@ owns scheduling and must avoid filling the 256-reading limit with bursts.
 
 The monitor holds at most 32 volumes and 256 samples per volume. Capacity changes reset that
 volume's baseline. A forecast needs at least three readings spanning two days, no gap over two
-days, a reading no more than two days old, no rebound, and no interval consuming more than
-three times the overall average rate. It uses at most seven days of history and returns observed
-duration, net consumption and estimated seconds to the reserve. These conservative thresholds
+days, a reading no more than two days old, no rebound, no two-day plateau before the latest
+reading, and no interval consuming more than three times the overall average rate. It uses at
+most seven days of history and returns observed duration, net consumption and estimated seconds
+to the reserve. These conservative thresholds
 are heuristics, not a guarantee. A low-reserve reading takes precedence over a forecast.
 
 `save` and `load` serialize settings and history to a caller-provided stream; the app must store
@@ -31,8 +32,9 @@ A later complete scan of that folder compares allocated and logical bytes with
 the saved baseline. Use **Clear Scan History** in Disk Usage to forget those
 folder baselines.
 
-The **Free Space** toolbar icon signals a warning on any monitored volume. The window shows
-each volume's available space, warning and forecast evidence. Reserve, snooze, alert enablement
+When space needs attention, the browser shows a single notice for the monitored volumes.
+**Review Free Space** opens the Free Space window with a warned volume selected. The window
+shows each volume's available space, warning and forecast evidence. Reserve, snooze, alert enablement
 and clear history apply to all monitored volumes. The app stores history locally under
 Application Support. Windows share one monitor and combine refreshes during a request. The
 history keeps the latest observation per hour, and the state adapter saves all volume readings
@@ -65,8 +67,10 @@ The comparison uses volume readings, which include unrelated activity. Choose th
 Recovery option when applicable to show that those file contents still occupy space on the source
 volume.
 
-On a disposable APFS volume, an 8,388,608-byte logical candidate moved into
-PairFinder Recovery. The two volume readings differed by 4,096 free bytes.
-The comparison treated the candidate as retained in same-volume Recovery,
-and restoring it returned the original bytes. The observed delta includes
-filesystem activity and is separate from the candidate estimate.
+On a disposable APFS volume, a low-reserve warning left the reviewed folder
+and Recovery untouched. Moving an 8,388,608-byte logical candidate into
+PairFinder Recovery raised the observed free count from 258,461,696 to
+258,465,792 bytes. The comparison treated the candidate as retained in
+same-volume Recovery, and restoring it returned the original bytes. The
+original folder approval became invalid when a different directory replaced
+the folder at the same path.
