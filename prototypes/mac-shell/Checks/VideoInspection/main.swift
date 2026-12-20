@@ -143,6 +143,25 @@ func run() async throws {
                 "Declining installation should leave no external action to perform")
     try require(online.installation?.guide(confirmed: true)?.absoluteString == "https://ffmpeg.org/download.html",
                 "Confirming installation should offer the official FFmpeg download page")
+
+    let brew = folder.appendingPathComponent("package manager's brew")
+    try FileManager.default.copyItem(at: source, to: brew)
+    let withHomebrew = LocalVideoInspector(searchPath: folder.path, standardDirectories: [],
+                                           spotlightDirectory: folder.path, homebrewExecutables: [brew.path])
+    let install = withHomebrew.resolve(preferred: .ffprobe, unixOnly: true, offlineOnly: false)
+    guard case .homebrew(let review) = install.installation else {
+        throw CheckFailure(message: "An installed package manager should offer to install missing ffprobe")
+    }
+    try require(withHomebrew.approvedHomebrewArguments(reviewing: review, confirmed: false, offlineOnly: false) == nil,
+                "Declining the package manager review should offer no command to launch")
+    try require(withHomebrew.approvedHomebrewArguments(reviewing: review, confirmed: true, offlineOnly: true) == nil,
+                "Switching to Offline only should invalidate the package manager review")
+    try require(withHomebrew.approvedHomebrewArguments(reviewing: review, confirmed: true, offlineOnly: false)
+                == [brew.path, "install", "ffmpeg"],
+                "Approval should launch only the selected package, with a literal package manager path")
+    _ = try FileManager.default.replaceItemAt(brew, withItemAt: replacement)
+    try require(withHomebrew.approvedHomebrewArguments(reviewing: review, confirmed: true, offlineOnly: false) == nil,
+                "A replacement package manager should require renewed review")
 }
 
 func runFixture() throws {

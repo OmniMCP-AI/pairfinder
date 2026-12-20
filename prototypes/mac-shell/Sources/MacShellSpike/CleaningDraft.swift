@@ -11,7 +11,7 @@ struct CleaningDraft {
         let source: [String]
         let revision: CleaningReport.Entry.Revision
         let proposal: [String]?
-        let change: Change
+        var change: Change
     }
 
     private struct Scope: Equatable {
@@ -93,6 +93,49 @@ struct CleaningDraft {
         var update = try scopedSnapshot(root: root, report: report)
         guard !update.folders.contains(where: { Self.pathID($0) == Self.pathID(path) }) else { return }
         update.folders.append(path)
+        save(update)
+    }
+
+    mutating func relocateFolder(_ source: [String], to destination: [String], root: Data, report: CleaningReport) throws {
+        try validate(destination)
+        var update = try scopedSnapshot(root: root, report: report)
+        let sourceID = Self.pathID(source)
+        guard update.folders.contains(where: { Self.pathID($0) == sourceID }) else {
+            throw InvalidEdit(message: "Select an explicitly proposed folder to edit.")
+        }
+        guard sourceID != Self.pathID(destination) else { return }
+        let foldedSource = source.map { $0.lowercased() }
+        let foldedDestination = destination.map { $0.lowercased() }
+        if destination.count > source.count && foldedDestination.starts(with: foldedSource) {
+            throw InvalidEdit(message: "Choose a destination outside the proposed folder.")
+        }
+
+        func relocated(_ path: [String]) -> [String]? {
+            guard Self.pathID(path).starts(with: sourceID) else { return nil }
+            return destination + path.dropFirst(source.count)
+        }
+
+        guard !update.folders.contains(where: {
+            relocated($0) == nil && $0.map { $0.lowercased() }.starts(with: foldedDestination)
+        }) else {
+            throw InvalidEdit(message: "A different proposed folder already uses that destination.")
+        }
+        update.folders = update.folders.map { relocated($0) ?? $0 }
+        for (key, var edit) in update.edits {
+            guard case .destination(let path) = edit.change,
+                  path.count > source.count, let target = relocated(path) else { continue }
+            edit.change = .destination(target)
+            update.edits[key] = edit
+        }
+
+        // Suggestions carried with the folder become explicit edits tied to the same originals.
+        let entries = Dictionary(report.entries.map { ($0.pathBytes, $0) }, uniquingKeysWith: { first, _ in first })
+        for move in report.plan?.moves ?? [] {
+            let key = Self.pathID(move.source)
+            guard update.edits[key] == nil, move.destination.count > source.count, let target = relocated(move.destination),
+                  let entry = entries[key], let revision = entry.revision else { continue }
+            update.edits[key] = Edit(source: entry.path, revision: revision, proposal: entry.proposed, change: .destination(target))
+        }
         save(update)
     }
 

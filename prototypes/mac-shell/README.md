@@ -434,8 +434,11 @@ or **Unix tools only** to exclude Spotlight. If an explicit preference cannot
 be used, select an available alternative in the sheet. Inspection requires a
 downloaded file on a local volume and times out after five seconds.
 **Offline only** is on by default. When ffprobe is unavailable, turn it off to
-show **Get ffprobe…** and confirm before opening the FFmpeg download page in your
-browser. Complete installation outside PairFinder.
+show **Get ffprobe…**. If Homebrew is installed in a standard location, review
+the command and choose **Install in Terminal**. Homebrew shows its progress and
+may download or update packages. Return to PairFinder to check whether ffprobe
+is available. You can instead confirm **Open FFmpeg Website** to install it
+another way. [Homebrew's FFmpeg package](https://formulae.brew.sh/formula/ffmpeg)
 
 Use **Teach Interface…** to add a status field for the total duration of selected
 videos. Select a mix of files in the active pane, then describe the field or paste
