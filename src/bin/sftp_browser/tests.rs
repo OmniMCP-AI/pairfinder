@@ -101,7 +101,6 @@ async fn openssh_uses_configured_identity_and_requires_a_known_host() {
         "hostname unused.invalid",
         "user fixture-user",
         "batchmode yes",
-        "stricthostkeychecking true",
         "forwardagent no",
         "clearallforwardings yes",
     ] {
@@ -110,6 +109,10 @@ async fn openssh_uses_configured_identity_and_requires_a_known_host() {
             "Missing OpenSSH option {line}"
         );
     }
+    assert!(effective.lines().any(|line| matches!(
+        line,
+        "stricthostkeychecking true" | "stricthostkeychecking yes"
+    )));
     assert!(!effective.contains("remotecommand pwd"));
     assert!(ssh_command("-oProxyCommand=anything").is_err());
     assert!(ssh_command("other@host").is_err());
