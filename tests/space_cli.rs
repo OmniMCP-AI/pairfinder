@@ -318,3 +318,37 @@ fn a_quick_remount_and_opt_out_both_discard_previous_evidence() {
         "No low-space warning"
     );
 }
+
+#[test]
+fn a_warning_retires_after_space_levels_off_or_recovers_without_touching_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("space.json");
+    let downloads = dir.path().join("Downloads");
+    fs::create_dir(&downloads).unwrap();
+    let document = downloads.join("keep.txt");
+    fs::write(&document, b"keep my contents").unwrap();
+
+    for (day, free) in [30, 28, 26, 24, 22, 22, 22, 25, 9, 9, 9]
+        .into_iter()
+        .enumerate()
+    {
+        let result = batch(
+            &state,
+            day as u64 * DAY,
+            json!({"observations": {"startup": counters(100, free)}}),
+        );
+        let notice = &result["volumes"]["startup"];
+        match day {
+            4 => assert_eq!(
+                notice["message"],
+                "8.0 GB consumed in 4.0 days; reserve reached in about 6.0 days"
+            ),
+            6 | 7 => assert_eq!(notice["warning"], false, "day {day}: {notice}"),
+            10 => assert_eq!(notice["message"], "Free space is below your reserve"),
+            _ => {}
+        }
+    }
+
+    assert_eq!(fs::read(document).unwrap(), b"keep my contents");
+    assert_eq!(fs::read_dir(&downloads).unwrap().count(), 1);
+}
