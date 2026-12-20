@@ -28,6 +28,17 @@ private struct ArchivePreview: Decodable {
 
 private struct ArchiveReceipt: Decodable {
     let package: String
+    let retirement: String?
+    let retirementOriginal: String?
+
+    enum CodingKeys: String, CodingKey {
+        case package, retirement
+        case retirementOriginal = "retirement_original"
+    }
+}
+
+private struct ArchiveRetirement: Decodable {
+    let id: String
 }
 
 private struct ArchiveMatch: Decodable, Identifiable {
@@ -65,6 +76,7 @@ private struct ArchiveRestore: Decodable {
 
 struct ColdStorageSheet: View {
     let request: ColdStorageRequest
+    @Binding var recoveryFolder: Data?
     var didWrite: () -> Void
 
     private enum Mode: String, CaseIterable, Identifiable {
@@ -83,6 +95,9 @@ struct ColdStorageSheet: View {
     @State private var mode = Mode.create
     @State private var destination: Data?
     @State private var preview: ArchivePreview?
+    @State private var receipt: ArchiveReceipt?
+    @State private var reviewingRetirement = false
+    @State private var retiredID: String?
     @State private var query = ""
     @State private var matches: ArchiveSearch?
     @State private var selected: ArchiveMatch.Key?
@@ -121,6 +136,7 @@ struct ColdStorageSheet: View {
             notice = nil
             error = nil
             restoreTarget = nil
+            reviewingRetirement = false
             if newMode == .browse { search() }
         }
         .onDisappear {
@@ -158,9 +174,53 @@ struct ColdStorageSheet: View {
                     }
                     Button("Create Verified Archive") { create(preview) }
                         .disabled(progress != nil)
+                } else if let receipt {
+                    retirementView(receipt)
+                    Spacer()
                 } else {
                     Spacer()
                 }
+            }
+        }
+    }
+
+    private func retirementView(_ receipt: ArchiveReceipt) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Verified archive saved at \(receipt.package).")
+                .textSelection(.enabled)
+            if let retiredID {
+                Text("Original moved to Recovery. Restore it from Recovery using ID \(retiredID).")
+                    .textSelection(.enabled)
+                if let recoveryFolder {
+                    Text("Recovery folder  \(display(recoveryFolder))").textSelection(.enabled)
+                }
+            } else if let approval = receipt.retirement, let original = receipt.retirementOriginal {
+                if reviewingRetirement {
+                    Text("Original to move  \(original)").textSelection(.enabled)
+                    if let recoveryFolder {
+                        Text("Recovery folder  \(display(recoveryFolder))").textSelection(.enabled)
+                    }
+                    Text("You can restore the original from Recovery. The move keeps its contents on this volume and reclaims no file space.")
+                    HStack {
+                        Button("Choose Recovery Folder…") {
+                            chooseFolder("Choose a private Recovery folder on the original’s volume", canCreate: false) {
+                                recoveryFolder = $0
+                            }
+                        }
+                        Button("Cancel Review") { reviewingRetirement = false }
+                        Button("Move Original to Recovery") {
+                            if let recoveryFolder { retire(approval, to: recoveryFolder) }
+                        }
+                        .disabled(recoveryFolder == nil)
+                    }
+                    .disabled(progress != nil)
+                } else {
+                    Text("The original remains in place.")
+                    Button("Review Original Retirement…") { reviewingRetirement = true }
+                        .disabled(progress != nil)
+                }
+            } else {
+                Text("Originals remain in place.")
             }
         }
     }
@@ -212,11 +272,12 @@ struct ColdStorageSheet: View {
         String(decoding: path, as: UTF8.self)
     }
 
-    private func chooseFolder(_ title: String, completion: @escaping (Data) -> Void) {
+    private func chooseFolder(_ title: String, canCreate: Bool = true, completion: @escaping (Data) -> Void) {
         let panel = NSOpenPanel()
         panel.title = title
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
+        panel.canCreateDirectories = canCreate
         panel.resolvesAliases = false
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
@@ -271,6 +332,9 @@ struct ColdStorageSheet: View {
 
     private func review(_ folder: Data) {
         preview = nil
+        receipt = nil
+        retiredID = nil
+        reviewingRetirement = false
         do {
             let catalog = try catalogURL()
             try prepareCatalog(catalog, destination: folder)
@@ -291,7 +355,21 @@ struct ColdStorageSheet: View {
             submit([Data(action.utf8), request.source, destination, Data(catalog.path.utf8),
                     Data(approved.approval.utf8)] + request.selectionArguments,
                    progress: "Copying and verifying archive…", writing: true) { (receipt: ArchiveReceipt) in
-                notice = "Verified archive saved at \(receipt.package). Originals remain in place."
+                self.receipt = receipt
+                didWrite()
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func retire(_ approval: String, to recovery: Data) {
+        do {
+            let journal = try FileOperations.journalURL()
+            let storage = journal.deletingLastPathComponent().appendingPathComponent("PairFinder", isDirectory: true)
+            submit([Data("retire".utf8), recovery, Data(approval.utf8),
+                    Data(journal.path.utf8), Data(storage.path.utf8)],
+                   progress: "Rechecking the archive and original…", writing: true) { (result: ArchiveRetirement) in
+                retiredID = result.id
+                reviewingRetirement = false
                 didWrite()
             }
         } catch { self.error = error.localizedDescription }

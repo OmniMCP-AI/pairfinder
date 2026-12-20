@@ -548,7 +548,7 @@ private struct ShellView: View {
             }
         }
         .sheet(item: $cleaningRequest) { request in
-            SpringCleaningSheet(request: request, worker: cleaningWorker, onChange: {
+            SpringCleaningSheet(request: request, worker: cleaningWorker, recoveryFolder: $recoveryFolder, onChange: {
                 left.reload()
                 right.reload()
                 space.sample()
@@ -600,7 +600,7 @@ private struct ShellView: View {
             DocumentRevisionsSheet(request: request)
         }
         .sheet(item: $archiveRequest) { request in
-            ColdStorageSheet(request: request) {
+            ColdStorageSheet(request: request, recoveryFolder: $recoveryFolder) {
                 left.reload()
                 right.reload()
                 space.sample()

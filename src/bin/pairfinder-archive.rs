@@ -3,6 +3,8 @@ mod local_destination;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn main() {
+    use pairfinder_core::operation_journal::protect_journal_path;
+    use pairfinder_core::recovery::{AmbiguousOutcome, Recovery};
     use pairfinder_core::{archive, CollisionPolicy};
     use std::ffi::OsString;
     use std::io::{self, Write};
@@ -13,14 +15,17 @@ fn main() {
   pairfinder-archive create SOURCE_FOLDER ARCHIVE_FOLDER CATALOG_FOLDER APPROVAL NAME...
   pairfinder-archive preview-file SOURCE_FOLDER ARCHIVE_FOLDER CATALOG_FOLDER PATH REVIEW_JSON
   pairfinder-archive create-file SOURCE_FOLDER ARCHIVE_FOLDER CATALOG_FOLDER APPROVAL PATH REVIEW_JSON
+  pairfinder-archive retire RECOVERY_FOLDER RETIREMENT_JSON [PROTECTED_PATH...]
   pairfinder-archive search CATALOG_FOLDER QUERY
   pairfinder-archive restore CATALOG_FOLDER VERSION ITEM DESTINATION_FOLDER NAME skip|keep-both
 
 Folder paths must be absolute and already exist. Select immediate children of SOURCE_FOLDER.
 For preview-file and create-file, PATH is the relative file path from Spring Cleaning and
 REVIEW_JSON contains its root_identity, preview_stamp and size.
-Copy the approval string from the reviewed preview. Choose a local catalog folder that stays
-available when the archive is disconnected. Restore ITEM is a relative path from search results.";
+Copy the approval string from the reviewed preview. Retire requires the retirement receipt from
+create and separate approval of the original and the private same-volume Recovery folder.
+Choose a catalog folder that stays available when the archive is disconnected.
+Restore ITEM is a relative path from search results.";
 
     fn writable(path: &OsString) -> io::Result<PathBuf> {
         let canonical = Path::new(path).canonicalize()?;
@@ -35,6 +40,15 @@ available when the archive is disconnected. Restore ITEM is a relative path from
         value
             .to_str()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Expected UTF-8."))
+    }
+
+    fn receipt(archive: archive::Archive) -> io::Result<serde_json::Value> {
+        let mut report = serde_json::to_value(&archive)?;
+        if let Some(retirement) = archive.retirement {
+            report["retirement_original"] = serde_json::to_value(retirement.original()?)?;
+            report["retirement"] = serde_json::to_value(serde_json::to_string(&retirement)?)?;
+        }
+        Ok(report)
     }
 
     fn run(args: &[OsString]) -> io::Result<serde_json::Value> {
@@ -52,7 +66,7 @@ available when the archive is disconnected. Restore ITEM is a relative path from
             [action, source, destination, catalog, approval, names @ ..] if action == "create" => {
                 writable(destination)?;
                 writable(catalog)?;
-                serde_json::to_value(archive::create(
+                receipt(archive::create(
                     Path::new(source),
                     Path::new(destination),
                     Path::new(catalog),
@@ -76,7 +90,7 @@ available when the archive is disconnected. Restore ITEM is a relative path from
             {
                 writable(destination)?;
                 writable(catalog)?;
-                serde_json::to_value(archive::create_reviewed_file(
+                receipt(archive::create_reviewed_file(
                     Path::new(source),
                     Path::new(destination),
                     Path::new(catalog),
@@ -84,6 +98,18 @@ available when the archive is disconnected. Restore ITEM is a relative path from
                     Path::new(path),
                     &serde_json::from_str(string(reviewed)?)?,
                 )?)?
+            }
+            [action, recovery, approval, protected @ ..] if action == "retire" => {
+                let approval: archive::Retirement = serde_json::from_str(string(approval)?)?;
+                let original = approval.original()?;
+                local_destination::mutable_path(&original)?;
+                writable(recovery)?;
+                for location in protected {
+                    protect_journal_path(Path::new(location), &original)?;
+                    protect_journal_path(Path::new(location), Path::new(recovery))?;
+                }
+                let id = approval.retire(&Recovery::open(recovery)?)?;
+                serde_json::json!({ "id": id })
             }
             [action, catalog, query] if action == "search" => {
                 serde_json::to_value(archive::search(Path::new(catalog), string(query)?)?)?
@@ -125,7 +151,10 @@ available when the archive is disconnected. Restore ITEM is a relative path from
     });
     if let Err(error) = result {
         eprintln!("{error}");
-        std::process::exit(1);
+        let ambiguous = error
+            .get_ref()
+            .is_some_and(|cause| cause.is::<AmbiguousOutcome>());
+        std::process::exit(if ambiguous { 2 } else { 1 });
     }
 }
 

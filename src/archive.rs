@@ -1,6 +1,7 @@
 //! Verified, separately versioned file-tree copies and their local catalog.
-//! Use paths under the caller's control. The source is a live tree, never modified here.
+//! Archive creation and restore leave the source in place. Retirement is separate.
 
+use crate::recovery::Recovery;
 use crate::spring_cleaning::{open_local_root, PreviewStamp, RootIdentity};
 use crate::{candidate_path, CollisionPolicy};
 use rustix::fs::{self as at, Dir, FileType, Mode, OFlags, RenameFlags};
@@ -41,6 +42,8 @@ pub struct Preview {
     pub destination: PathBuf,
     pub entries: Vec<Entry>,
     pub approval: String,
+    #[serde(skip)]
+    original: Option<(PathBuf, FileStamp)>,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +98,24 @@ pub struct Archive {
     pub created_at: u64,
     format: u32,
     pub entries: Vec<Entry>,
+    #[serde(skip)]
+    pub retirement: Option<Retirement>,
+}
+
+/// A separate review may authorize moving this one verified original into Recovery.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retirement {
+    source: PathBuf,
+    source_identity: Identity,
+    entry: Entry,
+    original_stamp: FileStamp,
+    package: PathBuf,
+    archive_folder_identity: Identity,
+    package_identity: Identity,
+    archived_stamp: FileStamp,
+    manifest_stamp: FileStamp,
+    catalog: PathBuf,
+    catalog_identity: Identity,
 }
 
 #[derive(Debug, Serialize)]
@@ -123,7 +144,7 @@ pub enum RestoreOutcome {
 struct Directory {
     path: PathBuf,
     handle: File,
-    identity: (u64, u64),
+    identity: Identity,
 }
 
 impl Directory {
@@ -155,11 +176,14 @@ impl Directory {
     }
 }
 
-fn identity(metadata: &Metadata) -> (u64, u64) {
+type Identity = (u64, u64);
+type FileStamp = (u64, u64, u64, i64, i64, i64, i64);
+
+fn identity(metadata: &Metadata) -> Identity {
     (metadata.dev(), metadata.ino())
 }
 
-fn stamp(metadata: &Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
+fn stamp(metadata: &Metadata) -> FileStamp {
     (
         metadata.dev(),
         metadata.ino(),
@@ -264,6 +288,28 @@ fn hash(file: &mut File) -> io::Result<(u64, String)> {
     Ok((size, format!("{:x}", hash.finalize())))
 }
 
+fn check_stamp(file: &File, expected: FileStamp, message: &str) -> io::Result<()> {
+    let meta = file.metadata()?;
+    if !meta.is_file() || stamp(&meta) != expected {
+        return Err(io::Error::other(message));
+    }
+    Ok(())
+}
+
+fn verify_file(
+    file: &File,
+    expected: FileStamp,
+    contents: &Contents,
+    message: &str,
+) -> io::Result<()> {
+    check_stamp(file, expected, message)?;
+    let (size, sha256) = hash(&mut file.try_clone()?)?;
+    if contents != &(Contents::File { size, sha256 }) {
+        return Err(io::Error::other(message));
+    }
+    check_stamp(file, expected, message)
+}
+
 fn scan(
     parent: &File,
     path: &Path,
@@ -320,6 +366,20 @@ fn prepare(
     selection: Selection<'_>,
 ) -> io::Result<Preview> {
     disjoint(&destination.path, &catalog.path)?;
+    let single = match selection {
+        Selection::Children([path]) => Some(path.as_path()),
+        Selection::ReviewedFile { path, .. } => Some(path),
+        _ => None,
+    };
+    let original = match single {
+        Some(path) if source.identity.0 != destination.identity.0 => {
+            let metadata = open_relative(&source.handle, path)?.metadata()?;
+            metadata
+                .is_file()
+                .then(|| (path.to_owned(), stamp(&metadata)))
+        }
+        _ => None,
+    };
     let mut entries = BTreeMap::new();
     match selection {
         Selection::Children(selected) => {
@@ -376,6 +436,13 @@ fn prepare(
     source.recheck()?;
     destination.recheck()?;
     catalog.recheck()?;
+    if let Some((path, expected)) = &original {
+        check_stamp(
+            &open_relative(&source.handle, path)?,
+            *expected,
+            "The original changed. Review a new archive preview.",
+        )?;
+    }
     let entries: Vec<Entry> = entries
         .into_iter()
         .map(|(path, contents)| Entry { path, contents })
@@ -389,6 +456,7 @@ fn prepare(
         &catalog.path,
         catalog.identity,
         &entries,
+        &original,
     ))?;
     if approval.len() as u64 > MAX_MANIFEST_BYTES / 2 {
         return Err(invalid(
@@ -400,6 +468,7 @@ fn prepare(
         destination: destination.path.clone(),
         entries,
         approval: format!("{:x}", Sha256::digest(&approval)),
+        original,
     })
 }
 
@@ -532,7 +601,7 @@ fn create_selection(
             "The selection or destination changed while copying. Review a new preview.",
         ));
     }
-    let archive = Archive {
+    let mut archive = Archive {
         id,
         package,
         source: preview.source,
@@ -542,11 +611,37 @@ fn create_selection(
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs(),
+        retirement: None,
     };
     let bytes = serde_json::to_vec(&archive)?;
     let mut manifest = File::create_new(stage.path().join(MANIFEST))?;
     manifest.write_all(&bytes)?;
     manifest.sync_all()?;
+    if let Some((path, original_stamp)) = preview.original {
+        let entry = archive.entries.iter().find(|entry| entry.path == path);
+        if let Some(
+            entry @ Entry {
+                contents: Contents::File { .. },
+                ..
+            },
+        ) = entry
+        {
+            let archived_file = open_relative(&staged.handle, &Path::new("files").join(path))?;
+            archive.retirement = Some(Retirement {
+                source: source.path.clone(),
+                source_identity: source.identity,
+                entry: entry.clone(),
+                original_stamp,
+                package: archive.package.clone(),
+                archive_folder_identity: destination.identity,
+                package_identity: staged.identity,
+                archived_stamp: stamp(&archived_file.metadata()?),
+                manifest_stamp: stamp(&manifest.metadata()?),
+                catalog: catalog.path.clone(),
+                catalog_identity: catalog.identity,
+            });
+        }
+    }
     staged.handle.sync_all()?;
     let mut record = tempfile::NamedTempFile::new_in(&catalog.path)?;
     record.write_all(&bytes)?;
@@ -677,7 +772,10 @@ fn valid_id(id: &str) -> bool {
 }
 
 fn load_archive(root: &File, name: &OsStr) -> io::Result<Archive> {
-    let file = open_entry(root, name)?;
+    decode_archive(open_entry(root, name)?)
+}
+
+fn decode_archive(file: File) -> io::Result<Archive> {
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
         return Err(invalid("Invalid archive verification record."));
@@ -715,6 +813,141 @@ fn load_archive(root: &File, name: &OsStr) -> io::Result<Archive> {
         }
     }
     Ok(archive)
+}
+
+impl Retirement {
+    pub fn original(&self) -> io::Result<PathBuf> {
+        if !self.source.is_absolute() || !valid_path(&self.entry.path) {
+            return Err(invalid("Invalid original path in retirement receipt."));
+        }
+        Ok(self.source.join(&self.entry.path))
+    }
+
+    /// Reverify the exact archived copy and the original before a same-volume Recovery move.
+    pub fn retire(&self, recovery: &Recovery) -> io::Result<String> {
+        const ORIGINAL_CHANGED: &str = "The original changed since the archive was verified.";
+        const ARCHIVE_CHANGED: &str =
+            "Archive content or verification data changed since creation.";
+
+        let original = self.original()?;
+        let id = self
+            .package
+            .file_name()
+            .and_then(OsStr::to_str)
+            .filter(|id| valid_id(id))
+            .ok_or_else(|| invalid("Invalid retirement archive version."))?;
+        let source = Directory::open(&self.source)?;
+        let archive_folder = Directory::open(self.package.parent().unwrap()).map_err(|error| {
+            io::Error::other(format!(
+                "Reconnect the archive at {}: {error}",
+                self.package.display()
+            ))
+        })?;
+        let catalog = Directory::open(&self.catalog)?;
+        if source.identity != self.source_identity {
+            return Err(io::Error::other(ORIGINAL_CHANGED));
+        }
+        if source.identity.0 == archive_folder.identity.0 {
+            return Err(invalid(
+                "Retirement requires an archive on a separate volume.",
+            ));
+        }
+        if archive_folder.identity != self.archive_folder_identity
+            || catalog.identity != self.catalog_identity
+        {
+            return Err(io::Error::other(ARCHIVE_CHANGED));
+        }
+
+        let package = || {
+            let folder = open_relative(&archive_folder.handle, Path::new(id)).map_err(|error| {
+                io::Error::other(format!(
+                    "Cannot open archive at {}: {error}",
+                    self.package.display()
+                ))
+            })?;
+            let meta = folder.metadata()?;
+            if !meta.is_dir() || identity(&meta) != self.package_identity {
+                return Err(io::Error::other(ARCHIVE_CHANGED));
+            }
+            Ok(folder)
+        };
+        package()?;
+        disjoint(&original, &self.package)?;
+        disjoint(recovery.root(), &self.package)?;
+        disjoint(recovery.root(), &catalog.path)?;
+        let payload = Path::new("files").join(&self.entry.path);
+        let parent_path = self.entry.path.parent().unwrap();
+        let record_name = format!("{id}.json");
+        recovery.move_file_checked(&original, |parent, file| {
+            let package_handle = package()?;
+            let manifest = open_relative(&package_handle, Path::new(MANIFEST))?;
+            check_stamp(&manifest, self.manifest_stamp, ARCHIVE_CHANGED)?;
+            let archive = decode_archive(manifest)?;
+            let record = open_relative(&catalog.handle, Path::new(&record_name))?;
+            let record_stamp = stamp(&record.metadata()?);
+            if archive.id != id
+                || archive.source != self.source
+                || archive.package != self.package
+                || !archive.entries.contains(&self.entry)
+                || archive
+                    .entries
+                    .iter()
+                    .filter(|entry| matches!(entry.contents, Contents::File { .. }))
+                    .count()
+                    != 1
+                || archive != decode_archive(record)?
+            {
+                return Err(io::Error::other(ARCHIVE_CHANGED));
+            }
+            verify_file(
+                &open_relative(&package_handle, &payload)?,
+                self.archived_stamp,
+                &self.entry.contents,
+                ARCHIVE_CHANGED,
+            )?;
+            verify_file(
+                file,
+                self.original_stamp,
+                &self.entry.contents,
+                ORIGINAL_CHANGED,
+            )?;
+
+            // Check the live names again after reading the two files. Recovery
+            // calls this check immediately before its exclusive rename as well.
+            archive_folder.recheck()?;
+            catalog.recheck()?;
+            source.recheck()?;
+            let current_package = package()?;
+            check_stamp(
+                &open_relative(&current_package, &payload)?,
+                self.archived_stamp,
+                ARCHIVE_CHANGED,
+            )?;
+            check_stamp(
+                &open_relative(&current_package, Path::new(MANIFEST))?,
+                self.manifest_stamp,
+                ARCHIVE_CHANGED,
+            )?;
+            check_stamp(
+                &open_relative(&catalog.handle, Path::new(&record_name))?,
+                record_stamp,
+                ARCHIVE_CHANGED,
+            )?;
+            let current_parent = if parent_path.as_os_str().is_empty() {
+                source.handle.try_clone()?
+            } else {
+                open_relative(&source.handle, parent_path)?
+            };
+            if identity(&current_parent.metadata()?) != identity(&parent.metadata()?) {
+                return Err(io::Error::other(ORIGINAL_CHANGED));
+            }
+            check_stamp(
+                &open_relative(&source.handle, &self.entry.path)?,
+                self.original_stamp,
+                ORIGINAL_CHANGED,
+            )
+        })
+    }
 }
 
 pub fn search(catalog: &Path, query: &str) -> io::Result<SearchReport> {
