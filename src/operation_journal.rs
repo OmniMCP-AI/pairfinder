@@ -539,8 +539,47 @@ impl OperationJournal {
                 directory: stage.directory.as_fd(),
                 entry: FileState::of(&fstat(&staged)?)?,
                 tree: None,
+                revalidate: None,
             },
             cancelled,
+        )
+    }
+
+    /// Write a regular-file copy into a private stage and publish it without replacement.
+    /// Revalidate the reviewed source and the opened destination folder before publication.
+    pub fn write_file_copy(
+        &self,
+        source: &Path,
+        destination: &Path,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+        revalidate: impl Fn(&File) -> io::Result<()>,
+    ) -> io::Result<CopyOutcome> {
+        self.protect(source)?;
+        self.protect(destination)?;
+        let (parent, name) = split_open(destination)?;
+        revalidate(&parent)?;
+        match statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => return Ok(CopyOutcome::Skipped(destination.to_path_buf())),
+            Err(Errno::NOENT) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let stage = Stage::new(&parent)?;
+        let mut staged = stage.create_data()?;
+        write(&mut staged)?;
+        staged.sync_all()?;
+        publish_copy(
+            Some(self),
+            source,
+            destination,
+            CollisionPolicy::Skip,
+            &parent,
+            StagedCopy {
+                directory: stage.directory.as_fd(),
+                entry: FileState::of(&fstat(&staged)?)?,
+                tree: None,
+                revalidate: Some(&revalidate),
+            },
+            None,
         )
     }
 
@@ -898,6 +937,7 @@ struct StagedCopy<'a> {
     directory: BorrowedFd<'a>,
     entry: FileState,
     tree: Option<[u8; 32]>,
+    revalidate: Option<&'a dyn Fn(&File) -> io::Result<()>>,
 }
 
 fn publish_copy(
@@ -948,6 +988,9 @@ fn publish_copy(
         };
         let publish = check_directory(parent_path, &parent_identity).and_then(|()| {
             check_copy_cancelled(cancelled)?;
+            if let Some(revalidate) = staged.revalidate {
+                revalidate(parent)?;
+            }
             renameat_with(
                 staged.directory,
                 "data",
