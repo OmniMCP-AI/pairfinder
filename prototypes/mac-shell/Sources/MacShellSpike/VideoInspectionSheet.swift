@@ -1,10 +1,15 @@
+import AppKit
 import PaneNavigation
 import SwiftUI
 
 struct VideoInspectionSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @AppStorage("videoInspector") private var preferredTool = ""
     @AppStorage("videoInspectorUnixOnly") private var unixOnly = false
+    @AppStorage("videoInspectorOfflineOnly") private var offlineOnly = true
+    @State private var lastSelection: LocalVideoInspector.Selection?
+    @State private var confirmsInstallation = false
     @State private var request: LocalVideoInspector.Command?
     @State private var attempted: LocalVideoInspector.Command?
     @State private var details: LocalVideoInspector.Details?
@@ -14,7 +19,8 @@ struct VideoInspectionSheet: View {
     private let inspector = LocalVideoInspector()
 
     var body: some View {
-        let selection = inspector.resolve(preferred: LocalVideoInspector.Tool(rawValue: preferredTool), unixOnly: unixOnly)
+        let selection = lastSelection ?? resolve()
+        let commands = [selection.command].compactMap { $0 } + selection.alternatives
         VStack(alignment: .leading, spacing: 12) {
             Text("Video Details").font(.headline)
             Text(file.lastPathComponent).textSelection(.enabled)
@@ -27,6 +33,8 @@ struct VideoInspectionSheet: View {
                 }
                 Toggle("Unix tools only", isOn: $unixOnly)
                     .help("Allow ffprobe and exclude the macOS Spotlight index.")
+                Toggle("Offline only", isOn: $offlineOnly)
+                    .help("Keep inspection local and prevent opening online installation options.")
             }
             .disabled(request != nil)
 
@@ -41,6 +49,22 @@ struct VideoInspectionSheet: View {
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
             }
+            if !commands.isEmpty {
+                DisclosureGroup("Command Details") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(commands, id: \.tool) { command in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(command.tool.name)
+                                Text(command.executablePath)
+                                Text(command.arguments(for: file).debugDescription)
+                            }
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+            }
             if request != nil {
                 ProgressView("Inspecting…").controlSize(.small)
             } else if let details {
@@ -48,6 +72,17 @@ struct VideoInspectionSheet: View {
                 LabeledContent("Resolution", value: "\(details.width) × \(details.height)")
             } else if let failure {
                 Text(failure).foregroundStyle(.red).textSelection(.enabled)
+            }
+
+            switch selection.installation {
+            case .blockedOffline:
+                Text("ffprobe is unavailable. Turn off Offline only to open installation options.")
+                    .foregroundStyle(.secondary)
+            case .available:
+                Button("Get ffprobe…") { confirmsInstallation = true }
+                    .disabled(request != nil)
+            case nil:
+                EmptyView()
             }
 
             HStack {
@@ -66,11 +101,22 @@ struct VideoInspectionSheet: View {
         }
         .padding()
         .frame(width: 480)
-        .onChange(of: preferredTool) { _ in
-            if request == nil { clearResult() }
+        .onChange(of: preferredTool) { _ in refreshPreferences() }
+        .onChange(of: unixOnly) { _ in refreshPreferences() }
+        .onChange(of: offlineOnly) { _ in refreshPreferences() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            lastSelection = resolve()
         }
-        .onChange(of: unixOnly) { _ in
-            if request == nil { clearResult() }
+        .alert("Open ffprobe installation options?", isPresented: $confirmsInstallation) {
+            Button("Cancel", role: .cancel) {}
+            Button("Open FFmpeg Website") {
+                guard let guide = resolve().installation?.guide(confirmed: true) else { return }
+                openURL(guide) { accepted in
+                    if !accepted { failure = "Could not open the FFmpeg website." }
+                }
+            }
+        } message: {
+            Text("Your browser will open the FFmpeg download page. Choose how to install ffprobe there.")
         }
         .task(id: request?.path) {
             guard let request else { return }
@@ -87,8 +133,21 @@ struct VideoInspectionSheet: View {
             } catch {
                 if !Task.isCancelled { failure = error.localizedDescription }
             }
-            if !Task.isCancelled { self.request = nil }
+            if !Task.isCancelled {
+                lastSelection = resolve()
+                self.request = nil
+            }
         }
+    }
+
+    private func resolve() -> LocalVideoInspector.Selection {
+        inspector.resolve(preferred: LocalVideoInspector.Tool(rawValue: preferredTool),
+                          unixOnly: unixOnly, offlineOnly: offlineOnly)
+    }
+
+    private func refreshPreferences() {
+        lastSelection = resolve()
+        if request == nil { clearResult() }
     }
 
     private func start(_ command: LocalVideoInspector.Command) {

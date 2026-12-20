@@ -16,17 +16,19 @@ struct SelectionDurationReadout: View {
 
     @AppStorage("videoInspector") private var preferredTool = ""
     @AppStorage("videoInspectorUnixOnly") private var unixOnly = false
+    @AppStorage("videoInspectorOfflineOnly") private var offlineOnly = true
     @State private var result: (Request, SelectionVideoDuration.Report)?
 
     private struct Request: Hashable {
         let selection: SelectionDurationInput
         let preferred: LocalVideoInspector.Tool?
         let unixOnly: Bool
+        let offlineOnly: Bool
     }
 
     var body: some View {
         let request = Request(selection: selection, preferred: LocalVideoInspector.Tool(rawValue: preferredTool),
-                              unixOnly: unixOnly)
+                              unixOnly: unixOnly, offlineOnly: offlineOnly)
         let report = result.flatMap { $0.0 == request ? $0.1 : nil }
         VStack(alignment: .leading, spacing: 6) {
             LabeledContent(label, value: summary(report))
@@ -48,7 +50,7 @@ struct SelectionDurationReadout: View {
                 if !showsSampleDetails { try await Task.sleep(for: .milliseconds(200)) }
                 let work = Task.detached(priority: .userInitiated) {
                     try SelectionVideoDuration.inspect(request.selection.samples, preferred: request.preferred,
-                                                       unixOnly: request.unixOnly)
+                                                       unixOnly: request.unixOnly, offlineOnly: request.offlineOnly)
                 }
                 let report = try await withTaskCancellationHandler {
                     try await work.value

@@ -43,11 +43,11 @@ public enum SelectionVideoDuration {
     }
 
     public static func inspect(
-        _ samples: [Sample], preferred: LocalVideoInspector.Tool?, unixOnly: Bool,
+        _ samples: [Sample], preferred: LocalVideoInspector.Tool?, unixOnly: Bool, offlineOnly: Bool = true,
         with inspector: LocalVideoInspector = LocalVideoInspector()
     ) throws -> Report {
         try Task.checkCancellation()
-        let selection = inspector.resolve(preferred: preferred, unixOnly: unixOnly)
+        let selection = inspector.resolve(preferred: preferred, unixOnly: unixOnly, offlineOnly: offlineOnly)
         let entries = try samples.prefix(limit).map { sample -> Entry in
             try Task.checkCancellation()
             guard let file = sample.file, LocalVideoInspector.supports(file: file) else {
