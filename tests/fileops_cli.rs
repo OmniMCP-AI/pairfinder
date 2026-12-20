@@ -92,6 +92,69 @@ fn cancelling_at_the_copy_entry_point_preserves_the_original_and_allows_a_retry(
 }
 
 #[test]
+fn cancelling_a_folder_copy_preserves_completed_batch_steps() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    fs::write(root.join("first"), b"completed data")?;
+    fs::create_dir_all(root.join("folder/nested"))?;
+    fs::write(root.join("folder/nested/file"), b"source data")?;
+    fs::create_dir(root.join("output"))?;
+    let batch = "3489aebb-f742-4c0d-9866-a3eba91eafc4";
+    let completed = journal_command(
+        root,
+        &[
+            "--batch",
+            batch,
+            "0",
+            "copy",
+            "--skip",
+            "first",
+            "output/first",
+        ],
+    )?;
+    assert!(completed.status.success(), "{:?}", completed.stderr);
+
+    let (reader, mut writer) = UnixStream::pair()?;
+    writer.write_all(&[1])?;
+    let cancelled = Command::new(env!("CARGO_BIN_EXE_pairfinder-fileops"))
+        .current_dir(root)
+        .args([
+            "--journal",
+            "history",
+            "--batch",
+            batch,
+            "1",
+            "copy",
+            "--cancel-stdin",
+            "--skip",
+            "folder",
+            "output/folder",
+        ])
+        .stdin(OwnedFd::from(reader))
+        .output()?;
+    assert!(
+        cancelled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cancelled.stderr)
+    );
+    let outcome: serde_json::Value = serde_json::from_slice(&cancelled.stdout)?;
+    assert_eq!(outcome["status"], "cancelled");
+    assert_eq!(fs::read(root.join("folder/nested/file"))?, b"source data");
+    assert_eq!(fs::read(root.join("output/first"))?, b"completed data");
+    assert_eq!(fs::read_dir(root.join("output"))?.count(), 1);
+
+    let history = journal_command(root, &["history"])?;
+    let entries: Vec<serde_json::Value> = serde_json::from_slice(&history.stdout)?;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["status"], "ready");
+    assert_eq!(
+        entries[0]["batch"],
+        serde_json::json!({"id": batch, "step": 0})
+    );
+    Ok(())
+}
+
+#[test]
 fn move_reports_keep_both_and_discloses_no_undo() -> io::Result<()> {
     let tree = tempfile::tempdir()?;
     fs::write(tree.path().join("draft"), b"draft")?;

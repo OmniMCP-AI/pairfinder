@@ -27,19 +27,20 @@ struct FileTransfer: Identifiable {
 
 @MainActor
 final class FileActionBatch: ObservableObject {
-    enum Phase { case ready, running, stopping, finished }
+    enum Phase { case ready, running, stopping, cancelling, finished }
 
     @Published private(set) var phase = Phase.ready
     @Published private(set) var messages: [String] = []
     private let worker = ListingWorker()
     private let journal: URL?
     private let id = UUID()
+    private var cancelInput: Pipe?
 
     init(journal: URL? = nil) {
         self.journal = journal
     }
 
-    var isRunning: Bool { phase == .running || phase == .stopping }
+    var isRunning: Bool { phase == .running || phase == .stopping || phase == .cancelling }
 
     func start(_ actions: [FileAction], keepBoth: Bool, recordUndo: Bool, onFinished: @escaping () -> Void) {
         guard phase == .ready, !actions.isEmpty else { return }
@@ -51,6 +52,17 @@ final class FileActionBatch: ObservableObject {
         if phase == .running { phase = .stopping }
     }
 
+    func cancelBatch() {
+        guard phase == .running else { return }
+        guard let cancelInput else {
+            stopAfterCurrent()
+            return
+        }
+        phase = .cancelling
+        // Keep the writer open so requests made before the helper starts are delivered too.
+        try? cancelInput.fileHandleForWriting.write(contentsOf: Data([1]))
+    }
+
     private func process(_ actions: [FileAction], keepBoth: Bool, recordUndo: Bool, onFinished: @escaping () -> Void) {
         guard phase == .running, messages.count < actions.count else {
             phase = .finished
@@ -58,11 +70,16 @@ final class FileActionBatch: ObservableObject {
             return
         }
         let action = actions[messages.count]
+        cancelInput = action.kind == .copy ? Pipe() : nil
         action.submit(name: action.initialName, keepBoth: keepBoth, recordUndo: recordUndo, journal: journal,
-                      batch: (id, messages.count), on: worker) { result in
+                      batch: (id, messages.count), cancelInput: cancelInput, on: worker) { result in
+            try? self.cancelInput?.fileHandleForWriting.close()
+            self.cancelInput = nil
             let requested = FileAction.display(action.initialName)
             let name = action.source.map { FileAction.display($0) } ?? requested
             switch result {
+            case .success(let response) where response.status == "cancelled":
+                self.messages.append("Cancelled \(name)")
             case .success(let response):
                 let status = action.kind == .rename && response.status == "moved" ? "Renamed" : response.status.capitalized
                 let item = action.source == nil ? response.displayPath : "\(name) → \(response.displayPath)"
@@ -86,11 +103,21 @@ struct FileActionBatchProgress: View {
         if batch.isRunning {
             ProgressView(value: Double(batch.messages.count), total: Double(total)) {
                 let current = min(total, batch.messages.count + 1)
-                Text(batch.phase == .stopping ? "Stopping after the current item…" : "Processing item \(current) of \(total)…")
+                switch batch.phase {
+                case .cancelling: Text("Cancelling the current copy…")
+                case .stopping: Text("Stopping after the current item…")
+                default: Text("Processing item \(current) of \(total)…")
+                }
+            }
+            if batch.phase == .cancelling {
+                Text("An unresponsive drive or share can delay cancellation.")
+                    .foregroundStyle(.secondary)
             }
         } else if batch.phase == .finished {
             let remaining = total - batch.messages.count
-            Text(remaining > 0 ? "Stopped. \(remaining) items were not processed." : "Processed all \(total) items. See results above.")
+            if remaining > 0 {
+                Text("\(remaining) \(remaining == 1 ? "item was" : "items were") not processed.")
+            }
         }
     }
 }
@@ -121,13 +148,12 @@ struct FileTransferSheet: View {
             }
             Text(FileAction.display(request.destination)).textSelection(.enabled)
             List {
-                if batch.messages.isEmpty {
-                    ForEach(request.files.indices, id: \.self) { index in
-                        Text(FileAction.display(request.files[index].path))
-                    }
-                } else {
-                    ForEach(batch.messages.indices, id: \.self) { index in
+                ForEach(request.files.indices, id: \.self) { index in
+                    if index < batch.messages.count {
                         Text(batch.messages[index]).textSelection(.enabled)
+                    } else {
+                        let path = FileAction.display(request.files[index].path)
+                        Text(batch.phase == .finished ? "Not processed \(path)" : path)
                     }
                 }
             }
@@ -144,9 +170,13 @@ struct FileTransferSheet: View {
             HStack {
                 Spacer()
                 if batch.isRunning {
+                    if request.kind == .copy {
+                        Button("Cancel Batch", action: batch.cancelBatch)
+                            .disabled(batch.phase != .running)
+                    }
                     Button("Stop After Current", action: batch.stopAfterCurrent)
                         .keyboardShortcut(.cancelAction)
-                        .disabled(batch.phase == .stopping)
+                        .disabled(batch.phase != .running)
                 } else {
                     Button(batch.phase == .ready ? "Cancel" : "Close") { dismiss() }
                         .keyboardShortcut(.cancelAction)

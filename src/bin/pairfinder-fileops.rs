@@ -4,7 +4,8 @@
 use pairfinder_core::copy_file;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use pairfinder_core::operation_journal::{
-    capture_rename_source, copy_folder, protect_journal_path, review_rename, OperationJournal,
+    capture_rename_source, copy_folder_with_cancellation, protect_journal_path, review_rename,
+    OperationJournal,
 };
 #[cfg(unix)]
 use pairfinder_core::{copy_file_with_cancellation, CopyCancelled};
@@ -36,7 +37,7 @@ pairfinder-fileops --protect-journal DIR COMMAND ...
 
 On Unix, use copy --cancel-stdin --skip|--keep-both SOURCE DESTINATION
 with a dedicated stdin pipe. Writing a byte or closing the pipe requests
-cancellation for regular file copies until publication begins.
+cancellation for file and folder copies until publication begins.
 
 Draft adapter for direct local operations. Use paths you are authorized to
 change and keep protected locations out of the request. A private journal
@@ -292,25 +293,20 @@ fn operation(
             let destination = validate(Path::new(destination))?;
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if std::fs::symlink_metadata(source)?.is_dir() {
-                if cancelled.is_some() {
-                    return Err(io::Error::other(
-                        "Cancellable Copy requires a regular file.",
-                    ));
-                }
                 let source = validate(Path::new(source))?;
                 let outcome = match journal {
-                    Some(JournalMode::Record(journal)) => {
-                        journal.copy_folder(&source, &destination, policy)?
-                    }
+                    Some(JournalMode::Record(journal)) => journal.copy_folder_with_cancellation(
+                        &source,
+                        &destination,
+                        policy,
+                        cancelled,
+                    ),
                     _ => {
                         warn();
-                        copy_folder(&source, &destination, policy)?
+                        copy_folder_with_cancellation(&source, &destination, policy, cancelled)
                     }
                 };
-                return match outcome {
-                    CopyOutcome::Copied(path) => write_outcome("copied", path),
-                    CopyOutcome::Skipped(path) => write_outcome("skipped", path),
-                };
+                return write_copy(outcome, destination);
             }
             let unrecorded_copy = || {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -335,19 +331,7 @@ fn operation(
             };
             #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             let outcome = unrecorded_copy();
-            #[cfg(unix)]
-            if let Err(error) = &outcome {
-                if error
-                    .get_ref()
-                    .is_some_and(|error| error.is::<CopyCancelled>())
-                {
-                    return write_outcome("cancelled", destination);
-                }
-            }
-            match outcome? {
-                CopyOutcome::Copied(path) => ("copied", path),
-                CopyOutcome::Skipped(path) => ("skipped", path),
-            }
+            return write_copy(outcome, destination);
         }
         (Some("move" | "rename"), [source, destination]) => {
             let source = validate(Path::new(source))?;
@@ -371,6 +355,22 @@ fn operation(
         _ => return Err(invalid()),
     };
     write_outcome(status, path)
+}
+
+fn write_copy(outcome: io::Result<CopyOutcome>, _destination: PathBuf) -> io::Result<()> {
+    match outcome {
+        Ok(CopyOutcome::Copied(path)) => write_outcome("copied", path),
+        Ok(CopyOutcome::Skipped(path)) => write_outcome("skipped", path),
+        #[cfg(unix)]
+        Err(error)
+            if error
+                .get_ref()
+                .is_some_and(|error| error.is::<CopyCancelled>()) =>
+        {
+            write_outcome("cancelled", _destination)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(unix)]
