@@ -113,6 +113,14 @@ to remove its move from the simulation. This choice survives the supported
 offline refinements, “Keep drafts under each customer” and “Group drafts
 together”. Content shown in Quick Look stays separate from purpose inference.
 
+After the same grouping correction in two reviews of a folder, Spring Cleaning
+offers to remember it. **Remember** uses the choice as the default in future
+reviews of the folder and its subfolders. The closest saved folder takes
+precedence. **Dismiss** hides that offer in future sessions. Open **Draft
+Grouping Preferences…** to see, edit or forget local choices, or turn off
+offers. Remembered grouping only affects proposals. Applying moves still
+requires approval.
+
 Choose **Review Changes…** to check the exact source, destination and required
 folders for the selected moves. **Apply Selected Moves** approves one batch of
 up to 100 regular-file moves. Changes to the review require fresh approval,

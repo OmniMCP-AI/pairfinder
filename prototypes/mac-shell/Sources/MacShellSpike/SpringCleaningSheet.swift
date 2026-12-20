@@ -19,6 +19,11 @@ struct SpringCleaningSheet: View {
     @State private var refinement = ""
     @State private var refinementError: String?
     @State private var draftsWithCustomersOverride: Bool?
+    @State private var correctionVisit = UUID()
+    @State private var preferenceScope: Data?
+    @State private var savedGrouping: SpringCleaningPreferences.Preference?
+    @State private var groupingOffer: DraftGrouping?
+    @State private var groupingPreferencesOpen = false
     @State private var folderApproved = false
     @State private var exportMessage: String?
     @State private var editingPurpose = false
@@ -34,8 +39,10 @@ struct SpringCleaningSheet: View {
     @State private var historyOpen = false
     @State private var approvalExpired = false
 
+    private let groupingPreferences = SpringCleaningPreferences()
+
     private var draftsWithCustomers: Bool {
-        draftsWithCustomersOverride ?? request.skill?.draftsWithCustomers ?? false
+        draftsWithCustomersOverride ?? request.skill?.draftsWithCustomers ?? savedGrouping?.grouping.draftsWithCustomers ?? false
     }
 
     private var selectedEntry: CleaningReport.Entry? {
@@ -86,6 +93,7 @@ struct SpringCleaningSheet: View {
                     Button("Refine", action: refine).disabled(refinement.isEmpty)
                 }
                 if let refinementError { Text(refinementError).foregroundStyle(.secondary) }
+                groupingPreference
                 if let reason = report.plan?.unavailable { Text(reason).foregroundStyle(.secondary) }
                 if let entry = selectedEntry, let skip = report.plan?.skipped.first(where: {
                     $0.source.map { Data($0.utf8) } == entry.pathBytes
@@ -119,6 +127,10 @@ struct SpringCleaningSheet: View {
             HStack {
                 Button("Export Skill…", action: exportSkill)
                     .disabled(report == nil)
+                if request.skill == nil {
+                    Button("Draft Grouping Preferences…") { groupingPreferencesOpen = true }
+                        .disabled(batchRunning || loading)
+                }
                 Spacer()
                 Button(previewOpen ? "Hide Preview" : "Preview") {
                     previewedEntry = previewOpen ? nil : selected
@@ -156,10 +168,51 @@ struct SpringCleaningSheet: View {
         .sheet(isPresented: $historyOpen) {
             CleaningHistorySheet(onChange: onChange)
         }
+        .sheet(isPresented: $groupingPreferencesOpen, onDismiss: groupingPreferencesClosed) {
+            DraftGroupingPreferencesSheet(preferences: groupingPreferences)
+        }
         .sheet(isPresented: $editingPurpose, onDismiss: load) {
             if let folder = request.folder, let suggested = report?.suggestedPurpose {
                 PurposeSheet(folder: folder, suggestedPurpose: suggested)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var groupingPreference: some View {
+        if let groupingOffer, let scope = preferenceScope,
+           groupingOffer.draftsWithCustomers == draftsWithCustomers {
+            HStack {
+                Text("Remember this draft grouping for this folder and its subfolders?")
+                    .foregroundStyle(.secondary)
+                Button("Remember") {
+                    groupingPreferences.remember(groupingOffer, in: scope, visit: correctionVisit)
+                    savedGrouping = groupingPreferences.preference(for: scope)
+                    if savedGrouping?.grouping == groupingOffer { draftsWithCustomersOverride = nil }
+                    self.groupingOffer = nil
+                }
+                Button("Dismiss") {
+                    groupingPreferences.decline(groupingOffer, in: scope, visit: correctionVisit)
+                    self.groupingOffer = nil
+                }
+            }.buttonStyle(.borderless)
+        } else if let savedGrouping, draftsWithCustomersOverride == nil {
+            Text("Remembered draft grouping from \(savedGrouping.path)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+        }
+    }
+
+    private func groupingPreferencesClosed() {
+        guard let scope = preferenceScope else { return }
+        let updated = groupingPreferences.preference(for: scope)
+        groupingOffer = groupingPreferences.suggestion(in: scope, visit: correctionVisit)
+        if updated != savedGrouping, report != nil {
+            draftsWithCustomersOverride = nil
+            load()
         }
     }
 
@@ -220,17 +273,21 @@ struct SpringCleaningSheet: View {
 
     private func refine() {
         let instruction = refinement.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let grouping: DraftGrouping
         switch instruction {
         case "keep drafts under each customer":
-            draftsWithCustomersOverride = true
+            grouping = .customer
         case "group drafts together":
-            draftsWithCustomersOverride = false
+            grouping = .together
         default:
             refinementError = "Try “Keep drafts under each customer” or “Group drafts together”."
             return
         }
         refinement = ""
-        load()
+        refinementError = nil
+        guard grouping.draftsWithCustomers != draftsWithCustomers else { return }
+        draftsWithCustomersOverride = grouping.draftsWithCustomers
+        load(recording: grouping)
     }
 
     private func exportSkill() {
@@ -292,26 +349,12 @@ struct SpringCleaningSheet: View {
         reviewID = UUID()
     }
 
-    private func load() {
-        let manager = FileManager.default
-        let storage = request.skill == nil
-            ? manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-                .appendingPathComponent("PairFinder").path
-            : nil
-        guard !batchRunning, var arguments = request.reviewArguments(
-            folderApproved: folderApproved, draftsWithCustomers: draftsWithCustomersOverride,
-            exclusions: exclusions, purposeStorage: storage
-        ) else { return }
+    private func load() { load(recording: nil) }
 
+    private func load(recording grouping: DraftGrouping?) {
+        guard !batchRunning, request.skill == nil || folderApproved else { return }
         cancelReview()
         let id = reviewID
-        let pipe: Pipe?
-        if request.skill == nil, let journal = CleaningCommands.journal {
-            arguments.append(contentsOf: ["--native-review", journal].map { Data($0.utf8) })
-            pipe = Pipe()
-        } else { pipe = nil }
-        output = Data()
-        approvalPipe = pipe
         approvalExpired = false
         batchMessage = nil
         loading = true
@@ -322,6 +365,37 @@ struct SpringCleaningSheet: View {
         previewedEntry = nil
         input = nil
         exportMessage = nil
+
+        if request.skill != nil {
+            runReview(id: id, recording: nil)
+            return
+        }
+        let root = request.root
+        Task { @MainActor in
+            let scope = await Task.detached(priority: .userInitiated) {
+                SpringCleaningPreferences.canonicalScope(for: root)
+            }.value
+            guard id == reviewID else { return }
+            preferenceScope = scope
+            savedGrouping = scope.flatMap { groupingPreferences.preference(for: $0) }
+            runReview(id: id, recording: grouping)
+        }
+    }
+
+    private func runReview(id: UUID, recording grouping: DraftGrouping?) {
+        let storage = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("PairFinder").path
+        guard var arguments = request.reviewArguments(
+            folderApproved: folderApproved, draftsWithCustomers: draftsWithCustomers,
+            exclusions: exclusions, purposeStorage: storage
+        ) else { return }
+        let pipe: Pipe?
+        if request.skill == nil, let journal = CleaningCommands.journal {
+            arguments.append(contentsOf: ["--native-review", journal].map { Data($0.utf8) })
+            pipe = Pipe()
+        } else { pipe = nil }
+        output = Data()
+        approvalPipe = pipe
         worker.submit(executable: CleaningCommands.executable, arguments: arguments, input: pipe, onData: { data in
             guard id == reviewID else { return }
             output.append(data)
@@ -330,6 +404,12 @@ struct SpringCleaningSheet: View {
                     report = try CleaningCommands.decode(CleaningReport.self, from: Data(output[..<end]))
                     output.removeSubrange(...end)
                     loading = false
+                    if let scope = preferenceScope {
+                        if let grouping { groupingPreferences.observe(grouping, in: scope, visit: correctionVisit) }
+                        groupingOffer = groupingPreferences.suggestion(in: scope, visit: correctionVisit)
+                    } else {
+                        groupingOffer = nil
+                    }
                     onReview()
                 } catch {
                     cancelReview()
@@ -367,6 +447,60 @@ struct SpringCleaningSheet: View {
                     self.error = "Unable to review this folder. \(error.localizedDescription)"
                 }
             }
+        }
+    }
+}
+
+private struct DraftGroupingPreferencesSheet: View {
+    let preferences: SpringCleaningPreferences
+    @Environment(\.dismiss) private var dismiss
+    @State private var saved: [SpringCleaningPreferences.Preference] = []
+    @State private var offersEnabled = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Draft Grouping Preferences").font(.headline)
+            Toggle("Offer to remember repeated grouping corrections", isOn: $offersEnabled)
+                .onChange(of: offersEnabled) { enabled in preferences.offersEnabled = enabled }
+            if saved.isEmpty {
+                Text("No remembered draft groupings.").foregroundStyle(.secondary)
+            } else {
+                List(saved) { preference in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(verbatim: preference.path).textSelection(.enabled)
+                        HStack {
+                            Picker("Draft grouping for \(preference.path)", selection: Binding(
+                                get: { preference.grouping },
+                                set: {
+                                    preferences.edit($0, at: preference.folder)
+                                    saved = preferences.saved
+                                }
+                            )) {
+                                ForEach(DraftGrouping.allCases, id: \.self) { grouping in
+                                    Text(grouping.label).tag(grouping)
+                                }
+                            }.labelsHidden()
+                            Button("Forget") {
+                                preferences.forget(at: preference.folder)
+                                saved = preferences.saved
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Forget draft grouping for \(preference.path)")
+                        }
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 550, height: 320)
+        .onAppear {
+            saved = preferences.saved
+            offersEnabled = preferences.offersEnabled
         }
     }
 }

@@ -1,0 +1,90 @@
+import Foundation
+
+func expect(_ condition: @autoclosure () -> Bool, _ message: String) throws {
+    if !condition() {
+        throw NSError(domain: "Spring Cleaning preferences", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+}
+
+func fixture() throws {
+    let files = FileManager.default
+    let fixture = files.temporaryDirectory.appendingPathComponent("cleaning-preferences-\(UUID())", isDirectory: true)
+    try files.createDirectory(at: fixture, withIntermediateDirectories: false)
+    defer { try? files.removeItem(at: fixture) }
+    let suite = fixture.appendingPathComponent("defaults").path
+    guard let defaults = UserDefaults(suiteName: suite),
+          let reopenedDefaults = UserDefaults(suiteName: suite) else { throw CocoaError(.fileReadUnknown) }
+    defer {
+        defaults.removePersistentDomain(forName: suite)
+        defaults.synchronize()
+    }
+    let clients = fixture.appendingPathComponent("clients")
+    let acme = clients.appendingPathComponent("Acme")
+    let otherClients = fixture.appendingPathComponent("clients-other")
+    try files.createDirectory(at: acme, withIntermediateDirectories: true)
+    try files.createDirectory(at: otherClients, withIntermediateDirectories: false)
+    guard let folder = SpringCleaningPreferences.canonicalScope(for: Data(clients.path.utf8)),
+          let child = SpringCleaningPreferences.canonicalScope(for: Data(acme.path.utf8)),
+          let sibling = SpringCleaningPreferences.canonicalScope(for: Data(otherClients.path.utf8)) else {
+        throw CocoaError(.fileReadUnknown)
+    }
+    let first = UUID()
+    let second = UUID()
+    let store = SpringCleaningPreferences(defaults: defaults)
+
+    store.observe(.customer, in: folder, visit: first)
+    store.observe(.customer, in: folder, visit: first)
+    try expect(store.suggestion(in: folder, visit: first) == nil, "One review should not count as a repeated correction.")
+    store.remember(.customer, in: folder, visit: first)
+    try expect(store.preference(for: folder) == nil, "Remember requires a current offer.")
+
+    let reopened = SpringCleaningPreferences(defaults: reopenedDefaults)
+    reopened.observe(.customer, in: folder, visit: second)
+    try expect(reopened.suggestion(in: folder, visit: second) == .customer, "A repeated correction should offer to remember it.")
+    try expect(reopened.preference(for: folder) == nil, "An offer should leave the default in place.")
+    reopened.remember(.customer, in: folder, visit: second)
+    try expect(store.preference(for: folder)?.grouping == .customer, "Remember should persist the confirmed grouping.")
+
+    try expect(store.preference(for: child)?.folder == folder, "A reviewed child should inherit from its parent.")
+    try expect(store.preference(for: sibling) == nil, "An unrelated folder with the same prefix should stay independent.")
+    let shortcut = clients.appendingPathComponent("shortcut")
+    try files.createSymbolicLink(at: shortcut, withDestinationURL: otherClients)
+    let linkedScope = SpringCleaningPreferences.canonicalScope(for: Data(shortcut.path.utf8))
+    try expect(linkedScope == sibling, "A link should not make an outside location inherit the lexical parent's preference.")
+    let firstChildReview = UUID()
+    let secondChildReview = UUID()
+    store.observe(.together, in: child, visit: firstChildReview)
+    store.observe(.together, in: child, visit: secondChildReview)
+    store.remember(.together, in: child, visit: secondChildReview)
+    try expect(reopened.preference(for: child)?.grouping == .together, "An approved child preference should override its ancestor.")
+    store.forget(at: child)
+    try expect(reopened.preference(for: child)?.grouping == .customer, "Forgetting the child's choice should restore inheritance.")
+    store.edit(.together, at: folder)
+    try expect(reopened.saved.first?.grouping == .together, "The memory inspector should reflect edits.")
+
+    store.observe(.customer, in: sibling, visit: first)
+    store.observe(.customer, in: sibling, visit: second)
+    store.decline(.customer, in: sibling, visit: second)
+    reopened.observe(.customer, in: sibling, visit: UUID())
+    let afterDecline = UUID()
+    reopened.observe(.customer, in: sibling, visit: afterDecline)
+    try expect(reopened.suggestion(in: sibling, visit: afterDecline) == nil, "Dismissal should persist across reviews.")
+
+    let unrelated = Data("/fixtures/other".utf8)
+    reopened.observe(.customer, in: unrelated, visit: first)
+    store.offersEnabled = false
+    reopened.observe(.customer, in: unrelated, visit: second)
+    try expect(reopened.suggestion(in: unrelated, visit: second) == nil, "Opting out should disable offers.")
+    try expect(reopened.preference(for: folder)?.grouping == .together, "Opting out should preserve confirmed choices.")
+    reopened.offersEnabled = true
+    reopened.observe(.customer, in: unrelated, visit: second)
+    try expect(reopened.suggestion(in: unrelated, visit: second) == nil, "Opting out should clear unconfirmed corrections.")
+}
+
+do {
+    try fixture()
+    print("Spring Cleaning preferences validation passed")
+} catch {
+    FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+    exit(1)
+}
