@@ -16,9 +16,27 @@ struct FileAction: Identifiable {
     let source: Data?
     let destinationFolder: Data
     let initialName: Data
+
+    func submit(
+        name: Data, keepBoth: Bool, on worker: ListingWorker,
+        completion: @escaping (Result<FileActionResult, Error>) -> Void
+    ) {
+        var destination = destinationFolder
+        if destination.last != 47 { destination.append(47) }
+        destination.append(name)
+        var arguments = [Data(kind.rawValue.utf8), Data((keepBoth ? "--keep-both" : "--skip").utf8)]
+        if let source { arguments.append(source) }
+        arguments.append(destination)
+        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_FILEOPS"]
+            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("target/debug/pairfinder-fileops").path
+        worker.submit(executable: executable, arguments: arguments) { result in
+            completion(Result { try JSONDecoder().decode(FileActionResult.self, from: result.get()) })
+        }
+    }
 }
 
-private struct FileActionResult: Decodable {
+struct FileActionResult: Decodable {
     let status: String
     let path: String
 }
@@ -85,22 +103,13 @@ struct FileActionSheet: View {
 
     private func perform() {
         guard validName && !running && !succeeded else { return }
-        var destination = action.destinationFolder
-        if destination.last != 47 { destination.append(47) }
-        destination.append(leaf)
-        var arguments = [Data(action.kind.rawValue.utf8), Data((keepBoth ? "--keep-both" : "--skip").utf8)]
-        if let source = action.source { arguments.append(source) }
-        arguments.append(destination)
-        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_FILEOPS"]
-            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-fileops").path
         running = true
         message = nil
-        worker.submit(executable: executable, arguments: arguments) { result in
+        action.submit(name: leaf, keepBoth: keepBoth, on: worker) { result in
             running = false
             refresh()
             do {
-                let response = try JSONDecoder().decode(FileActionResult.self, from: result.get())
+                let response = try result.get()
                 message = "\(response.status.capitalized) \(response.path)"
                 succeeded = response.status != "skipped"
             } catch {
