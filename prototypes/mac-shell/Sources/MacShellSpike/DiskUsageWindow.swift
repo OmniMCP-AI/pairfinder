@@ -6,14 +6,6 @@ struct DiskUsageRequest: Codable, Hashable {
     let root: Data
 }
 
-private struct DiskUsageTotals: Decodable {
-    var logicalBytes: UInt64 = 0
-    var allocatedBytes: UInt64 = 0
-    var files: UInt64 = 0
-    var entries: UInt64 = 0
-    var gaps: UInt64 = 0
-}
-
 private struct DiskUsageEntry: Decodable, Identifiable {
     let name: Data
     let kind: Kind
@@ -51,12 +43,6 @@ private struct DiskUsageEntry: Decodable, Identifiable {
 private struct DiskUsageGap: Decodable {
     let path: [UInt8]
     let message: String
-}
-
-private struct DiskUsageSummary: Decodable {
-    enum Status: String, Decodable { case complete, partial, cancelled }
-    let status: Status
-    let totals: DiskUsageTotals
 }
 
 private enum DiskUsageEvent: Decodable {
@@ -116,10 +102,14 @@ private final class DiskUsageModel: ObservableObject {
     @Published private(set) var frame = DiskUsageFrame(components: [])
     @Published private(set) var rows: [DiskUsageEntry] = []
     @Published private(set) var waiting = false
+    @Published private(set) var historyObservation: DiskUsageHistory.Observation?
+    @Published private(set) var unableToRemember = false
     @Published var metric: DiskUsageMetric = .allocated { didSet { render() } }
 
     var canGoBack: Bool { !parents.isEmpty }
     var isScanning: Bool { frame.phase == .scanning }
+    var isRoot: Bool { frame.components.isEmpty }
+    private(set) var historyRevision = 0
     var path: String {
         frame.components.reduce(diskUsagePath(root)) { prefix, component in
             let separator = prefix.hasSuffix("/") ? "" : "/"
@@ -151,6 +141,8 @@ private final class DiskUsageModel: ObservableObject {
 
     func scanAgain() { start(at: current.components) }
 
+    func scanAndRemember() { start(at: [], remember: true) }
+
     func drill(into entry: DiskUsageEntry) {
         guard entry.kind == .directory else { return }
         if current.phase == .scanning { stop() }
@@ -180,15 +172,19 @@ private final class DiskUsageModel: ObservableObject {
         redraw += 1
         worker.cancel()
         waiting = false
+        historyObservation = nil
+        unableToRemember = false
         buffer.removeAll()
         pendingRender?.cancel()
         pendingRender = nil
         renderTask?.cancel()
     }
 
-    private func start(at components: [Data]) {
+    private func start(at components: [Data], remember: Bool = false) {
         invalidate()
         let request = generation
+        let startedAt = Date()
+        historyRevision = DiskUsageHistory.shared.revision
         current = DiskUsageFrame(components: components)
         rows = []
         frame = current
@@ -203,7 +199,7 @@ private final class DiskUsageModel: ObservableObject {
             self.receive(chunk)
         }) { [weak self] result in
             guard let self, self.generation == request else { return }
-            self.finish(result)
+            self.finish(result, remember: remember, startedAt: startedAt)
         }
     }
 
@@ -242,7 +238,7 @@ private final class DiskUsageModel: ObservableObject {
         }
     }
 
-    private func finish(_ result: Result<Data, Error>) {
+    private func finish(_ result: Result<Data, Error>, remember: Bool, startedAt: Date) {
         waiting = false
         pendingRender?.cancel()
         pendingRender = nil
@@ -262,6 +258,12 @@ private final class DiskUsageModel: ObservableObject {
             case .partial: current.phase = .partial
             case .cancelled: current.phase = .stopped
             }
+            if current.components.isEmpty, current.gaps.isEmpty {
+                let history = DiskUsageHistory.shared
+                historyObservation = history.observe(summary, remember: remember, startedAt: startedAt,
+                                                     revision: historyRevision)
+            }
+            unableToRemember = remember && historyObservation == nil
         }
         render()
     }
@@ -295,8 +297,10 @@ private final class DiskUsageModel: ObservableObject {
     }
 }
 
+@MainActor
 struct DiskUsageWindow: View {
     @StateObject private var model: DiskUsageModel
+    @ObservedObject private var history = DiskUsageHistory.shared
     @State private var showList = false
     @State private var selection: DiskUsageEntry?
 
@@ -341,6 +345,8 @@ struct DiskUsageWindow: View {
             .font(.callout.monospacedDigit())
             Text("\(model.frame.totals.entries.formatted()) entries visited · \(model.frame.totals.files.formatted()) unique regular files")
                 .foregroundStyle(.secondary)
+
+            if model.isRoot { historyControls }
 
             if let error = model.frame.error {
                 Text(error).foregroundStyle(.red).textSelection(.enabled)
@@ -427,6 +433,44 @@ struct DiskUsageWindow: View {
     private var emptyMessage: some View {
         Text(model.isScanning ? "Waiting for entries…" : "No entries inspected")
             .foregroundStyle(.secondary)
+    }
+
+    private var historyControls: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Button("Scan & Remember") {
+                    selection = nil
+                    model.scanAndRemember()
+                }
+                .disabled(model.isScanning)
+                .help("Scan this folder and keep its latest complete local totals on this Mac for future comparisons.")
+                Button("Clear Scan History", action: history.clear)
+                    .disabled(!history.hasHistory)
+            }
+            if model.historyRevision == history.revision {
+                if let observation = model.historyObservation {
+                    switch observation {
+                    case .baselineSaved:
+                        Text("Saved a baseline for this folder.")
+                    case .change(let change):
+                        Text("Since \(change.previousDate.formatted(date: .abbreviated, time: .shortened)) · \(changeText(change.allocated)) allocated · \(changeText(change.logical)) logical")
+                            .monospacedDigit()
+                            .help("Change in scanned folder totals. Allocated blocks can differ from free space on the volume.")
+                    }
+                } else if model.unableToRemember {
+                    Text("A baseline needs a complete scan of the selected local folder.")
+                }
+            }
+        }
+        .font(.callout)
+    }
+
+    private func changeText(_ bytes: DiskUsageHistory.Bytes) -> String {
+        switch bytes {
+        case .increased(let size): "+\(diskUsageSize(size))"
+        case .decreased(let size): "−\(diskUsageSize(size))"
+        case .unchanged: "No change"
+        }
     }
 
     private func select(_ entry: DiskUsageEntry) {

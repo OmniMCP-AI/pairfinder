@@ -279,9 +279,14 @@ metadata without opening file contents. Each drill starts its own hard-link
 accounting. Allocated bytes can differ from actual free space reclaimed on
 filesystems with shared blocks.
 
+Choose **Scan & Remember** to save the latest complete scan of the folder you
+opened in Disk Usage. Later complete scans of that same local folder show how
+allocated and logical totals changed since the saved scan. **Scan & Remember**
+also updates the baseline. PairFinder stores the totals, folder identity and
+scan date on this Mac. **Clear Scan History** removes the saved baselines.
+
 Set `PAIRFINDER_DISK_USAGE` to use a custom adapter path. The adapter reads
-one tree per request and streams results. Comparing historical scans to
-attribute growth to subtrees is still open.
+one tree per request and streams results.
 
 Choose **SSH…**, enter an existing OpenSSH host alias and choose **Connect**.
 The browser starts in the remote login directory. Select a folder to open it, or
