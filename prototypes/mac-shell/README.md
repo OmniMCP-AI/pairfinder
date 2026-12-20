@@ -149,6 +149,20 @@ opens the selection there, and **Refresh** rereads tags after a Finder edit.
 current session. It preserves later changes to other tags and reports conflicts
 if the edited tag or item changed. The editor supports modern Finder tags.
 
+Open **Tag Collections…** in the toolbar to save a name, Finder tag, optional
+color and filename filter. Choose the folders to search, then save. **Refresh**
+reads current tags and lists matching original file paths. Each folder reports
+its own matches, unavailable volume or revoked access. **Revoke Access** and
+**Clear Collection Access** keep the rule and saved folder paths. To restore
+access, select the saved folder again. A replacement directory at the same path
+requires approval.
+
+Collection rules and folder approvals are stored in Application Support/
+PairFinder/Tag Collections. Results are held in memory. Scans check regular files
+and skip symbolic links and nested volumes. Each selected folder has a limit of
+20,000 entries, 500 matches and 32 levels of subfolders. Partial results are
+marked in the collection window.
+
 Use **New File** in the toolbar. From a row, choose **Rename**, **Copy to Other
 Pane**, or **Move to Other Pane**. The sheet shows the destination and allows
 skipping a collision or keeping both items. Select multiple rows to review a
