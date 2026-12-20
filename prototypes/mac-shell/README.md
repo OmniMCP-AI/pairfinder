@@ -36,11 +36,22 @@ open -a "$PWD/target/macos/PairFinder.app" "$PWD/docs" "$PWD/prototypes"
 Pass `--release` before the destination directory to build an optimized app
 and optimized Rust adapters for performance checks.
 
+With PairFinder installed in Applications, select one or two folders in
+Finder and choose **Services → Open in PairFinder**. One folder opens a
+browser and two start a comparison in Finder's supplied order. Finder can
+filter Services by item type. PairFinder checks the selection count and
+folder availability when the command runs.
+[Apple’s Services registration guide](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/SysServices/Articles/providing.html)
+
 A single-folder request at startup opens in the initial browser. A request
 received while the app is running opens another browser window. Two folders
 open a comparison in the order supplied. macOS receives PairFinder as an alternate folder viewer.
 Choose the app explicitly to keep Finder as your usual handler.
 [Apple’s handler rank documentation](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundledocumenttypes/lshandlerrank)
+
+Release acceptance still needs a live test of the Finder Services menu,
+including appearance for folder selections, delivery to a cold and running
+app, and the default handler before and after installation.
 
 ## Browse and organize
 
