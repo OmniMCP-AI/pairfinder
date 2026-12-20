@@ -211,6 +211,7 @@ private struct ShellView: View {
     @State private var sshBrowserOpen = false
     @State private var smbConnectRequest: SMBConnectRequest?
     @State private var duplicateRequest: ExactDuplicatesRequest?
+    @State private var archiveRequest: ColdStorageRequest?
     @State private var textDiffRequest: TextDiffRequest?
     @State private var textDiffWorker = ListingWorker()
     @StateObject private var imageOverlay = ImageOverlayModel()
@@ -296,6 +297,11 @@ private struct ShellView: View {
                                         initialName: Data("Untitled".utf8))
             }
             Button("Paste Files") { paste(into: activeModel) }
+            Button("Cold Storage…") {
+                let model = activeModel
+                archiveRequest = ColdStorageRequest(source: model.navigation.rawPath,
+                                                    names: model.selectedItems.map(\.rawName))
+            }
             Button("Text Diff…") {
                 guard let files = selectedFiles else { return }
                 textDiffRequest = TextDiffRequest(
@@ -332,6 +338,13 @@ private struct ShellView: View {
         }
         .sheet(item: $duplicateRequest) { request in
             ExactDuplicatesSheet(request: request)
+        }
+        .sheet(item: $archiveRequest) { request in
+            ColdStorageSheet(request: request) {
+                left.reload()
+                right.reload()
+                space.sample()
+            }
         }
         .sheet(isPresented: $compareOpen) {
             ComparisonSheet(

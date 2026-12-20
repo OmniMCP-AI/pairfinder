@@ -260,6 +260,31 @@ file already at the destination. Set `PAIRFINDER_RECOVERY` to use a custom adapt
 [Safe Delete and Recovery](../../docs/recovery.md) for setup and filesystem
 requirements.
 
+Select files or folders in one pane and choose **Cold Storage…**. Select an archive
+folder outside the selection, preferably on a separate disk. Review the included
+paths and choose **Create Verified Archive**. PairFinder checks the selection
+again and compares SHA-256 digests of the copied regular-file data before
+publishing a new version. Each version stores the original relative tree,
+including empty folders, with a verification manifest. Originals stay in place.
+PairFinder keeps every archive version until the user manages it outside the app.
+
+Choose **Search Catalog** to find archived paths and versions with the archive
+disk disconnected. PairFinder keeps the catalog under Application Support at
+`PairFinder/ArchiveCatalog`. To restore a selected file or folder tree, reconnect
+its archive at the recorded path, choose a destination folder, and use **Keep
+Both** or choose another folder if the name already exists. Missing verification
+data, inconsistent manifests and damaged selected files block restoration.
+
+Cold Storage requires UTF-8 names, trusted local paths and a destination
+filesystem with exclusive rename. A selection containing links, special files,
+unreadable entries, or another mounted volume fails the preview. The copy
+preserves regular-file modification times and permissions and copies file
+extended attributes on macOS. Verification covers regular-file data bytes.
+Directory metadata and hard-link relationships are outside this format. An abrupt
+termination can leave a private staging folder at the destination. Set
+`PAIRFINDER_ARCHIVE` to use a custom adapter, or run
+`target/debug/pairfinder-archive --help`.
+
 Select one file in each pane and choose **Text Diff…** to read aligned lines with
 their original line numbers and line endings. The diff accepts UTF-8 regular
 files with LF or CRLF on trusted paths, up to 512 KiB and 2,000 lines per file
