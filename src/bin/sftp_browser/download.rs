@@ -1,6 +1,6 @@
-use super::{valid_leaf, Listing, Transfer, TIMELIMIT};
+use super::{same_remote_file, valid_leaf, Listing, Transfer, TIMELIMIT};
 use crate::local_destination::mutable_path;
-use openssh_sftp_client::{metadata::MetaData, Error, Sftp};
+use openssh_sftp_client::{Error, Sftp};
 use rustix::fs::{fstat, linkat, open, openat, statat, unlinkat, AtFlags, Mode, OFlags};
 use rustix::io::Errno;
 use std::ffi::{OsStr, OsString};
@@ -105,15 +105,17 @@ pub(super) async fn download(
 
     let mut remote = sftp.fs();
     let before = request(remote.symlink_metadata(&source)).await?;
-    if !before.file_type().is_some_and(|kind| kind.is_file()) || !same_file(row.metadata, before) {
+    if !before.file_type().is_some_and(|kind| kind.is_file())
+        || !same_remote_file(row.metadata, before)
+    {
         return Err(SOURCE_CHANGED);
     }
     let expected_bytes = before
         .len()
         .ok_or("The SSH host did not report a file size.")?;
     let mut handle = request(sftp.open(&source)).await?;
-    if !same_file(before, request(handle.metadata()).await?)
-        || !same_file(before, request(remote.symlink_metadata(&source)).await?)
+    if !same_remote_file(before, request(handle.metadata()).await?)
+        || !same_remote_file(before, request(remote.symlink_metadata(&source)).await?)
     {
         return Err(SOURCE_CHANGED);
     }
@@ -148,12 +150,12 @@ pub(super) async fn download(
         }
         file.write_all(&data).map_err(|_| LOCAL_UNAVAILABLE)?;
     }
-    if received != expected_bytes || !same_file(before, request(handle.metadata()).await?) {
+    if received != expected_bytes || !same_remote_file(before, request(handle.metadata()).await?) {
         return Err(SOURCE_CHANGED);
     }
     request(handle.close()).await?;
     file.sync_all().map_err(|_| LOCAL_UNAVAILABLE)?;
-    if !same_file(before, request(remote.symlink_metadata(&source)).await?) {
+    if !same_remote_file(before, request(remote.symlink_metadata(&source)).await?) {
         return Err(SOURCE_CHANGED);
     }
 
@@ -186,23 +188,4 @@ async fn request<T>(operation: impl Future<Output = Result<T, Error>>) -> Result
             }
             _ => "The SSH download was interrupted.",
         })
-}
-
-fn same_file(before: MetaData, after: MetaData) -> bool {
-    // Reading can update the access time. The available v3 attributes contain no inode.
-    (
-        before.file_type(),
-        before.len(),
-        before.modified(),
-        before.permissions(),
-        before.uid(),
-        before.gid(),
-    ) == (
-        after.file_type(),
-        after.len(),
-        after.modified(),
-        after.permissions(),
-        after.uid(),
-        after.gid(),
-    )
 }

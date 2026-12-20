@@ -155,6 +155,21 @@ and on the pathname before publication, then checks the byte count. SFTP v3
 exposes neither a no-follow open flag nor stable inode identity, so a live path
 can change between those operations and a same-metadata replacement or edit can
 go undetected. See the [SFTP v3 protocol draft](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-02).
+Choose **Upload…** in the SSH browser, pick one regular file starting from
+the active local pane, and review the local path, SSH host alias and full
+remote path before choosing **Upload**. PairFinder rechecks the local file and
+writes it to an owner-only staging directory on the SSH host. Publication
+requires the OpenSSH hardlink extension and a destination filesystem that
+supports hard links. An existing item at the destination is skipped, even
+when it appears during the upload. Keep the remote destination and its
+ancestors under your control during the transfer.
+
+**Cancel Upload** ends the SSH connection. PairFinder tries to remove its
+staging directory when the session is still usable. If it can’t verify cleanup,
+it reports the possible remote staging path. If publication was in progress
+when the connection closed, check the reviewed destination before retrying.
+The final name is only created after transfer and verification.
+
 Set `PAIRFINDER_SFTP` to use a custom adapter path.
 
 Choose **Exact Duplicates…** to scan the active pane’s local folder and

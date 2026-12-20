@@ -255,3 +255,223 @@ async fn cancelling_the_stalled_download_removes_its_stage_and_preserves_source(
     assert_eq!(std::fs::read_dir(&local).unwrap().count(), 0);
     assert_eq!(std::fs::read(source).unwrap(), b"payload");
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn confirmed_upload_publishes_the_reviewed_file_and_preserves_the_local_source() {
+    let fixture = tempfile::tempdir().unwrap();
+    let remote = fixture.path().join("remote");
+    std::fs::create_dir(&remote).unwrap();
+    let name = OsStr::from_bytes(b"- payload *\nline");
+    let source = fixture.path().join(name);
+    let payload: Vec<u8> = (0..131_083).map(|index| (index % 113) as u8).collect();
+    std::fs::write(&source, &payload).unwrap();
+    let mut command = Command::new("/usr/libexec/sftp-server");
+    command.current_dir(&remote);
+    let mut transport = Transport::spawn(command).unwrap();
+    let pid = transport.group;
+    let results = timeout(Duration::from_secs(3), async {
+        let sftp = transport.connect().await.unwrap();
+        let listing = list(&sftp, b".").await.unwrap();
+        let prepared = Upload::prepare(
+            &sftp,
+            Some(&listing),
+            &listing.path,
+            source.as_os_str().as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_dir(&remote).unwrap().count(), 0);
+        let report = UploadActivity::default()
+            .run(&sftp, prepared, |_| Ok(()))
+            .await;
+        assert_eq!(
+            report.transfer,
+            Some(Transfer::Uploaded),
+            "{:?}",
+            report.error
+        );
+        assert_eq!(report.stage, None);
+    })
+    .await;
+    transport.stop().await;
+    results.expect("local transfer should finish promptly");
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    assert_eq!(std::fs::read(&source).unwrap(), payload);
+    assert_eq!(std::fs::read(remote.join(name)).unwrap(), payload);
+    assert_eq!(std::fs::read_dir(&remote).unwrap().count(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn upload_preserves_a_dangling_destination_link_created_during_the_transfer() {
+    let fixture = tempfile::tempdir().unwrap();
+    let remote = fixture.path().join("remote");
+    std::fs::create_dir(&remote).unwrap();
+    let source = fixture.path().join("file");
+    std::fs::write(&source, b"upload contents").unwrap();
+    let destination = remote.join("file");
+    let mut command = Command::new("/usr/libexec/sftp-server");
+    command.current_dir(&remote);
+    let mut transport = Transport::spawn(command).unwrap();
+    let pid = transport.group;
+    let result = timeout(Duration::from_secs(3), async {
+        let sftp = transport.connect().await.unwrap();
+        let listing = list(&sftp, b".").await.unwrap();
+        let prepared = Upload::prepare(
+            &sftp,
+            Some(&listing),
+            &listing.path,
+            source.as_os_str().as_bytes(),
+        )
+        .unwrap();
+        UploadActivity::default()
+            .run(&sftp, prepared, |_| {
+                std::os::unix::fs::symlink("absent-target", &destination)
+            })
+            .await
+    })
+    .await;
+    transport.stop().await;
+    let report = result.expect("the upload should return the collision promptly");
+    assert_eq!(report.transfer, Some(Transfer::Skipped));
+    assert_eq!(report.stage, None);
+    assert_eq!(std::fs::read(&source).unwrap(), b"upload contents");
+    assert_eq!(
+        std::fs::read_link(destination).unwrap(),
+        Path::new("absent-target")
+    );
+    assert_eq!(std::fs::read_dir(&remote).unwrap().count(), 1);
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn upload_declines_a_local_source_replaced_after_review() {
+    let fixture = tempfile::tempdir().unwrap();
+    let remote = fixture.path().join("remote");
+    std::fs::create_dir(&remote).unwrap();
+    let source = fixture.path().join("file");
+    std::fs::write(&source, b"approved bytes").unwrap();
+    let mut command = Command::new("/usr/libexec/sftp-server");
+    command.current_dir(&remote);
+    let mut transport = Transport::spawn(command).unwrap();
+    let pid = transport.group;
+    let result = timeout(Duration::from_secs(3), async {
+        let sftp = transport.connect().await.unwrap();
+        let listing = list(&sftp, b".").await.unwrap();
+        let prepared = Upload::prepare(
+            &sftp,
+            Some(&listing),
+            &listing.path,
+            source.as_os_str().as_bytes(),
+        )
+        .unwrap();
+        let replacement = fixture.path().join("replacement");
+        std::fs::write(&replacement, b"different data").unwrap();
+        std::fs::rename(replacement, &source).unwrap();
+        UploadActivity::default()
+            .run(&sftp, prepared, |_| Ok(()))
+            .await
+    })
+    .await;
+    transport.stop().await;
+    let report = result.expect("source replacement should be detected promptly");
+    assert_eq!(report.transfer, None);
+    assert_eq!(
+        report.error,
+        Some("The selected local file changed or is no longer a regular file.")
+    );
+    assert_eq!(report.stage, None);
+    assert_eq!(std::fs::read(&source).unwrap(), b"different data");
+    assert_eq!(std::fs::read_dir(&remote).unwrap().count(), 0);
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn canceled_upload_reports_possible_stage_when_creation_was_unacknowledged() {
+    let fixture = tempfile::tempdir().unwrap();
+    let remote = fixture.path().join("remote");
+    std::fs::create_dir(&remote).unwrap();
+    let source = fixture.path().join("file");
+    std::fs::write(&source, b"upload contents").unwrap();
+    let mut command = Command::new("/usr/libexec/sftp-server");
+    command.current_dir(&remote);
+    let mut transport = Transport::spawn(command).unwrap();
+    let pid = transport.group;
+    let result = timeout(Duration::from_secs(3), async {
+        let sftp = transport.connect().await.unwrap();
+        let listing = list(&sftp, b".").await.unwrap();
+        let prepared = Upload::prepare(
+            &sftp,
+            Some(&listing),
+            &listing.path,
+            source.as_os_str().as_bytes(),
+        )
+        .unwrap();
+        let mut activity = UploadActivity::default();
+        let (started, stage_path) = oneshot::channel();
+        let announced = tokio::select! {
+            stage = stage_path => stage.unwrap(),
+            _ = activity.run(&sftp, prepared, |stage| {
+                assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+                let _ = started.send(stage.as_os_str().as_bytes().to_vec());
+                Ok(())
+            }) => panic!("upload completed while remote staging was stalled"),
+        };
+        (announced, activity.finish(&sftp).await)
+    })
+    .await;
+    transport.stop().await;
+    let (announced, report) = result.expect("the canceled upload should report its stage promptly");
+    assert_eq!(report.transfer, None);
+    assert_eq!(
+        report.error,
+        Some("The SSH upload stopped before publication.")
+    );
+    assert_eq!(report.stage, Some(announced));
+    assert_eq!(std::fs::read(&source).unwrap(), b"upload contents");
+    assert_eq!(std::fs::read_dir(&remote).unwrap().count(), 0);
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+}
+
+#[tokio::test]
+async fn upload_declines_a_server_without_the_no_clobber_extension() {
+    use tokio::io::AsyncWriteExt;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("file");
+    std::fs::write(&source, b"upload contents").unwrap();
+    let (client, mut server) = tokio::io::duplex(128);
+    let (reader, writer) = tokio::io::split(client);
+    // A v3 VERSION response containing zero extensions.
+    server
+        .write_all(&[0, 0, 0, 5, 2, 0, 0, 0, 3])
+        .await
+        .unwrap();
+    let sftp = Sftp::new(writer, reader, Default::default()).await.unwrap();
+    let listing = Listing {
+        path: b"/remote".to_vec(),
+        entries: vec![],
+    };
+    let result = Upload::prepare(
+        &sftp,
+        Some(&listing),
+        &listing.path,
+        source.as_os_str().as_bytes(),
+    );
+    assert_eq!(
+        result.err(),
+        Some("This SSH server doesn’t support uploading without replacing existing files.")
+    );
+    let mut hello = [0; 9];
+    server.read_exact(&mut hello).await.unwrap();
+    assert_eq!(hello, [0, 0, 0, 5, 1, 0, 0, 0, 3]);
+    assert!(timeout(Duration::from_millis(50), server.read_u8())
+        .await
+        .is_err());
+}
