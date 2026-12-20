@@ -70,22 +70,33 @@ fn run() -> io::Result<()> {
     monitor.save(&mut temp)?;
     temp.flush()?;
     temp.persist(path).map_err(|error| error.error)?;
-    match monitor.status(&args[3], now) {
-        Status::Unavailable => println!("No recent reading"),
-        Status::Disabled => println!("Monitoring disabled"),
-        Status::Snoozed => println!("Alerts snoozed"),
-        Status::Normal => println!("No low-space warning"),
-        Status::Low => println!("Free space is below your reserve"),
+    let (warning, message) = match monitor.status(&args[3], now) {
+        Status::Unavailable => (false, "No recent reading".into()),
+        Status::Disabled => (false, "Monitoring disabled".into()),
+        Status::Snoozed => (false, "Alerts snoozed".into()),
+        Status::Normal => (false, "No low-space warning".into()),
+        Status::Low => (true, "Free space is below your reserve".into()),
         Status::Forecast {
             interval,
             consumed,
             seconds_to_reserve,
-        } => println!(
-            "{:.1} GB consumed in {:.1} days; reserve reached in about {:.1} days",
-            consumed as f64 / 1e9,
-            interval as f64 / 86400.0,
-            seconds_to_reserve as f64 / 86400.0
+        } => (
+            true,
+            format!(
+                "{:.1} GB consumed in {:.1} days; reserve reached in about {:.1} days",
+                consumed as f64 / 1e9,
+                interval as f64 / 86400.0,
+                seconds_to_reserve as f64 / 86400.0
+            ),
         ),
+    };
+    if args.last().is_some_and(|arg| arg == "--json") {
+        println!(
+            "{}",
+            serde_json::json!({ "warning": warning, "message": message })
+        );
+    } else {
+        println!("{message}");
     }
     Ok(())
 }

@@ -5,6 +5,8 @@ final class SpaceModel: ObservableObject {
     @Published var message = "Checking startup volume…"
     @Published var capacity = ""
     @Published var reserveGB = ""
+    @Published private(set) var warning = false
+    @Published private(set) var busy = false
     private let queue = DispatchQueue(label: "pairfinder.space")
     private var timer: Timer?
     private var wake: NSObjectProtocol?
@@ -12,6 +14,12 @@ final class SpaceModel: ObservableObject {
         .appendingPathComponent("PairFinder/free-space.json")
     private let executable = ProcessInfo.processInfo.environment["PAIRFINDER_SPACE"] ??
         URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("target/debug/pairfinder-space").path
+    private var samplePending = false
+
+    private struct Response: Decodable {
+        let warning: Bool
+        let message: String
+    }
 
     init() {
         sample()
@@ -35,6 +43,11 @@ final class SpaceModel: ObservableObject {
     }
 
     private func perform(_ action: String, value: UInt64? = nil) {
+        if busy {
+            if action == "sample" { samplePending = true }
+            return
+        }
+        busy = true
         queue.async { [self] in
             do {
                 let root = URL(fileURLWithPath: "/")
@@ -49,6 +62,7 @@ final class SpaceModel: ObservableObject {
                 var args = [state.path, action, id, String(now)]
                 if action == "sample" { args += [total.stringValue, free.stringValue] }
                 else if let value { args.append(String(value)) }
+                args.append("--json")
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = args
@@ -58,40 +72,54 @@ final class SpaceModel: ObservableObject {
                 try process.run()
                 let data = output.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
-                let result = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard process.terminationStatus == 0 else {
+                    let output = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    throw NSError(domain: "PairFinder", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: output])
+                }
+                let result = try JSONDecoder().decode(Response.self, from: data)
                 DispatchQueue.main.async {
                     self.capacity = String(format: "Startup volume: %.1f GB free of %.1f GB", free.doubleValue / 1e9, total.doubleValue / 1e9)
-                    self.message = process.terminationStatus == 0 ? result : "Monitor error: \(result)"
+                    self.message = result.message
+                    self.warning = result.warning
+                    self.finish()
                 }
             } catch {
-                DispatchQueue.main.async { self.message = "Monitor unavailable: \(error.localizedDescription)" }
+                DispatchQueue.main.async {
+                    self.message = "Monitor unavailable: \(error.localizedDescription)"
+                    self.warning = false
+                    self.finish()
+                }
             }
+        }
+    }
+
+    private func finish() {
+        busy = false
+        if samplePending {
+            samplePending = false
+            sample()
         }
     }
 }
 
-@main
-struct FreeSpaceApp: App {
-    @StateObject private var model = SpaceModel()
-    var body: some Scene {
-        Window("PairFinder Free Space", id: "free-space") {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Free space").font(.title)
-                Text(model.capacity)
-                Text(model.message).textSelection(.enabled)
-                HStack {
-                    Text("Reserve (GB)")
-                    TextField("Reserve", text: $model.reserveGB).frame(width: 80)
-                    Button("Set reserve") { model.setReserve() }
-                }
-                HStack {
-                    Button("Refresh") { model.sample() }
-                    Button("Snooze 1 day") { model.action("snooze", value: UInt64(Date().timeIntervalSince1970) + 86400) }
-                    Button("Disable") { model.action("disable") }
-                    Button("Enable") { model.action("enable") }
-                    Button("Clear history") { model.action("clear") }
-                }
-            }.padding().frame(minWidth: 600, minHeight: 180)
-        }
+struct FreeSpaceView: View {
+    @ObservedObject var model: SpaceModel
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(model.capacity).font(.headline)
+            Text(model.message).textSelection(.enabled)
+            HStack {
+                Text("Reserve (GB)")
+                TextField("Reserve", text: $model.reserveGB).frame(width: 80)
+                Button("Set reserve") { model.setReserve() }
+            }.disabled(model.busy)
+            HStack {
+                Button("Refresh") { model.sample() }
+                Button("Snooze 1 day") { model.action("snooze", value: UInt64(Date().timeIntervalSince1970) + 86400) }
+                Button("Disable") { model.action("disable") }
+                Button("Enable") { model.action("enable") }
+                Button("Clear history") { model.action("clear") }
+            }.disabled(model.busy)
+        }.padding().frame(minWidth: 520, minHeight: 160)
     }
 }
