@@ -20,7 +20,8 @@ use crate::recovery::{open_dir, private_directory_metadata, AmbiguousOutcome, Re
 use crate::reviewed_copy::Stage;
 use crate::{
     candidate_path, check_copy_cancelled, finish_staged_file, open_copy_input,
-    stage_file_data_with_cancellation, CollisionPolicy, CopyOutcome, CreateOutcome, MoveOutcome,
+    stage_copy_with_progress, CollisionPolicy, CopyOutcome, CopyProgress, CreateOutcome,
+    MoveOutcome,
 };
 use rustix::fs::{
     flock, fstat, fsync, mkdirat, openat, renameat, renameat_with, statat, unlinkat, AtFlags, Dir,
@@ -508,6 +509,18 @@ impl OperationJournal {
         policy: CollisionPolicy,
         cancelled: Option<&dyn Fn() -> bool>,
     ) -> io::Result<CopyOutcome> {
+        self.copy_file_with_progress(source, destination, policy, cancelled, None)
+    }
+
+    /// Report staged data bytes and their expected total before publication and Undo recording.
+    pub fn copy_file_with_progress(
+        &self,
+        source: &Path,
+        destination: &Path,
+        policy: CollisionPolicy,
+        cancelled: Option<&dyn Fn() -> bool>,
+        progress: Option<&CopyProgress<'_>>,
+    ) -> io::Result<CopyOutcome> {
         check_copy_cancelled(cancelled)?;
         self.protect(source)?;
         self.protect(destination)?;
@@ -523,7 +536,7 @@ impl OperationJournal {
         }
         let stage = Stage::new(&parent)?;
         let staged = stage.create_data()?;
-        stage_file_data_with_cancellation(&input, &staged, cancelled)?;
+        stage_copy_with_progress(&input, &staged, before.size as u64, cancelled, progress)?;
         let after = FileState::of(&fstat(&input)?)?;
         if before != after {
             return Err(io::Error::other("source changed while copying"));

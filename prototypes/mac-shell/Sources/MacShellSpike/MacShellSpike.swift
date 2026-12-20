@@ -1231,7 +1231,8 @@ private struct ShellView: View {
                 copyToPane(selected, destination: destination)
             } else {
                 fileAction = FileAction(kind: .copy, source: item.path,
-                                        destinationFolder: destination, initialName: item.rawName)
+                                        destinationFolder: destination, initialName: item.rawName,
+                                        sourceHost: model.smbShare?.host)
             }
         }
         menu.addAction("Move to Other Pane…") {

@@ -20,6 +20,7 @@ struct FinderChecks {
         let conflict = destination.appendingPathComponent(file.lastPathComponent)
         try existingData.write(to: conflict)
 
+        try await checkCopyProgress(in: root)
         try await checkCopyCancellation(in: root, sources: [file, second])
         if CommandLine.arguments.contains("--check-copy-cancel") { return }
 
@@ -106,6 +107,32 @@ struct FinderChecks {
         try await checkMenuMove(in: root)
         try await checkDropMove(in: root, source: file, bytes: sourceData)
         print("Finder transfer fixtures passed")
+    }
+
+    @MainActor
+    private static func checkCopyProgress(in root: URL) async throws {
+        let source = root.appendingPathComponent("progress-source")
+        let destination = root.appendingPathComponent("progress-copy")
+        let contents = Data(repeating: 42, count: 8 * 1024 * 1024)
+        try contents.write(to: source)
+        let name = Data(destination.lastPathComponent.utf8)
+        let action = FileAction(kind: .copy, source: path(source), destinationFolder: path(root), initialName: name)
+        let worker = ListingWorker()
+        var staged: [UInt64] = []
+        let journal = root.appendingPathComponent("Progress Journal", isDirectory: true)
+        let result: FileActionResult = try await withCheckedThrowingContinuation { continuation in
+            action.submit(name: name, keepBoth: false, recordUndo: true, journal: journal, on: worker,
+                          onProgress: { progress in
+                precondition(progress.totalBytes == UInt64(contents.count))
+                staged.append(progress.bytesCopied)
+            }) { continuation.resume(with: $0) }
+        }
+        precondition(staged.first == 0 && staged.last == UInt64(contents.count))
+        precondition(staged.contains { (1..<UInt64(contents.count)).contains($0) })
+        precondition(result.status == "copied")
+        let installed = try Data(contentsOf: destination)
+        precondition(installed == contents)
+        print("Regular file copy reports staged bytes followed by its outcome")
     }
 
     @MainActor

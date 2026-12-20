@@ -15,14 +15,15 @@ impl Drop for CopyState {
 }
 
 struct Callback<'a> {
-    cancelled: &'a dyn Fn() -> bool,
+    cancelled: Option<&'a dyn Fn() -> bool>,
+    progress: Option<&'a dyn Fn(u64) -> io::Result<()>>,
     error: Option<io::Error>,
 }
 
 extern "C" fn checkpoint(
-    _: c_int,
+    what: c_int,
     stage: c_int,
-    _: libc::copyfile_state_t,
+    state: libc::copyfile_state_t,
     _: *const c_char,
     _: *const c_char,
     context: *mut c_void,
@@ -35,12 +36,29 @@ extern "C" fn checkpoint(
     callback.error = if stage == libc::COPYFILE_ERR {
         Some(io::Error::last_os_error())
     } else {
-        // Prevent a caller's cancellation check from unwinding across the C callback.
+        // Prevent caller callbacks from unwinding across the C boundary.
         match catch_unwind(AssertUnwindSafe(|| {
-            check_copy_cancelled(Some(callback.cancelled))
+            check_copy_cancelled(callback.cancelled)?;
+            if let Some(progress) = callback.progress {
+                if what == libc::COPYFILE_COPY_DATA && stage == libc::COPYFILE_PROGRESS {
+                    let mut copied: libc::off_t = 0;
+                    let result = unsafe {
+                        libc::copyfile_state_get(
+                            state,
+                            libc::COPYFILE_STATE_COPIED as u32,
+                            ptr::from_mut(&mut copied).cast(),
+                        )
+                    };
+                    if result < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    progress(copied as u64)?;
+                }
+            }
+            Ok(())
         })) {
             Ok(result) => result.err(),
-            Err(_) => Some(io::Error::other("copy cancellation check failed")),
+            Err(_) => Some(io::Error::other("copy callback failed")),
         }
     };
     if callback.error.is_some() {
@@ -54,9 +72,11 @@ pub(super) fn copy(
     input: &File,
     staged: &File,
     cancelled: Option<&dyn Fn() -> bool>,
+    progress: Option<&dyn Fn(u64) -> io::Result<()>>,
 ) -> io::Result<()> {
-    let mut callback = cancelled.map(|cancelled| Callback {
+    let mut callback = (cancelled.is_some() || progress.is_some()).then_some(Callback {
         cancelled,
+        progress,
         error: None,
     });
     let state = if let Some(callback) = &mut callback {

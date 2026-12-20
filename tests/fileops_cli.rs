@@ -11,6 +11,55 @@ use std::{
 };
 
 #[test]
+fn regular_copy_reports_staged_bytes_before_its_outcome() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    let contents = vec![42; 8 * 1024 * 1024];
+    fs::write(root.join("source"), &contents)?;
+
+    for (mode, destination) in [
+        ("--journal", "recorded"),
+        ("--protect-journal", "unrecorded"),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_pairfinder-fileops"))
+            .current_dir(root)
+            .args([
+                mode,
+                "history",
+                "copy",
+                "--progress",
+                "--skip",
+                "source",
+                destination,
+            ])
+            .output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let mut records = serde_json::Deserializer::from_slice(&result.stdout)
+            .into_iter::<serde_json::Value>()
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(records.pop().unwrap()["status"], "copied");
+        let bytes = contents.len() as u64;
+        assert_eq!(records.first().unwrap()["bytesCopied"], 0);
+        assert_eq!(records.last().unwrap()["bytesCopied"], bytes);
+        assert!(records.iter().all(|record| record["totalBytes"] == bytes));
+        assert!(records.iter().any(|record| {
+            record["bytesCopied"]
+                .as_u64()
+                .is_some_and(|count| (1..bytes).contains(&count))
+        }));
+        assert!(records
+            .windows(2)
+            .all(|pair| { pair[0]["bytesCopied"].as_u64() < pair[1]["bytesCopied"].as_u64() }));
+        assert_eq!(fs::read(root.join(destination))?, contents);
+    }
+    Ok(())
+}
+
+#[test]
 fn cancelling_at_the_copy_entry_point_preserves_the_original_and_allows_a_retry() -> io::Result<()>
 {
     let tree = tempfile::tempdir()?;
@@ -37,6 +86,7 @@ fn cancelling_at_the_copy_entry_point_preserves_the_original_and_allows_a_retry(
                 mode,
                 journal,
                 "copy",
+                "--progress",
                 "--cancel-stdin",
                 "--keep-both",
                 "draft",
