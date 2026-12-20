@@ -35,6 +35,8 @@ In a separate step, CI registers a disposable extension and Open handler under t
 
 The context-menu CI step resolves a disposable file in the Windows Shell folder namespace, lists the file's verbs, and invokes a fixture context-menu verb. The receiver must acknowledge the exact path. This step exercises the registered verb through Windows Shell automation. Explorer selection requires the interactive desktop check below.
 
+The Send To CI step installs a uniquely named shortcut in the runner account's Send To folder. It uses the Windows Shell to drop a fixture file on the shortcut. The shortcut's receiver must acknowledge the exact path, including spaces, Unicode, and brackets. The step removes the shortcut and its temporary files and stops any fixture processes still running. [How Explorer delivers files to Send To shortcuts](https://devblogs.microsoft.com/oldnewthing/20170403-00/?p=95885).
+
 The interactive checks cover physical keyboard and mouse input, drag and drop between applications, launching an existing default app, and Explorer's visual context menus and Send To targets.
 
 ## Interactive conformance for [PF-805](https://github.com/OmniMCP-AI/pairfinder/issues/38)
@@ -57,7 +59,7 @@ Use a unique temporary folder with `left` and `right` subfolders and plain text 
 | Check | What to record |
 | --- | --- |
 | Enter both fixture paths, browse a subfolder and open a text file with Enter. | Both pane locations and the default handler that opened. |
-| Reveal the text file and use Explorer's context menu. On Windows 11, check **Show more options** if needed. | Whether Explorer selected the file, the observed Open/Open With verbs, and available Send To targets. Exercise a disposable local target, such as a ZIP beside the fixture, if offered. |
+| Reveal the text file and use Explorer's context menu. On Windows 11, check **Show more options** if needed. Choose a disposable local **Send to** target, such as a ZIP beside the fixture if offered. | Whether Explorer selected the file, the observed Open/Open With verbs, the Send To target chosen, and whether the output preserved the name and contents of the selected file. |
 | Drag a file from one pane to the other and an Explorer file into a pane. Drag a separate file out to an Explorer fixture folder. | Which drops copied, the destination contents, and whether the sources remained. |
 | Use Ctrl+C and Ctrl+V across panes, then repeat the paste. | Whether the first copy succeeded and the conflict preserved both files. |
 | Safe Delete a fixture file, close the shell, relaunch and restore it from **Recovery**. Repeat with a newly created file at the original path and use **Restore As…**. | Whether Recovery found the original path after relaunch, both restore paths preserved content and the conflict preserved the new file. |
