@@ -98,6 +98,8 @@ private struct ShellView: View {
     @State private var previewWorker = PreviewWorker()
     @State private var purposeFolder: String?
     @State private var compareOpen = false
+    @State private var recoveryOpen = false
+    @State private var recoverySource: Data?
 
     private var previewPath: Data? {
         let model = lastActive.active == .right ? right : left
@@ -116,9 +118,19 @@ private struct ShellView: View {
             }
         }
         .background(WindowReader { window = $0 })
-        .toolbar { Button("Compare") { compareOpen = true } }
+        .toolbar {
+            Button("Compare") { compareOpen = true }
+            Button("Recovery") {
+                let active = lastActive.active == .right ? right : left
+                recoverySource = active.items.first { $0.id == active.selection && !$0.directory }?.path
+                recoveryOpen = true
+            }
+        }
         .sheet(isPresented: $compareOpen) {
             ComparisonSheet(leftPath: left.navigation.rawPath, rightPath: right.navigation.rawPath)
+        }
+        .sheet(isPresented: $recoveryOpen) {
+            RecoverySheet(selectedFile: recoverySource) { left.reload(); right.reload() }
         }
         .sheet(item: Binding(get: { purposeFolder.map(PurposeFolder.init) }, set: { purposeFolder = $0?.path })) { folder in
             PurposeSheet(folder: folder.path)

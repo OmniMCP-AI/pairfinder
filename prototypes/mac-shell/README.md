@@ -5,8 +5,7 @@ the Rust listing core. It is not yet a release-ready application. From the
 repository root, build the adapter and run the shell:
 
 ```sh
-cargo build --bin pairfinder-list --bin pairfinder-purpose --bin pairfinder-compare
-cargo build --bin pairfinder-purpose
+cargo build --bin pairfinder-list --bin pairfinder-purpose --bin pairfinder-compare --bin pairfinder-recovery
 swift run --package-path prototypes/mac-shell MacShellSpike
 ```
 
@@ -39,6 +38,15 @@ subfolders** to recurse, and enter a timestamp tolerance in seconds if needed.
 File contents are unverified. Closing or cancelling the sheet cancels its
 comparison worker. Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 
+Choose **Recovery** in the toolbar, then select an existing private folder on
+the same volume as the file. **Move File to Recovery…** confirms the active
+pane's selected regular file and shows the recovery ID after moving it. Reopen
+the same Recovery folder to restore a saved file to its original location or
+enter an alternate absolute path. Restore preserves any file already at the
+destination. Set `PAIRFINDER_RECOVERY` to use a custom adapter path. See
+[Safe Delete and Recovery](../../docs/recovery.md) for setup and filesystem
+requirements.
+
 Space in a file pane toggles the preview beside the two panes. It follows the
 active pane's selection, shows file size and modification time, and uses the
 macOS Quick Look view for text, images, PDFs and audiovisual files. Other types
@@ -58,8 +66,7 @@ waits for the complete directory before showing rows. Each pane has at most one
 listing subprocess. When superseded or the window closes, it receives SIGKILL
 and the worker waits to reap it. If the operating system cannot terminate a
 process stuck in filesystem I/O, that pane waits for it before starting the most
-recent request; the other pane remains usable. The shell
-does not yet implement file operations or Finder integration.
+recent request; the other pane remains usable.
 
 After the direct listing process exits, the worker drains currently available
 output without waiting for descendants to close inherited pipes. It stops after
