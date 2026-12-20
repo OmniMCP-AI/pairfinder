@@ -53,6 +53,14 @@ struct ContextualCommandsChecks {
         let opened = try runTerminalCommand(fixtureCommand, ssh: ssh, shell: shell)
         try require(opened.status == 0 && opened.output == localPath)
 
+        let brew = folder.appendingPathComponent("brew")
+        try Data("#!/bin/sh\nprintf '%s\\n' \"$@\"\n".utf8).write(to: brew)
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: brew.path)
+        var installCommand: String?
+        try await ContextualTerminal.open(approvedCommand: [brew.path, "install", "ffmpeg"]) { installCommand = $0 }
+        let installed = try runTerminalCommand(requireValue(installCommand), ssh: ssh, shell: shell)
+        try require(installed.status == 0 && installed.output == Data("install\nffmpeg\n".utf8))
+
         try manager.removeItem(at: folder)
         let missing = try runTerminalCommand(fixtureCommand, ssh: ssh, shell: shell)
         try require(missing.status != 0 && missing.output.isEmpty)
