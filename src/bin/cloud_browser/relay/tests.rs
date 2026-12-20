@@ -38,26 +38,45 @@ fi
 set -eu
 cd -- "$(dirname -- "$0")"
 mode=$(cat mode)
-row='{{"Name":"{NAME}","ID":"uploaded-id","Size":5,"IsDir":false,"Hashes":{{"sha256":"{DIGEST}"}}}}'
 case "$1:$2" in
 listremotes:--json)
     printf '%s' '[{{"name":"Team Work","type":"drive"}}]'
     ;;
-lsjson:'Team Work:')
-    case " $* " in
-    *" --drive-root-folder-id reports-id "*)
-        case "$mode" in
-        revoked) exit 1 ;;
-        collision) printf '[%s]' "$row" ;;
-        duplicate) if [ -f uploaded ]; then printf '[%s,%s]' "$row" "$row"; else printf '[]'; fi ;;
-        wrong-hash) if [ -f uploaded ]; then printf '%s' '[{{"Name":"{NAME}","ID":"uploaded-id","Size":5,"IsDir":false}}]'; else printf '[]'; fi ;;
-        *) if [ -f uploaded ]; then printf '[%s]' "$row"; else printf '[]'; fi ;;
-        esac
+backend:query)
+    [ "$3" = 'Team Work:' ] && [ "$4" = "'reports-id' in parents and trashed = false and name = '{NAME}'" ] || exit 4
+    case "$mode" in
+    revoked) exit 1 ;;
+    collision)
+        printf '%s' '[{{"id":"existing-id","name":"{NAME}","mimeType":"text/plain","parents":["reports-id"]}}]'
+        exit 0
         ;;
-    *)
-        printf '%s' '[{{"Name":"Reports","ID":"reports-id","IsDir":true,"Size":-1}}]'
+    native-document)
+        printf '%s' '[{{"id":"document-id","name":"{NAME}","mimeType":"application/vnd.google-apps.document","parents":["reports-id"]}}]'
+        exit 0
         ;;
     esac
+    if [ ! -f uploaded ]; then
+        printf '%s' 'null'
+        exit 0
+    fi
+    object_id=uploaded-id
+    parent=reports-id
+    digest={DIGEST}
+    marker=$(cat upload-marker)
+    case "$mode" in
+    wrong-hash) digest= ;;
+    wrong-parent) parent=other-folder ;;
+    replacement) object_id=replacement-id; marker= ;;
+    esac
+    row=$(printf '{{"id":"%s","name":"{NAME}","mimeType":"text/plain","parents":["%s"],"size":"5","sha256Checksum":"%s","properties":{{"pairfinder-relay-id":"%s"}}}}' "$object_id" "$parent" "$digest" "$marker")
+    if [ "$mode" = duplicate ]; then
+        printf '[%s,%s]' "$row" "$row"
+    else
+        printf '[%s]' "$row"
+    fi
+    ;;
+lsjson:'Team Work:')
+    printf '%s' '[{{"Name":"Reports","ID":"reports-id","IsDir":true,"Size":-1}}]'
     ;;
 copyto:*)
     [ "$3" = 'Team Work:{NAME}' ] && [ "$4" = --drive-root-folder-id ] && [ "$5" = reports-id ]
@@ -66,7 +85,7 @@ copyto:*)
     *) exit 3 ;;
     esac
     case "$mode" in
-    collision|revoked) touch invalid-write; exit 1 ;;
+    collision|native-document|revoked) touch invalid-write; exit 1 ;;
     interrupted) exit 1 ;;
     waiting)
         printf '%s' "$2" > staged-path
@@ -75,6 +94,11 @@ copyto:*)
         ;;
     esac
     printf '%s' "$2" > staged-path
+    for arg in "$@"; do
+        case "$arg" in
+        pairfinder-relay-id=*) printf '%s' "${{arg#*=}}" > upload-marker ;;
+        esac
+    done
     /bin/cp "$2" uploaded
     ;;
 *) exit 2 ;;
@@ -134,6 +158,14 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     assert!(!fixture.directory.path().join("uploaded").exists());
 
     let upload = fixture.upload_arguments();
+    fixture.prepare("native-document");
+    let error = fixture.bridge.request(&review).await.unwrap_err();
+    assert!(error.contains("already exists"));
+    let error = fixture.bridge.request(&upload).await.unwrap_err();
+    assert!(error.contains("already exists"));
+    assert!(!fixture.directory.path().join("invalid-write").exists());
+
+    fixture.prepare("");
     assert_eq!(
         fixture.bridge.request(&upload).await.unwrap(),
         json!({"uploaded": NAME})
@@ -150,6 +182,8 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
         "interrupted",
         "duplicate",
         "wrong-hash",
+        "wrong-parent",
+        "replacement",
     ] {
         fixture.prepare(mode);
         let error = fixture.bridge.request(&upload).await.unwrap_err();

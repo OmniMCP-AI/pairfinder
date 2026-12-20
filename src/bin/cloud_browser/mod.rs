@@ -488,7 +488,7 @@ impl Bridge {
                     .await
                     .map_err(|_| ACCESS)?;
             }
-            let mut bytes = [0u8; 32 * 1024];
+            let mut bytes = vec![0u8; 32 * 1024];
             let mut total = 0;
             loop {
                 let count = stdout.read(&mut bytes).await.map_err(|_| ACCESS)?;

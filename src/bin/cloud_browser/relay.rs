@@ -5,6 +5,7 @@ use rustix::fs::{open, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
@@ -15,6 +16,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 const MAX_UPLOAD: u64 = 512 * 1024 * 1024;
+const TRANSFER_PROPERTY: &str = "pairfinder-relay-id";
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 const DESTINATION: &str =
     "Choose a unique, accessible Google Drive subfolder and save it again if it has moved.";
@@ -31,6 +33,21 @@ const CANCELLED_UPLOAD: &str =
 struct SourceInfo {
     size: u64,
     identity: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DriveFile {
+    id: String,
+    name: String,
+    mime_type: String,
+    parents: Vec<String>,
+    #[serde(default)]
+    trashed: bool,
+    size: Option<String>,
+    sha256_checksum: Option<String>,
+    #[serde(default)]
+    properties: BTreeMap<String, String>,
 }
 
 // A saved Drive path is resolved to a plain object ID one component at a time. A
@@ -101,10 +118,16 @@ impl Bridge {
         }
         let stage = tempfile::Builder::new()
             .prefix(".pairfinder-relay-")
+            .rand_bytes(24)
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()
             .map_err(|_| LOCAL_STAGE)?;
-        let path = stage.path().join(&name);
+        let transfer_id = stage
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(LOCAL_STAGE)?;
+        let path = stage.path().join("payload");
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -148,6 +171,12 @@ impl Bridge {
             "--immutable",
             "--inplace",
             "--stats=0",
+            "--metadata",
+            "--metadata-set",
+            &format!("{TRANSFER_PROPERTY}={transfer_id}"),
+            // rclone's standard path encoding as the Drive encoding passes
+            // the reviewed UTF-8 filename through unchanged.
+            "--drive-encoding=Slash,Ctl,Del,Dot",
             "--drive-skip-shortcuts",
             "--drive-skip-gdocs",
             "--drive-import-formats=",
@@ -155,29 +184,36 @@ impl Bridge {
         self.read_command(command, None, 0, &mut io::sink(), TRANSFER_TIMEOUT)
             .await
             .map_err(unconfirmed)?;
-        let rows = self
-            .relay_rows(remote, Some(id))
-            .await
-            .map_err(unconfirmed)?;
-        let mut matches = rows.iter().filter(|row| row.name == name);
-        let uploaded = matches.next().ok_or(UNCERTAIN)?;
-        if matches.next().is_some()
-            || uploaded.is_dir
-            || !valid_id(&uploaded.id)
-            || u64::try_from(uploaded.size).ok() != Some(size)
-            || !uploaded
-                .hashes
-                .get("sha256")
-                .is_some_and(|hash| hash.eq_ignore_ascii_case(&digest))
-        {
-            return Err(UNCERTAIN);
-        }
         // Use the same scoped selector again before reporting an upload to this path.
         if self
             .relay_destination(remote, folder)
             .await
             .map_err(unconfirmed)?
             != id
+        {
+            return Err(UNCERTAIN);
+        }
+        let rows = self
+            .relay_copy_rows(remote, id, &name)
+            .await
+            .map_err(unconfirmed)?;
+        let [uploaded] = rows.as_slice() else {
+            return Err(UNCERTAIN);
+        };
+        if uploaded.mime_type.is_empty()
+            || uploaded
+                .mime_type
+                .starts_with("application/vnd.google-apps.")
+            || uploaded.size.as_deref() != Some(&size_arg)
+            || !uploaded
+                .sha256_checksum
+                .as_deref()
+                .is_some_and(|hash| hash.eq_ignore_ascii_case(&digest))
+            || uploaded
+                .properties
+                .get(TRANSFER_PROPERTY)
+                .map(String::as_str)
+                != Some(transfer_id)
         {
             return Err(UNCERTAIN);
         }
@@ -190,15 +226,60 @@ impl Bridge {
         id: &str,
         name: &str,
     ) -> Result<(), &'static str> {
-        if self
-            .relay_rows(remote, Some(id))
-            .await?
-            .iter()
-            .any(|row| row.name == name)
-        {
+        if !self.relay_copy_rows(remote, id, name).await?.is_empty() {
             return Err(COLLISION);
         }
         Ok(())
+    }
+
+    async fn relay_copy_rows(
+        &mut self,
+        remote: &str,
+        id: &str,
+        name: &str,
+    ) -> Result<Vec<DriveFile>, &'static str> {
+        if !valid_id(id) {
+            return Err(DESTINATION);
+        }
+        // A normal lsjson listing can rewrite native document names and
+        // substitute shortcut targets for their entries.
+        let name_literal = name.replace('\\', "\\\\").replace('\'', "\\'");
+        let query = format!("'{id}' in parents and trashed = false and name = '{name_literal}'");
+        let mut bytes = Vec::new();
+        let command = self.relay_command(&[
+            "backend",
+            "query",
+            &format!("{remote}:"),
+            &query,
+            "--json",
+            "--drive-root-folder-id",
+            id,
+            "--drive-shared-with-me=false",
+            "--metadata",
+        ]);
+        self.read_command(
+            command,
+            None,
+            MAX_METADATA,
+            &mut bytes,
+            Duration::from_secs(30),
+        )
+        .await?;
+        // rclone serializes an empty Drive query as null.
+        let rows = serde_json::from_slice::<Option<Vec<DriveFile>>>(&bytes)
+            .map_err(|_| super::INVALID_RESPONSE)?
+            .unwrap_or_default();
+        if rows.len() > MAX_ENTRIES
+            || rows.iter().any(|row| {
+                row.name != name
+                    || row.parents.as_slice() != [id]
+                    || row.trashed
+                    || !valid_id(&row.id)
+            })
+        {
+            return Err(super::INVALID_RESPONSE);
+        }
+        Ok(rows)
     }
 
     async fn relay_rows(
