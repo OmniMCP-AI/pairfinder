@@ -86,6 +86,9 @@ async fn cancellation_reaches_an_in_flight_reader() {
     });
     let client = ().serve(client_io).await.unwrap();
     let running = server.await.unwrap();
+    let tools = client.list_all_tools().await.unwrap();
+    let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+    assert_eq!(names, ["list", "preview", "search"]);
     let args = serde_json::json!({"path": tree.path(), "limit": 1});
     let list =
         || CallToolRequestParams::new("list").with_arguments(args.as_object().unwrap().clone());
@@ -140,7 +143,10 @@ async fn client_sees_only_read_only_tools() {
     let running = server.await.unwrap();
     let tools = client.list_all_tools().await.unwrap();
     let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
-    assert_eq!(names, ["list", "preview", "search"]);
+    assert_eq!(
+        names,
+        ["disk_usage", "find_duplicates", "list", "preview", "search"]
+    );
     client.cancel().await.unwrap();
     running.cancel().await.unwrap();
 }
@@ -284,6 +290,202 @@ async fn client_receives_busy_when_worker_capacity_is_exhausted() {
         .unwrap();
     assert_eq!(result.is_error, Some(true));
     assert!(result.content[0].as_text().unwrap().text.contains("busy"));
+    client.cancel().await.unwrap();
+    running.cancel().await.unwrap();
+}
+
+fn scan_request(name: &'static str, path: &std::path::Path, limit: usize) -> CallToolRequestParams {
+    let args = serde_json::json!({"path": path, "limit": limit});
+    CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone())
+}
+
+#[tokio::test]
+async fn disk_tools_reject_ungranted_missing_linked_and_revoked_directories() {
+    let tree = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("outside.txt"), "ungranted").unwrap();
+    let link = tree.path().join("link");
+    std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+    let access = Arc::new(Access::default());
+    access.grant(tree.path(), true).unwrap();
+    let host = Server::new(access.clone());
+    let (server_io, client_io) = tokio::io::duplex(8192);
+    let server = tokio::spawn(async move { host.serve(server_io).await.unwrap() });
+    let client = ().serve(client_io).await.unwrap();
+    let running = server.await.unwrap();
+
+    for tool in ["disk_usage", "find_duplicates"] {
+        for path in [outside.path(), &link, &tree.path().join("missing")] {
+            let result = client
+                .call_tool(scan_request(tool, path, 10))
+                .await
+                .unwrap();
+            assert_eq!(result.is_error, Some(true));
+            assert_eq!(
+                result.content[0].as_text().unwrap().text,
+                "path unavailable or outside granted roots",
+            );
+        }
+        let result = client
+            .call_tool(scan_request(tool, tree.path(), 10))
+            .await
+            .unwrap();
+        assert_ne!(result.is_error, Some(true));
+        assert!(!result.content[0]
+            .as_text()
+            .unwrap()
+            .text
+            .contains("outside"));
+    }
+
+    access.revoke(tree.path()).unwrap();
+    for tool in ["disk_usage", "find_duplicates"] {
+        let result = client
+            .call_tool(scan_request(tool, tree.path(), 10))
+            .await
+            .unwrap();
+        assert_eq!(result.is_error, Some(true));
+    }
+
+    access.grant(tree.path(), false).unwrap();
+    let result = client
+        .call_tool(scan_request("find_duplicates", tree.path(), 10))
+        .await
+        .unwrap();
+    assert_eq!(result.is_error, Some(true));
+    assert!(result.content[0]
+        .as_text()
+        .unwrap()
+        .text
+        .contains("not enabled"));
+    let result = client
+        .call_tool(scan_request("disk_usage", tree.path(), 10))
+        .await
+        .unwrap();
+    assert_ne!(result.is_error, Some(true));
+
+    client.cancel().await.unwrap();
+    running.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn disk_tools_report_partial_scans_and_bound_details_with_totals() {
+    let tree = tempfile::tempdir().unwrap();
+    for index in 0..101 {
+        std::fs::write(tree.path().join(format!("copy-{index}")), "duplicate").unwrap();
+    }
+    let mut nested = tree.path().to_path_buf();
+    for _ in 0..65 {
+        nested.push("child");
+    }
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("too_deep"), "another file").unwrap();
+    let access = Arc::new(Access::default());
+    access.grant(tree.path(), true).unwrap();
+    let (server_io, client_io) = tokio::io::duplex(8192);
+    let server = tokio::spawn(async move { Server::new(access).serve(server_io).await.unwrap() });
+    let client = ().serve(client_io).await.unwrap();
+    let running = server.await.unwrap();
+
+    let disk = client
+        .call_tool(scan_request("disk_usage", tree.path(), 1_000))
+        .await
+        .unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(&disk.content[0].as_text().unwrap().text).unwrap();
+    assert_eq!(body["status"], "partial");
+    assert_eq!(body["truncated"], true);
+    assert_eq!(body["entries"].as_array().unwrap().len(), 100);
+    assert_eq!(body["totals"]["logical_bytes"], 909);
+    assert_eq!(body["totals"]["gaps"], 1);
+
+    let duplicates = client
+        .call_tool(scan_request("find_duplicates", tree.path(), 1))
+        .await
+        .unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(&duplicates.content[0].as_text().unwrap().text).unwrap();
+    assert_eq!(body["complete"], false);
+    assert_eq!(body["truncated"], true);
+    assert_eq!(body["skipped"]["depth_limit"], 1);
+    assert_eq!(body["group_count"], 1);
+    assert_eq!(body["groups"][0]["file_count"], 101);
+    assert_eq!(body["groups"][0]["paths"].as_array().unwrap().len(), 8);
+    assert_eq!(body["verified_bytes"], 900);
+
+    client.cancel().await.unwrap();
+    running.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn client_can_cancel_running_disk_tools() {
+    use rmcp::{
+        model::{CallToolRequest, CancelledNotification, CancelledNotificationParam},
+        service::PeerRequestOptions,
+        ServiceError,
+    };
+    use std::time::Duration;
+
+    let tree = tempfile::tempdir().unwrap();
+    for index in 0..2_048 {
+        std::fs::create_dir(tree.path().join(index.to_string())).unwrap();
+    }
+    let access = Arc::new(Access::default());
+    access.grant(tree.path(), true).unwrap();
+    let (server_io, client_io) = tokio::io::duplex(8192);
+    let server = tokio::spawn(async move {
+        Server::with_capacity(access, 1)
+            .serve(server_io)
+            .await
+            .unwrap()
+    });
+    let client = ().serve(client_io).await.unwrap();
+    let running = server.await.unwrap();
+    let probe = || scan_request("list", tree.path(), 0);
+
+    for tool in ["disk_usage", "find_duplicates"] {
+        let request = CallToolRequest::new(scan_request(tool, tree.path(), 0));
+        let handle = client
+            .send_cancellable_request(request.into(), PeerRequestOptions::no_options())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let result = client.call_tool(probe()).await.unwrap();
+                if result.content[0].as_text().unwrap().text == "server busy" {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("scan should be running");
+
+        let cancel = CancelledNotification::new(CancelledNotificationParam::new(
+            Some(handle.id.clone()),
+            Some("test cancellation".into()),
+        ));
+        client.send_notification(cancel.into()).await.unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), handle.await_response())
+                .await
+                .expect("cancellation should reach the client"),
+            Err(ServiceError::Cancelled { .. }),
+        ));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let result = client.call_tool(probe()).await.unwrap();
+                if result.is_error != Some(true) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("cancelled scan should release its slot");
+    }
+
     client.cancel().await.unwrap();
     running.cancel().await.unwrap();
 }

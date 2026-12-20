@@ -42,6 +42,27 @@ pub struct DuplicateGroup {
     pub paths: Vec<PathBuf>,
 }
 
+/// Display a scan-relative path, retaining the byte values of non-UTF-8 names.
+pub fn display_relative_path(path: &Path) -> String {
+    if path.as_os_str().is_empty() {
+        return ".".to_owned();
+    }
+    path.iter()
+        .map(|component| match component.to_str() {
+            Some(name) => name.to_owned(),
+            None => {
+                let hex: String = component
+                    .as_encoded_bytes()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                format!("[non-UTF-8: {hex}]")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 pub fn find_exact_duplicates(root: impl AsRef<Path>, cancel: &AtomicBool) -> DuplicateReport {
     let mut report = DuplicateReport::default();
     if !cancel.load(Ordering::Relaxed) {
@@ -57,17 +78,25 @@ pub fn find_exact_duplicates(root: impl AsRef<Path>, cancel: &AtomicBool) -> Dup
             });
         }
     }
-    report.cancelled = cancel.load(Ordering::Relaxed);
+    finish(&mut report, cancel.load(Ordering::Relaxed));
+    report
+}
+
+fn finish(report: &mut DuplicateReport, cancelled: bool) {
+    report.cancelled = cancelled;
     report.complete = !report.cancelled
         && report.limit.is_none()
         && report.skipped.unavailable == 0
         && report.skipped.depth_limit == 0;
-    report
 }
+
+#[cfg(all(unix, feature = "experimental-mcp"))]
+pub(crate) use platform::scan_pinned;
 
 #[cfg(unix)]
 mod platform {
     use super::*;
+    use crate::disk_scan::ScanScope;
     use rustix::fd::{AsFd, OwnedFd};
     use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, Stat};
     use std::collections::hash_map::DefaultHasher;
@@ -100,26 +129,73 @@ mod platform {
     struct Scanner<'a> {
         root: OwnedFd,
         root_stat: Stat,
-        cancel: &'a AtomicBool,
+        scope: ScanScope<'a>,
+        read_limit: &'static str,
+        entry_limit: &'static str,
         report: &'a mut DuplicateReport,
         bytes_left: u64,
         read_limit_reached: bool,
     }
 
     pub fn scan(root: &Path, cancel: &AtomicBool, report: &mut DuplicateReport) {
-        let root = match open_root(root).and_then(|fd| Ok((fs::fstat(&fd)?, fd))) {
-            Ok((root_stat, root)) => (root_stat, root),
+        let root = match open_root(root) {
+            Ok(root) => root,
             Err(error) => {
                 record_error(report, Path::new(""), error);
                 return;
             }
         };
-        let mut scanner = Scanner {
-            root: root.1,
-            root_stat: root.0,
-            cancel,
+        if let Err(error) = scan_directory(
+            root,
+            ScanScope {
+                cancelled: &|| cancel.load(Ordering::Relaxed),
+                directory_check: None,
+                max_entries: MAX_ENTRIES,
+                max_depth: MAX_DEPTH,
+            },
+            MAX_READ_BYTES,
+            "content read limit (32 GiB)",
+            "entry limit (250,000)",
             report,
-            bytes_left: MAX_READ_BYTES,
+        ) {
+            record_error(report, Path::new(""), error);
+        }
+    }
+
+    #[cfg(feature = "experimental-mcp")]
+    pub(crate) fn scan_pinned(root: OwnedFd, scope: ScanScope<'_>) -> io::Result<DuplicateReport> {
+        let mut report = DuplicateReport::default();
+        let cancelled = scope.cancelled;
+        scan_directory(
+            root,
+            scope,
+            256 * 1024 * 1024,
+            "content read limit (256 MiB)",
+            "entry limit",
+            &mut report,
+        )?;
+        finish(&mut report, cancelled());
+        Ok(report)
+    }
+
+    fn scan_directory(
+        root: OwnedFd,
+        scope: ScanScope<'_>,
+        bytes_left: u64,
+        read_limit: &'static str,
+        entry_limit: &'static str,
+        report: &mut DuplicateReport,
+    ) -> io::Result<()> {
+        let root_stat = fs::fstat(&root)?;
+        scope.check_directory(Path::new(""), &root_stat)?;
+        let mut scanner = Scanner {
+            root,
+            root_stat,
+            scope,
+            report,
+            bytes_left,
+            read_limit,
+            entry_limit,
             read_limit_reached: false,
         };
         let mut sizes = BTreeMap::new();
@@ -130,7 +206,7 @@ mod platform {
         let mut sampled = BTreeMap::new();
         for (size, candidates) in sizes.into_iter().filter(|(_, files)| files.len() > 1) {
             if scanner.cancelled() {
-                return;
+                return Ok(());
             }
             for candidate in candidates {
                 let key = match scanner.sample(&candidate) {
@@ -166,11 +242,12 @@ mod platform {
                 .cmp(&extra_bytes(left.file_bytes, left.paths.len()))
                 .then_with(|| left.paths[0].cmp(&right.paths[0]))
         });
+        Ok(())
     }
 
     impl Scanner<'_> {
         fn cancelled(&self) -> bool {
-            self.cancel.load(Ordering::Relaxed)
+            (self.scope.cancelled)()
         }
 
         fn stopped(&self) -> bool {
@@ -183,7 +260,7 @@ mod platform {
             }
             if bytes > self.bytes_left {
                 self.read_limit_reached = true;
-                self.report.limit = Some("content read limit (32 GiB)");
+                self.report.limit = Some(self.read_limit);
                 return Err(io::Error::other("content read limit"));
             }
             self.bytes_left -= bytes;
@@ -219,8 +296,8 @@ mod platform {
                     }
                     None => break,
                 };
-                if self.report.entries_scanned == MAX_ENTRIES {
-                    self.report.limit = Some("entry limit (250,000)");
+                if self.report.entries_scanned == self.scope.max_entries {
+                    self.report.limit = Some(self.entry_limit);
                     break;
                 }
                 self.report.entries_scanned += 1;
@@ -246,12 +323,16 @@ mod platform {
                 return Ok(());
             }
             match FileType::from_raw_mode(stat.st_mode) {
-                FileType::Directory if depth == MAX_DEPTH => self.report.skipped.depth_limit += 1,
+                FileType::Directory if depth == self.scope.max_depth => {
+                    self.report.skipped.depth_limit += 1
+                }
                 FileType::Directory => {
                     let child = open_directory(dir, name, self.root_stat.st_dev as u64)?;
-                    if fs::fstat(&child)?.st_ino != stat.st_ino {
+                    let opened = fs::fstat(&child)?;
+                    if opened.st_ino != stat.st_ino {
                         return Err(changed());
                     }
+                    self.scope.check_directory(path, &opened)?;
                     self.walk(child, path, depth + 1, sizes);
                 }
                 FileType::Symlink => self.report.skipped.symlinks += 1,
@@ -281,6 +362,10 @@ mod platform {
             while let Some(part) = components.next() {
                 let dir = parent.as_ref().unwrap_or(&self.root);
                 if components.peek().is_none() {
+                    if let Some(check) = self.scope.directory_check {
+                        let directory = candidate.path.parent().unwrap_or(Path::new(""));
+                        check(directory, &fs::fstat(dir)?)?;
+                    }
                     return open_regular(dir, part, &candidate.stat);
                 }
                 parent = Some(open_directory(dir, part, self.root_stat.st_dev as u64)?);
@@ -298,12 +383,12 @@ mod platform {
                 file.read_exact_at(&mut bytes[..size as usize], 0)?;
                 hasher.write(&bytes[..size as usize]);
             } else {
-                self.account_read(bytes.len() as u64)?;
                 for (chunk, offset) in bytes.chunks_exact_mut(SAMPLE_BYTES).zip([
                     0,
                     (size - SAMPLE_BYTES as u64) / 2,
                     size - SAMPLE_BYTES as u64,
                 ]) {
+                    self.account_read(chunk.len() as u64)?;
                     file.read_exact_at(chunk, offset)?;
                 }
                 hasher.write(&bytes);

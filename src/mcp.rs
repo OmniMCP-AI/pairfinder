@@ -1,6 +1,9 @@
 //! Experimental read-only MCP access. See docs/mcp-experimental.md for limitations.
 #[cfg(unix)]
 pub use crate::mcp_server::Server;
+#[cfg(unix)]
+#[path = "mcp_disk.rs"]
+mod disk;
 use cap_std::{ambient_authority, fs::Dir};
 use std::{
     collections::HashMap,
@@ -17,6 +20,8 @@ struct Grant {
     root: PathBuf,
     requested: PathBuf,
     active: AtomicBool,
+    #[cfg(unix)]
+    allow_duplicates: bool,
 }
 
 #[derive(Default)]
@@ -140,6 +145,8 @@ fn check(grant: &Grant, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
 pub(crate) struct AuthorizedRead {
     grant: Arc<Grant>,
     relative: PathBuf,
+    #[cfg(unix)]
+    scan_directories: disk::ScanDirectories,
 }
 
 #[cfg(unix)]
@@ -196,6 +203,8 @@ fn check_directory(grant: &Grant, relative: &Path, original: Option<(u64, u64)>)
 }
 
 impl Access {
+    /// Grant metadata access. The content flag also permits exact-duplicate
+    /// scanning on Unix, which compares file contents locally.
     pub fn grant(&self, root: impl AsRef<Path>, _content: bool) -> io::Result<()> {
         let requested = absolute(root.as_ref())?;
         let root = fs::canonicalize(&requested)?;
@@ -205,6 +214,8 @@ impl Access {
             root,
             requested,
             active: AtomicBool::new(true),
+            #[cfg(unix)]
+            allow_duplicates: _content,
         };
         check(&grant, &|| false)?;
         let mut roots = self.roots.lock().unwrap();
@@ -269,6 +280,8 @@ impl Access {
         Ok(AuthorizedRead {
             grant: grant.clone(),
             relative: relative.to_path_buf(),
+            #[cfg(unix)]
+            scan_directories: disk::ScanDirectories::default(),
         })
     }
 
@@ -343,7 +356,8 @@ impl AuthorizedRead {
 
     #[cfg(unix)]
     pub(crate) fn revalidate(&self, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
-        check(&self.grant, cancelled)
+        check(&self.grant, cancelled)?;
+        self.scan_directories.revalidate(&self.grant, cancelled)
     }
 
     pub(crate) fn list(

@@ -38,10 +38,12 @@ fn host_rejects_unavailable_content_access() {
 async fn explicit_root_enables_a_stdio_client() {
     let tree = tempfile::tempdir().unwrap();
     std::fs::write(tree.path().join("note.txt"), "secret").unwrap();
+    std::fs::write(tree.path().join("copy.txt"), "secret").unwrap();
     let mut child = ChildGuard(
         Command::new(env!("CARGO_BIN_EXE_pairfinder-mcp"))
             .arg("--root")
             .arg(tree.path())
+            .arg("--allow-duplicates")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -83,6 +85,46 @@ async fn explicit_root_enables_a_stdio_client() {
     let body: serde_json::Value =
         serde_json::from_str(&preview.content[0].as_text().unwrap().text).unwrap();
     assert_eq!(body, serde_json::json!({"kind": "file", "size_bytes": 6}));
+    for tool in ["disk_usage", "find_duplicates"] {
+        let result = client
+            .call_tool(
+                CallToolRequestParams::new(tool).with_arguments(
+                    serde_json::json!({"path": tree.path(), "limit": 5})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_ne!(result.is_error, Some(true), "{result:?}");
+        let body: serde_json::Value =
+            serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
+        if tool == "disk_usage" {
+            let local = pairfinder_core::disk_usage::scan(
+                tree.path().canonicalize().unwrap(),
+                &[],
+                &std::sync::atomic::AtomicBool::new(false),
+                |_| Ok(()),
+            )
+            .unwrap();
+            assert_eq!(body["totals"], serde_json::to_value(local.totals).unwrap());
+            assert_eq!(body["status"], "complete");
+        } else {
+            let local = pairfinder_core::exact_duplicates::find_exact_duplicates(
+                tree.path().canonicalize().unwrap(),
+                &std::sync::atomic::AtomicBool::new(false),
+            );
+            assert_eq!(body["complete"], true);
+            assert_eq!(body["verified_bytes"], local.verified_bytes);
+            assert_eq!(body["potential_bytes"], local.potential_bytes);
+            assert_eq!(body["group_count"], local.groups.len());
+            assert_eq!(
+                body["groups"][0]["paths"],
+                serde_json::json!(local.groups[0].paths),
+            );
+        }
+    }
     assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGUSR1) }, 0);
     let args = serde_json::json!({"path": tree.path().to_str().unwrap(), "limit": 5});
     let mut denied = false;

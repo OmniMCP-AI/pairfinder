@@ -1,8 +1,7 @@
-use pairfinder_core::exact_duplicates::find_exact_duplicates;
+use pairfinder_core::exact_duplicates::{display_relative_path, find_exact_duplicates};
 use serde_json::json;
 use std::env;
 use std::io::{self, Write};
-use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 fn main() {
@@ -35,14 +34,16 @@ fn run() -> io::Result<()> {
             json!({
                 "fileBytes": group.file_bytes,
                 "fileCount": group.paths.len(),
-                "paths": group.paths.iter().take(path_limit).map(|path| display_path(path)).collect::<Vec<_>>(),
+                "paths": group.paths.iter().take(path_limit).map(|path| display_relative_path(path)).collect::<Vec<_>>(),
             })
         })
         .collect::<Vec<_>>();
     let errors = report
         .errors
         .iter()
-        .map(|error| json!({ "path": display_path(&error.path), "message": error.message }))
+        .map(
+            |error| json!({ "path": display_relative_path(&error.path), "message": error.message }),
+        )
         .collect::<Vec<_>>();
     let output = json!({
         "complete": report.complete,
@@ -58,24 +59,4 @@ fn run() -> io::Result<()> {
     let mut writer = io::stdout().lock();
     serde_json::to_writer(&mut writer, &output)?;
     writeln!(writer)
-}
-
-fn display_path(path: &Path) -> String {
-    if path.as_os_str().is_empty() {
-        return ".".to_owned();
-    }
-    path.iter()
-        .map(|component| match component.to_str() {
-            Some(name) => name.to_owned(),
-            None => {
-                let hex: String = component
-                    .as_encoded_bytes()
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect();
-                format!("[non-UTF-8: {hex}]")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("/")
 }
