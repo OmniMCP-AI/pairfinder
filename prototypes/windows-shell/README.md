@@ -29,6 +29,10 @@ dotnet run --project prototypes/windows-shell -- --smoke target/debug/pairfinder
 
 The Windows CI job compiles the shell, records the runner OS and calls the listing, copy and Recovery code used by the window. Its temporary fixture covers independent folder listings, Unicode names, copy contents, destination conflicts, restore from a reopened Recovery store, alternate restore, and refusal of files with shared permissions. It checks a linked restore path when the runner can create symbolic links.
 
+The job also launches the WinForms prototype twice with a private fixture and Recovery store. Targeted keyboard messages exercise pane navigation and Safe Delete. When the runner clipboard starts empty, they also test Ctrl+C and Ctrl+V with the Windows file clipboard. The check calls the WinForms drop handler with file-drop data and confirms that a repeated drop preserves both files. The second process uses the Recovery menu and Restore button. CI removes the fixture after both launches.
+
+The interactive checks below cover physical keyboard and mouse input, drag and drop between applications, the default handler launch, and Explorer verbs and Send To.
+
 ## Interactive conformance for [PF-805](https://github.com/OmniMCP-AI/pairfinder/issues/38)
 
 Record the Windows edition, version and build, for example with
