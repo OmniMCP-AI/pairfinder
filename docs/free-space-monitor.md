@@ -29,8 +29,10 @@ volume's previous readings.
 
 To measure growth in one folder, open Disk Usage and choose **Scan & Remember**.
 A later complete scan of that folder compares allocated and logical bytes with
-the saved baseline. Use **Clear Scan History** in Disk Usage to forget those
-folder baselines.
+the saved baseline. **Child Folder Changes** compares matching immediate
+subfolders from the two complete scans. New, missing, replaced and hard-linked
+subfolders receive a status without a byte estimate. Use **Clear Scan History**
+in Disk Usage to forget those folder baselines.
 
 When space needs attention, the browser shows a single notice for the monitored volumes.
 **Review Free Space** opens the Free Space window with a warned volume selected. The window

@@ -65,7 +65,9 @@ fn retains_a_partial_subtotal_when_a_directory_is_denied() {
     let summary = summary.unwrap();
     assert_eq!(summary.status, ScanStatus::Partial);
     assert_eq!(summary.totals.logical_bytes, 7);
-    assert!(serde_json::to_value(summary).unwrap()["local_root"].is_null());
+    let evidence = serde_json::to_value(summary).unwrap();
+    assert!(evidence["local_root"].is_null());
+    assert!(evidence["subtrees"].is_null());
     assert_eq!(gaps, [b"denied".to_vec()]);
 }
 
@@ -187,6 +189,78 @@ fn adapter_identifies_only_complete_local_root_scans_for_comparison() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn adapter_measures_subtrees_with_identity_from_the_same_scan() {
+    use serde_json::Value;
+    use std::process::Command;
+
+    let root = tempfile::tempdir().unwrap();
+    let changed = root.path().join("changed");
+    let replaced = root.path().join("replaced");
+    let removed = root.path().join("removed");
+    let linked = root.path().join("linked");
+    for folder in [&changed, &replaced, &removed, &linked] {
+        fs::create_dir(folder).unwrap();
+    }
+    fs::create_dir(changed.join("nested")).unwrap();
+    fs::write(changed.join("nested/file"), [1; 13]).unwrap();
+    fs::write(removed.join("file"), [1; 29]).unwrap();
+    fs::write(linked.join("file"), [1; 7]).unwrap();
+    fs::hard_link(linked.join("file"), root.path().join("alias")).unwrap();
+
+    let take_scan = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_pairfinder-disk-usage"))
+            .arg(root.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let last: Value = serde_json::from_slice(
+            output
+                .stdout
+                .split(|&byte| byte == b'\n')
+                .filter(|row| !row.is_empty())
+                .last()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(last["type"], "finished");
+        last["data"].clone()
+    };
+    let find = |scan: &Value, name: &str| {
+        let expected = serde_json::json!(name.as_bytes());
+        scan["subtrees"]
+            .as_array()
+            .expect("local subtree data")
+            .iter()
+            .find(|branch| branch["name"] == expected)
+            .cloned()
+    };
+    let before = take_scan();
+    fs::write(changed.join("nested/file"), [1; 41]).unwrap();
+    fs::remove_dir_all(removed).unwrap();
+    fs::rename(&replaced, root.path().join("moved")).unwrap();
+    fs::create_dir(replaced).unwrap();
+    let after = take_scan();
+
+    assert_eq!(before["status"], "complete");
+    assert!(before["local_root"]["volume"].is_array());
+    assert_eq!(before["local_root"], after["local_root"]);
+    let old = find(&before, "changed").unwrap();
+    let new = find(&after, "changed").unwrap();
+    assert!(old["identity"].is_object());
+    assert_eq!(old["identity"], new["identity"]);
+    assert_eq!(old["logical"], 13);
+    assert_eq!(new["logical"], 41);
+    assert_ne!(
+        find(&before, "replaced").unwrap()["identity"],
+        find(&after, "replaced").unwrap()["identity"]
+    );
+    assert!(find(&before, "removed").is_some());
+    assert!(find(&after, "removed").is_none());
+    assert_eq!(find(&after, "linked").unwrap()["has_hard_links"], true);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_directory_replaced_during_a_scan_has_no_comparison_identity() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().join("chosen");
@@ -206,4 +280,26 @@ fn a_directory_replaced_during_a_scan_has_no_comparison_identity() {
     assert_eq!(summary.status, ScanStatus::Complete);
     assert_eq!(summary.totals.logical_bytes, 13);
     assert!(serde_json::to_value(summary).unwrap()["local_root"].is_null());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn moving_a_child_during_a_scan_withholds_subtree_comparison() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("chosen");
+    let child = root.join("child");
+    fs::create_dir_all(&child).unwrap();
+    fs::write(child.join("file"), [1; 13]).unwrap();
+    let mut moved = false;
+    let summary = scan(&root, &[], &AtomicBool::new(false), |event| {
+        if !moved && matches!(event, Event::Entry { entry, .. } if entry.complete) {
+            fs::rename(&child, fixture.path().join("moved"))?;
+            moved = true;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(moved);
+    assert_eq!(summary.totals.logical_bytes, 13);
+    assert!(serde_json::to_value(summary).unwrap()["subtrees"].is_null());
 }

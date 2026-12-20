@@ -472,9 +472,23 @@ filesystems with shared blocks.
 
 Choose **Scan & Remember** to save the latest complete scan of the folder you
 opened in Disk Usage. Later complete scans of that same local folder show how
-allocated and logical totals changed since the saved scan. **Scan & Remember**
-also updates the baseline. PairFinder stores the totals, folder identity and
-scan date on this Mac. **Clear Scan History** removes the saved baselines.
+allocated and logical totals changed since the saved scan. Expand **Child
+Folder Changes** to see changes to its immediate subfolders, including bytes
+in their descendants. PairFinder compares a subfolder only when the raw name
+and directory identity match in two complete scans on the same local volume.
+New, missing and replaced folders have no byte delta. PairFinder also skips
+subfolder deltas when either scan found hard-linked files in that subfolder,
+since scan order can move the counted bytes between paths.
+
+Capture a new baseline to use child folder comparison with older remembered
+scans. Subfolder measurements require a stable scan root and are stored for
+roots with up to 128 immediate subfolders. No child folder comparison appears
+with an incomplete scan, including denied paths or a volume boundary. To
+compare a deeper level, open Disk Usage from that folder and remember a scan.
+PairFinder stores the scan date, identities, totals and measured child folder
+names on this Mac. **Scan & Remember** updates the baseline and **Clear Scan
+History** removes it.
+
 If a complete comparison shows more allocated space, **Review Folder Growth…**
 opens a Spring Cleaning preview for that folder. Free Space suggests an
 available, remembered review folder on the selected volume. **Review…** opens

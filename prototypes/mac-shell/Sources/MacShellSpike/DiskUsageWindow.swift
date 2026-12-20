@@ -94,6 +94,9 @@ private struct DiskUsageFrame {
     var gaps: [DiskUsageGap] = []
     var error: String?
     var summary: DiskUsageSummary?
+    var historyRevision = 0
+    var historyObservation: DiskUsageHistory.Observation?
+    var unableToRemember = false
 }
 
 @MainActor
@@ -102,15 +105,12 @@ private final class DiskUsageModel: ObservableObject {
     @Published private(set) var frame = DiskUsageFrame(components: [])
     @Published private(set) var rows: [DiskUsageEntry] = []
     @Published private(set) var waiting = false
-    @Published private(set) var historyObservation: DiskUsageHistory.Observation?
-    @Published private(set) var unableToRemember = false
     @Published var metric: DiskUsageMetric = .allocated { didSet { render() } }
 
     var canGoBack: Bool { !parents.isEmpty }
     var isScanning: Bool { frame.phase == .scanning }
     var isRoot: Bool { frame.components.isEmpty }
     var localIdentity: (device: UInt64, inode: UInt64)? { current.summary?.localIdentity }
-    private(set) var historyRevision = 0
     var path: String {
         frame.components.reduce(diskUsagePath(root)) { prefix, component in
             let separator = prefix.hasSuffix("/") ? "" : "/"
@@ -173,8 +173,6 @@ private final class DiskUsageModel: ObservableObject {
         redraw += 1
         worker.cancel()
         waiting = false
-        historyObservation = nil
-        unableToRemember = false
         buffer.removeAll()
         pendingRender?.cancel()
         pendingRender = nil
@@ -185,8 +183,8 @@ private final class DiskUsageModel: ObservableObject {
         invalidate()
         let request = generation
         let startedAt = Date()
-        historyRevision = DiskUsageHistory.shared.revision
         current = DiskUsageFrame(components: components)
+        current.historyRevision = DiskUsageHistory.shared.revision
         rows = []
         frame = current
         let executable = AdapterLocator.executable("pairfinder-disk-usage", override: "PAIRFINDER_DISK_USAGE")
@@ -259,11 +257,11 @@ private final class DiskUsageModel: ObservableObject {
             }
             if current.components.isEmpty, current.gaps.isEmpty {
                 let history = DiskUsageHistory.shared
-                historyObservation = history.observe(summary, remember: remember, startedAt: startedAt,
-                                                     revision: historyRevision)
+                current.historyObservation = history.observe(summary, remember: remember, startedAt: startedAt,
+                                                             revision: current.historyRevision)
             }
-            unableToRemember = remember && historyObservation == nil
         }
+        current.unableToRemember = remember && current.historyObservation == nil
         render()
     }
 
@@ -271,7 +269,9 @@ private final class DiskUsageModel: ObservableObject {
         // Publish only metadata here. Keeping the entry map out of the displayed
         // frame avoids copying it again on every streamed change.
         frame = DiskUsageFrame(components: current.components, phase: current.phase,
-                               totals: current.totals, gaps: current.gaps, error: current.error)
+                               totals: current.totals, gaps: current.gaps, error: current.error,
+                               historyRevision: current.historyRevision, historyObservation: current.historyObservation,
+                               unableToRemember: current.unableToRemember)
         renderTask?.cancel()
         redraw += 1
         let revision = redraw
@@ -450,35 +450,89 @@ struct DiskUsageWindow: View {
                     model.scanAndRemember()
                 }
                 .disabled(model.isScanning)
-                .help("Scan this folder and keep its latest complete local totals on this Mac for future comparisons.")
+                .help("Scan this folder and save its latest complete totals and child-folder measurements on this Mac.")
                 Button("Clear Scan History", action: history.clear)
             }
-            if model.historyRevision == history.revision {
-                if let observation = model.historyObservation {
+            if model.frame.historyRevision == history.revision {
+                if let observation = model.frame.historyObservation {
                     switch observation {
                     case .baselineSaved:
-                        Text("Saved a baseline for this folder.")
+                        Text("Saved a baseline. Scan again after this folder changes.")
                     case .overlappingBaselineKept:
                         Text("Another window saved a baseline for this folder during this scan.")
                     case .change(let change):
                         Text("Since \(change.previousDate.formatted(date: .abbreviated, time: .shortened)) · \(changeText(change.allocated)) allocated · \(changeText(change.logical)) logical")
                             .monospacedDigit()
                             .help("Change in scanned folder totals. Allocated blocks can differ from free space on the volume.")
+                        subtreeChanges(change.subtrees)
                         if case .increased = change.allocated, !model.isScanning, let identity = model.localIdentity {
                             Button("Review Folder Growth…") {
                                 growthEvidence = CleanupFolderGrowth(change: change, device: identity.device,
-                                                                     inode: identity.inode, revision: model.historyRevision)
+                                                                     inode: identity.inode, revision: model.frame.historyRevision)
                                 growthReview = SpringCleaningRequest(root: model.root)
                             }
                             .help("Preview which files may be worth keeping or archiving. This uses the same folder as the disk usage scan.")
                         }
                     }
-                } else if model.unableToRemember {
+                } else if model.frame.unableToRemember {
                     Text("A baseline needs a complete scan of the selected local folder.")
+                } else if model.frame.phase == .complete, model.localIdentity != nil {
+                    Text("No matching baseline for this folder and volume.")
+                        .foregroundStyle(.secondary)
                 }
             }
         }
         .font(.callout)
+    }
+
+    @ViewBuilder
+    private func subtreeChanges(_ changes: [DiskUsageHistory.SubtreeChange]?) -> some View {
+        if let changes {
+            if changes.isEmpty {
+                Text("No measured changes in child folders.")
+                    .foregroundStyle(.secondary)
+            } else {
+                DisclosureGroup("Child Folder Changes (\(changes.count))") {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(changes) { change in
+                                HStack {
+                                    Text(diskUsagePath(change.name))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .textSelection(.enabled)
+                                    Spacer()
+                                    Text(subtreeChangeText(change.result))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .frame(maxHeight: 140)
+                }
+            }
+        } else {
+            Text("Child folder comparison needs two complete scans with saved child folder measurements.")
+                .foregroundStyle(.secondary)
+                .help("Choose Scan & Remember to capture a new baseline. Child folder measurements are available for stable local scans with up to 128 immediate subfolders.")
+        }
+    }
+
+    private func subtreeChangeText(_ result: DiskUsageHistory.SubtreeChange.Result) -> String {
+        switch result {
+        case .change(let logical, let allocated):
+            return "\(changeText(allocated)) allocated · \(changeText(logical)) logical"
+        case .unavailable(let reason):
+            switch reason {
+            case .absentBefore: return "Missing from saved scan"
+            case .absentNow: return "Missing from current scan"
+            case .replaced: return "Folder identity changed"
+            case .identityUnavailable: return "Folder identity unavailable"
+            case .hardLinks: return "Hard links prevent a reliable comparison"
+            }
+        }
     }
 
     private func changeText(_ bytes: DiskUsageHistory.Bytes) -> String {

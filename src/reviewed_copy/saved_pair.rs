@@ -1,5 +1,4 @@
 use super::*;
-use std::os::fd::AsRawFd;
 
 #[derive(Serialize, Deserialize)]
 struct SavedRoot {
@@ -104,31 +103,7 @@ impl SavedRoot {
             return Err(io::Error::other("a saved pair requires local folders"));
         }
         fs::accessat(fd, ".", Access::READ_OK | Access::EXEC_OK, AtFlags::EACCESS)?;
-        let mut request = libc::attrlist {
-            bitmapcount: libc::ATTR_BIT_MAP_COUNT,
-            reserved: 0,
-            commonattr: 0,
-            volattr: libc::ATTR_VOL_UUID | libc::ATTR_VOL_INFO,
-            dirattr: 0,
-            fileattr: 0,
-            forkattr: 0,
-        };
-        // The returned UUID follows the four-byte response length.
-        let mut response = [0_u32; 5];
-        let code = unsafe {
-            libc::fgetattrlist(
-                fd.as_raw_fd(),
-                (&mut request as *mut libc::attrlist).cast(),
-                response.as_mut_ptr().cast(),
-                std::mem::size_of_val(&response),
-                0,
-            )
-        };
-        let [length, a, b, c, d] = response;
-        let volume = [a, b, c, d];
-        if code != 0 || length != 20 || volume == [0; 4] {
-            return Err(io::Error::other("the local volume could not be identified"));
-        }
+        let volume = crate::local_volume::uuid(fd)?;
         Ok((fs::fstat(fd)?, volume))
     }
 }
