@@ -23,12 +23,14 @@ const WORD_NAMESPACES: [&str; 2] = [
 pub(crate) struct ExtractedDocx {
     pub text: String,
     pub issue: Option<String>,
+    pub body_incomplete: bool,
 }
 
 #[derive(Default)]
 struct BodyText {
     text: String,
     incomplete: bool,
+    supplementary: bool,
 }
 
 pub(crate) fn extract(bytes: &[u8]) -> Result<ExtractedDocx, String> {
@@ -91,12 +93,15 @@ pub(crate) fn extract(bytes: &[u8]) -> Result<ExtractedDocx, String> {
         return Err(invalid_body.into());
     }
 
-    let mut extracted = BodyText::default();
+    let mut extracted = BodyText {
+        supplementary,
+        ..BodyText::default()
+    };
     collect(body, ns, 0, &mut extracted);
     if extracted.text.trim().is_empty() {
         return Err("No extractable text in the Word document body.".into());
     }
-    let issue = match (extracted.incomplete, supplementary) {
+    let issue = match (extracted.incomplete, extracted.supplementary) {
         (true, true) => Some("Some Word body text could not be extracted and supplementary Word content was omitted.".into()),
         (true, false) => Some("Some Word body text exceeded extraction limits or could not be read.".into()),
         (false, true) => Some("Supplementary Word content was omitted.".into()),
@@ -105,6 +110,7 @@ pub(crate) fn extract(bytes: &[u8]) -> Result<ExtractedDocx, String> {
     Ok(ExtractedDocx {
         text: extracted.text,
         issue,
+        body_incomplete: extracted.incomplete,
     })
 }
 
@@ -231,7 +237,7 @@ fn collect(node: Node<'_, '_>, ns: &str, depth: usize, extracted: &mut BodyText)
         "tblPr" | "tblGrid" | "trPr" | "tcPr" | "sdtPr" | "sdtEndPr" | "customXmlPr"
         | "bookmarkStart" | "bookmarkEnd" | "proofErr" => {}
         "sectPr" => {
-            extracted.incomplete |= node.children().any(|child| {
+            extracted.supplementary |= node.children().any(|child| {
                 child.has_tag_name((ns, "headerReference"))
                     || child.has_tag_name((ns, "footerReference"))
             });
