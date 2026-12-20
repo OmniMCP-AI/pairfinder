@@ -209,10 +209,32 @@ func editedHandoff() throws {
 
     let draftName = "Acme draft 2.docx"
     let scanName = "scan-017.pdf"
-    let initialNames = ["Acme signed.pdf", "Acme proposal.docx", draftName,
-                        "Acme approved delivery.zip", scanName, "Beta"]
-    for name in initialNames where name != "Beta" {
+    let originals = ["Acme signed.pdf", "Acme proposal.docx", draftName,
+                     "Acme approved delivery.zip", scanName]
+    let newFolder = ["Acme", "Drafts"]
+    let editedPath = ["Acme", "Drafts", "Working draft.docx"]
+    for name in originals {
         try Data(name.utf8).write(to: root.appendingPathComponent(name))
+    }
+
+    func checkTree(_ phase: String, draftMoved: Bool = false) throws {
+        var rootNames = Set(originals + ["Beta"])
+        if draftMoved {
+            rootNames.remove(draftName)
+            rootNames.insert("Acme")
+            try check(try files.contentsOfDirectory(atPath: root.appendingPathComponent("Acme").path) == ["Drafts"]
+                      && files.contentsOfDirectory(atPath: root.appendingPathComponent("Acme/Drafts").path) == ["Working draft.docx"],
+                      "\(phase): Only the edited draft belongs in the new folders.")
+        }
+        try check(Set(try files.contentsOfDirectory(atPath: root.path)) == rootNames,
+                  "\(phase): The handoff root has unexpected entries.")
+        try check(try files.contentsOfDirectory(atPath: root.appendingPathComponent("Beta").path) == ["Private"],
+                  "\(phase): The incomplete Beta branch must stay in place.")
+        for name in originals {
+            let path = draftMoved && name == draftName ? editedPath.joined(separator: "/") : name
+            try check(try Data(contentsOf: root.appendingPathComponent(path)) == Data(name.utf8),
+                      "\(phase): \(path) must contain its original bytes.")
+        }
     }
 
     func command(_ arguments: [String]) throws -> Data {
@@ -239,14 +261,20 @@ func editedHandoff() throws {
     let initialDraft = try initial.entries.first(where: { $0.path == [draftName] }).unwrap()
     let initialScan = try initial.entries.first(where: { $0.path == [scanName] }).unwrap()
     var draft = CleaningDraft()
-    try draft.addFolder(["Acme", "Drafts"], root: rootBytes, report: initial)
-    try draft.change(.destination(["Acme", "Drafts", draftName]), entry: initialDraft, root: rootBytes, report: initial)
+    try check(initialScan.status == .uncertain, "The handoff scan should need review.")
+    try check(initialDraft.proposed == ["Drafts", "Acme", draftName], "The original suggestion should put the draft elsewhere.")
+    try draft.addFolder(newFolder, root: rootBytes, report: initial)
+    try draft.change(.destination(newFolder + [draftName]), entry: initialDraft, root: rootBytes, report: initial)
     try draft.change(.exclude, entry: initialScan, root: rootBytes, report: initial)
-    try draft.change(.destination(["Acme", "Drafts", "Working draft.docx"]), entry: initialDraft, root: rootBytes, report: initial)
+    let rehomed = draft.project(root: rootBytes, report: initial)
+    try check(rehomed.folders == [newFolder] && rehomed.destination(for: initialDraft) == newFolder + [draftName]
+              && rehomed.kept.contains(initialScan.pathBytes),
+              "The simulated tree should rehome the draft and keep the scan in place.")
+    try draft.change(.destination(editedPath), entry: initialDraft, root: rootBytes, report: initial)
     draft.undo()
-    try check(draft.project(root: rootBytes, report: initial).destination(for: initialDraft) == ["Acme", "Drafts", draftName],
+    try check(draft.project(root: rootBytes, report: initial).destination(for: initialDraft) == newFolder + [draftName],
               "Undo should restore the preceding proposed destination.")
-    try draft.change(.destination(["Acme", "Drafts", "Working draft.docx"]), entry: initialDraft, root: rootBytes, report: initial)
+    try draft.change(.destination(editedPath), entry: initialDraft, root: rootBytes, report: initial)
     try draft.change(.destination(["Acme signed.pdf"]), entry: initialDraft, root: rootBytes, report: initial)
     let collision = draft.project(root: rootBytes, report: initial)
     try check(collision.conflictedSources.contains(initialDraft.pathBytes)
@@ -254,8 +282,8 @@ func editedHandoff() throws {
               && collision.moves.contains(where: { $0.source == ["Acme signed.pdf"] }),
               "The occupied destination must appear immediately and only block the affected move.")
     draft.undo()
-    try check(!files.fileExists(atPath: journal.path) && Set(try files.contentsOfDirectory(atPath: root.path)) == Set(initialNames),
-              "Editing the simulated tree should leave the original paths untouched.")
+    try checkTree("After editing the simulation")
+    try check(!files.fileExists(atPath: journal.path), "A draft edit must stay out of the journal.")
 
     let worker = ListingWorker()
     let input = Pipe()
@@ -281,7 +309,10 @@ func editedHandoff() throws {
     }
     let refined = try read(CleaningReport.self)
     let projection = draft.project(root: rootBytes, report: refined)
-    try check(projection.kept.contains(initialScan.pathBytes) && !projection.blocked,
+    try check(projection.kept.contains(initialScan.pathBytes) && !projection.blocked
+              && projection.destination(for: initialScan) == nil
+              && !projection.moves.contains { $0.source == [scanName] }
+              && !projection.tags.contains { $0.source == [scanName] },
               "Keep in place should survive language refinement.")
     try check(projection.messages.contains(where: { $0.contains("Working draft.docx") && $0.contains(draftName) }),
               "A new conflicting suggestion must show both paths.")
@@ -289,26 +320,30 @@ func editedHandoff() throws {
     let request = CleaningDestinationRequest(moves: [.init(id: proposed.id, destination: proposed.destination)])
     try input.fileHandleForWriting.write(contentsOf: request.message())
     let reviewed = try read(CleaningDestinationPreview.self)
-    try check(reviewed.proposedMoves.map(\.destination) == [["Acme", "Drafts", "Working draft.docx"]],
-              "Core preview must bind the exact edited destination.")
+    try check(reviewed.proposedMoves.map(\.source) == [[draftName]]
+              && reviewed.proposedMoves.map(\.destination) == [editedPath]
+              && reviewed.proposedMoves.flatMap(\.creates) == [["Acme"], newFolder],
+              "Approval must describe the exact move and its required folders.")
+    try checkTree("Before approval")
+    try check(!files.fileExists(atPath: journal.path), "Validating the draft must stay out of the journal.")
     try input.fileHandleForWriting.write(contentsOf: JSONEncoder().encode(reviewed.selection))
     try input.fileHandleForWriting.close()
     let batch = try read(CleaningBatch.self)
     waitFor { completion != nil }
-    _ = try completion?.get()
-    try check(batch.steps.compactMap(\.action.move).map(\.destination) == [["Acme", "Drafts", "Working draft.docx"]]
-              && batch.steps.compactMap(\.action.create).map(\.path) == [["Acme"], ["Acme", "Drafts"]]
+    try check(try completion?.get() != nil, "Approval did not complete.")
+    let applied = batch.steps.compactMap(\.action.move)
+    try check(batch.steps.count == 3
+              && applied.map(\.source) == reviewed.proposedMoves.map(\.source)
+              && applied.map(\.destination) == reviewed.proposedMoves.map(\.destination)
+              && batch.steps.compactMap(\.action.create).map(\.path) == reviewed.proposedMoves.flatMap(\.creates)
+              && batch.steps.allSatisfy { $0.action.tag == nil }
               && batch.steps.allSatisfy { $0.status == .completed },
               "Only the approved steps should run.")
-    try check(Set(try files.contentsOfDirectory(atPath: root.path)) == Set(initialNames.filter { $0 != draftName } + ["Acme"]),
-              "The batch must leave every unselected original in place.")
-    try check(try Data(contentsOf: root.appendingPathComponent("Acme/Drafts/Working draft.docx")) == Data(draftName.utf8),
-              "The edited path should contain the original.")
-    try check(try Data(contentsOf: root.appendingPathComponent(scanName)) == Data(scanName.utf8),
-              "The excluded scan must stay unchanged.")
-    _ = try command(["--undo", journal.path, batch.id])
-    try check(Set(try files.contentsOfDirectory(atPath: root.path)) == Set(initialNames),
-              "Undo must restore the initial paths and remove generated folders.")
+    try checkTree("After approval", draftMoved: true)
+    let undone = try CleaningCommands.decode(CleaningBatch.self, from: command(["--undo", journal.path, batch.id]))
+    try check(undone.id == batch.id && undone.steps.count == batch.steps.count
+              && undone.steps.allSatisfy { $0.status == .undone }, "Undo must restore the entire approved batch.")
+    try checkTree("After grouped Undo")
 
     try Data("external edit".utf8).write(to: root.appendingPathComponent(draftName))
     let changed = try CleaningCommands.decode(CleaningReport.self, from: command([root.path, "--native-review", journal.path]))
@@ -324,7 +359,7 @@ func editedHandoff() throws {
         try? files.moveItem(at: former, to: root)
     }
     try files.createDirectory(at: root, withIntermediateDirectories: false)
-    for name in initialNames where name != "Beta" {
+    for name in originals {
         try Data(name.utf8).write(to: root.appendingPathComponent(name))
     }
     let replacement = try CleaningCommands.decode(CleaningReport.self, from: command([root.path, "--native-review", journal.path]))
