@@ -28,8 +28,9 @@ Copy the approval string from the reviewed preview. Retire requires the retireme
 create and separate approval of the original and the private same-volume Recovery folder.
 Choose a catalog folder that stays available when the archive is disconnected.
 Restore ITEM is a relative path from search results.
-Prefix create, create-file or restore with --cancel-stdin to use a dedicated
-pipe. A stop byte or closing the pipe requests cancellation before publication.";
+Prefix create, create-file, retire or restore with --cancel-stdin to use a
+dedicated pipe. A stop byte or closing the pipe requests cancellation before
+publication or the move to Recovery.";
 
     fn writable(path: &OsString) -> io::Result<PathBuf> {
         let canonical = Path::new(path).canonicalize()?;
@@ -120,7 +121,8 @@ pipe. A stop byte or closing the pipe requests cancellation before publication."
                     protect_journal_path(Path::new(location), &original)?;
                     protect_journal_path(Path::new(location), Path::new(recovery))?;
                 }
-                let id = approval.retire(&Recovery::open(recovery)?)?;
+                let id =
+                    approval.retire_with_cancellation(&Recovery::open(recovery)?, cancelled)?;
                 serde_json::json!({ "id": id })
             }
             [action, catalog, query] if action == "search" => {
@@ -160,7 +162,10 @@ pipe. A stop byte or closing the pipe requests cancellation before publication."
     let report = match args.as_slice() {
         [flag, command, ..]
             if flag == "--cancel-stdin"
-                && matches!(command.to_str(), Some("create" | "create-file" | "restore")) =>
+                && matches!(
+                    command.to_str(),
+                    Some("create" | "create-file" | "retire" | "restore")
+                ) =>
         {
             run(&args[1..], Some(&cancel_stdin::requested))
         }
