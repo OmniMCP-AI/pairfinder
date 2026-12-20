@@ -33,6 +33,9 @@ struct SpringCleaningSheet: View {
     @State private var editingPurpose = false
     @State private var selected: Int?
     @State private var previewedEntry: Int?
+    @State private var archiveRequest: ColdStorageRequest?
+    @State private var checkingArchiveSource = false
+    @State private var archiveMessage: String?
     @State private var keptInPlace = Set<[Data]>()
     @State private var reviewID = UUID()
     @State private var approvalPipe: Pipe?
@@ -125,12 +128,20 @@ struct SpringCleaningSheet: View {
                     }
                 }
                 if let entry = selectedEntry {
-                    if entry.proposed != nil {
-                        Toggle("Keep selected file in place", isOn: keepBinding(for: entry))
+                    HStack {
+                        if entry.proposed != nil {
+                            Toggle("Keep selected file in place", isOn: keepBinding(for: entry))
+                        }
+                        if request.skill == nil, let selected,
+                           let source = report.archiveSource(root: request.root, entryAt: selected) {
+                            Button("Review in Cold Storage…") { reviewArchive(source, at: selected) }
+                                .disabled(checkingArchiveSource)
+                        }
                     }
                 }
             }
             Spacer(minLength: 0)
+            if let archiveMessage { Text(archiveMessage).foregroundStyle(.secondary) }
             if let exportMessage { Text(exportMessage).foregroundStyle(.secondary) }
             if let batchMessage { Text(batchMessage).textSelection(.enabled) }
             HStack {
@@ -169,7 +180,10 @@ struct SpringCleaningSheet: View {
         .padding(16)
         .frame(width: 900, height: 610)
         .onAppear(perform: load)
-        .onChange(of: selected) { _ in previewedEntry = nil }
+        .onChange(of: selected) { _ in
+            previewedEntry = nil
+            archiveMessage = nil
+        }
         .onChange(of: exclusions) { _ in
             cancelReview()
             loading = false
@@ -194,6 +208,9 @@ struct SpringCleaningSheet: View {
         }
         .sheet(isPresented: $historyOpen) {
             CleaningHistorySheet(onChange: onChange)
+        }
+        .sheet(item: $archiveRequest) { request in
+            ColdStorageSheet(request: request, didWrite: onChange)
         }
         .sheet(isPresented: $groupingPreferencesOpen, onDismiss: groupingPreferencesClosed) {
             SpringCleaningPreferencesSheet(preferences: groupingPreferences)
@@ -401,6 +418,25 @@ struct SpringCleaningSheet: View {
     private func reviewChanges() {
         guard let plan = report?.plan, approvalPipe != nil, hasProposedChanges else { return }
         approval = CleaningApproval(id: reviewID, root: plan.rootDisplay, moves: eligibleMoves, tags: eligibleTags)
+    }
+
+    private func reviewArchive(_ source: CleaningPreviewSource, at index: Int) {
+        let id = reviewID
+        archiveMessage = nil
+        checkingArchiveSource = true
+        Task { @MainActor in
+            defer { checkingArchiveSource = false }
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try source.archiveSelection() }
+            }.value
+            guard id == reviewID, selected == index, approval == nil, !batchRunning else { return }
+            switch result {
+            case .success(let selection):
+                archiveRequest = ColdStorageRequest(source: request.root, names: [selection.path], reviewedFile: selection.review)
+            case .failure:
+                archiveMessage = "The original is unavailable. Review the folder again before opening Cold Storage."
+            }
+        }
     }
 
     private func approvalSheetClosed() {

@@ -1,6 +1,7 @@
 //! Verified, separately versioned file-tree copies and their local catalog.
 //! Use paths under the caller's control. The source is a live tree, never modified here.
 
+use crate::spring_cleaning::{open_local_root, PreviewStamp, RootIdentity};
 use crate::{candidate_path, CollisionPolicy};
 use rustix::fs::{self as at, Dir, FileType, Mode, OFlags, RenameFlags};
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,50 @@ pub struct Preview {
     pub destination: PathBuf,
     pub entries: Vec<Entry>,
     pub approval: String,
+}
+
+#[derive(Deserialize)]
+pub struct ReviewedFile {
+    root_identity: RootIdentity,
+    preview_stamp: PreviewStamp,
+    size: u64,
+}
+
+impl ReviewedFile {
+    fn check_root(&self, path: &Path, source: &Directory) -> io::Result<()> {
+        let current = open_local_root(path).map_err(|_| stale_review())?;
+        if RootIdentity::from_stat(&at::fstat(&current)?) != self.root_identity
+            || RootIdentity::from_stat(&at::fstat(&source.handle)?) != self.root_identity
+        {
+            return Err(stale_review());
+        }
+        Ok(())
+    }
+
+    fn check(&self, file: &File) -> io::Result<()> {
+        let stat = at::fstat(file)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+            || self.preview_stamp != PreviewStamp::from_stat(&stat)
+            || u64::try_from(stat.st_size).ok() != Some(self.size)
+        {
+            return Err(stale_review());
+        }
+        Ok(())
+    }
+}
+
+fn stale_review() -> io::Error {
+    invalid("The original or its folder changed. Review the folder again in Spring Cleaning.")
+}
+
+#[derive(Clone, Copy)]
+enum Selection<'a> {
+    Children(&'a [PathBuf]),
+    ReviewedFile {
+        root: &'a Path,
+        path: &'a Path,
+        reviewed: &'a ReviewedFile,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,29 +317,60 @@ fn prepare(
     source: &Directory,
     destination: &Directory,
     catalog: &Directory,
-    selected: &[PathBuf],
+    selection: Selection<'_>,
 ) -> io::Result<Preview> {
-    if selected.is_empty() {
-        return Err(invalid("Select at least one file or folder."));
-    }
     disjoint(&destination.path, &catalog.path)?;
     let mut entries = BTreeMap::new();
-    for path in selected {
-        let name = leaf(path)?;
-        let item = source.path.join(path);
-        // Reject links before resolving the selection for overlap checks.
-        open_entry(&source.handle, name)?;
-        disjoint(&item, &destination.path)?;
-        disjoint(&item, &catalog.path)?;
-        if !entries.contains_key(path) {
-            scan(
-                &source.handle,
-                path,
-                name,
-                source.identity.0,
-                0,
-                &mut entries,
-            )?;
+    match selection {
+        Selection::Children(selected) => {
+            if selected.is_empty() {
+                return Err(invalid("Select at least one file or folder."));
+            }
+            for path in selected {
+                let name = leaf(path)?;
+                let item = source.path.join(path);
+                // Reject links before resolving the selection for overlap checks.
+                open_entry(&source.handle, name)?;
+                disjoint(&item, &destination.path)?;
+                disjoint(&item, &catalog.path)?;
+                if !entries.contains_key(path) {
+                    scan(
+                        &source.handle,
+                        path,
+                        name,
+                        source.identity.0,
+                        0,
+                        &mut entries,
+                    )?;
+                }
+            }
+        }
+        Selection::ReviewedFile {
+            root,
+            path,
+            reviewed,
+        } => {
+            reviewed.check_root(root, source)?;
+            if path.components().count() > crate::spring_cleaning::MAX_DEPTH {
+                return Err(stale_review());
+            }
+            let mut file = open_relative(&source.handle, path).map_err(|_| stale_review())?;
+            reviewed.check(&file)?;
+            let item = source.path.join(path);
+            disjoint(&item, &destination.path)?;
+            disjoint(&item, &catalog.path)?;
+            let (size, sha256) = hash(&mut file)?;
+            reviewed.check(&file)?;
+            reviewed.check(&open_relative(&source.handle, path).map_err(|_| stale_review())?)?;
+            reviewed.check_root(root, source)?;
+            // Include ancestor names so the archive restores the selected file at its original relative path.
+            entries.extend(
+                path.ancestors()
+                    .skip(1)
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .map(|parent| (parent.to_path_buf(), Contents::Directory)),
+            );
+            entries.insert(path.to_path_buf(), Contents::File { size, sha256 });
         }
     }
     source.recheck()?;
@@ -333,11 +409,39 @@ pub fn preview(
     catalog: &Path,
     selected: &[PathBuf],
 ) -> io::Result<Preview> {
+    preview_selection(source, destination, catalog, Selection::Children(selected))
+}
+
+pub fn preview_reviewed_file(
+    source: &Path,
+    destination: &Path,
+    catalog: &Path,
+    path: &Path,
+    reviewed: &ReviewedFile,
+) -> io::Result<Preview> {
+    preview_selection(
+        source,
+        destination,
+        catalog,
+        Selection::ReviewedFile {
+            root: source,
+            path,
+            reviewed,
+        },
+    )
+}
+
+fn preview_selection(
+    source: &Path,
+    destination: &Path,
+    catalog: &Path,
+    selection: Selection<'_>,
+) -> io::Result<Preview> {
     prepare(
         &Directory::open(source)?,
         &Directory::open(destination)?,
         &Directory::open(catalog)?,
-        selected,
+        selection,
     )
 }
 
@@ -348,10 +452,47 @@ pub fn create(
     requested: &str,
     selected: &[PathBuf],
 ) -> io::Result<Archive> {
+    create_selection(
+        source,
+        destination,
+        catalog,
+        requested,
+        Selection::Children(selected),
+    )
+}
+
+pub fn create_reviewed_file(
+    source: &Path,
+    destination: &Path,
+    catalog: &Path,
+    requested: &str,
+    path: &Path,
+    reviewed: &ReviewedFile,
+) -> io::Result<Archive> {
+    create_selection(
+        source,
+        destination,
+        catalog,
+        requested,
+        Selection::ReviewedFile {
+            root: source,
+            path,
+            reviewed,
+        },
+    )
+}
+
+fn create_selection(
+    source: &Path,
+    destination: &Path,
+    catalog: &Path,
+    requested: &str,
+    selection: Selection<'_>,
+) -> io::Result<Archive> {
     let source = Directory::open(source)?;
     let destination = Directory::open(destination)?;
     let catalog = Directory::open(catalog)?;
-    let preview = prepare(&source, &destination, &catalog, selected)?;
+    let preview = prepare(&source, &destination, &catalog, selection)?;
     if preview.approval != requested {
         return Err(invalid(
             "The selection or destination changed. Review a new preview.",
@@ -374,9 +515,19 @@ pub fn create(
     let payload = stage.path().join("files");
     fs::create_dir(&payload)?;
     destination.recheck()?;
-    copy_entries(&source.handle, &preview.entries, &payload, Path::new(""))?;
+    let reviewed = match selection {
+        Selection::Children(_) => None,
+        Selection::ReviewedFile { reviewed, .. } => Some(reviewed),
+    };
+    copy_entries(
+        &source.handle,
+        &preview.entries,
+        &payload,
+        Path::new(""),
+        reviewed,
+    )?;
     File::open(&payload)?.sync_all()?;
-    if prepare(&source, &destination, &catalog, selected)?.approval != requested {
+    if prepare(&source, &destination, &catalog, selection)?.approval != requested {
         return Err(invalid(
             "The selection or destination changed while copying. Review a new preview.",
         ));
@@ -428,7 +579,13 @@ pub fn create(
     Ok(archive)
 }
 
-fn copy_entries(root: &File, entries: &[Entry], target: &Path, prefix: &Path) -> io::Result<()> {
+fn copy_entries(
+    root: &File,
+    entries: &[Entry],
+    target: &Path,
+    prefix: &Path,
+    reviewed: Option<&ReviewedFile>,
+) -> io::Result<()> {
     for entry in entries {
         let relative = entry
             .path
@@ -444,6 +601,9 @@ fn copy_entries(root: &File, entries: &[Entry], target: &Path, prefix: &Path) ->
         match &entry.contents {
             Contents::Directory if before.is_dir() => fs::create_dir(&output)?,
             Contents::File { size, sha256 } if before.is_file() => {
+                if let Some(reviewed) = reviewed {
+                    reviewed.check(&input)?;
+                }
                 let mut written = fs::OpenOptions::new()
                     .write(true)
                     .read(true)
@@ -667,7 +827,7 @@ pub fn restore(
     let staged = stage.path().join("item");
     destination.recheck()?;
     let payload = open_relative(&package.handle, Path::new("files"))?;
-    copy_entries(&payload, &entries, &staged, item)?;
+    copy_entries(&payload, &entries, &staged, item, None)?;
     package.recheck()?;
     destination.recheck()?;
     stage_handle.recheck()?;

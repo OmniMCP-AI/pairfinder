@@ -55,18 +55,29 @@ struct CleaningReport: Decodable {
               let stamp = entry.previewStamp, let size = entry.size else { return nil }
         return CleaningPreviewSource(root: root, rootIdentity: rootIdentity, components: entry.path, stamp: stamp, size: size)
     }
+
+    func archiveSource(root: Data, entryAt index: Int) -> CleaningPreviewSource? {
+        guard entries.indices.contains(index), entries[index].status == .archiveCandidate else { return nil }
+        return previewSource(root: root, entryAt: index)
+    }
 }
 
 struct CleaningPreviewSource: Sendable {
-    struct RootIdentity: Decodable, Sendable {
+    struct RootIdentity: Codable, Sendable {
         let device: UInt64
         let inode: UInt64
     }
 
-    struct Stamp: Decodable, Sendable {
+    struct Stamp: Codable, Sendable {
         let inode: UInt64
         let modified: [Int64]
         let changed: [Int64]
+    }
+
+    private struct ArchiveReview: Encodable {
+        let root_identity: RootIdentity
+        let preview_stamp: Stamp
+        let size: Int64
     }
 
     private enum Unavailable: LocalizedError {
@@ -100,15 +111,25 @@ struct CleaningPreviewSource: Sendable {
     }
 
     func inspect() throws -> URL {
-        guard root.first == 47, !root.contains(0), let name = components.last,
-              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.utf8.contains(47) && !$0.utf8.contains(0) }) else {
-            throw Unavailable.changed
-        }
+        guard let name = components.last else { throw Unavailable.changed }
         let fileExtension = (name as NSString).pathExtension
         guard fileExtension.lowercased() == "docx" || UTType(filenameExtension: fileExtension).map({
             $0.conforms(to: .text) || $0.conforms(to: .image) || $0.conforms(to: .pdf) || $0.conforms(to: .audiovisualContent)
         }) == true else { throw Unavailable.unsupported }
+        return try checkedURL()
+    }
 
+    func archiveSelection() throws -> (path: Data, review: Data) {
+        _ = try checkedURL()
+        let review = try JSONEncoder().encode(ArchiveReview(root_identity: rootIdentity, preview_stamp: stamp, size: size))
+        return (Data(components.joined(separator: "/").utf8), review)
+    }
+
+    private func checkedURL() throws -> URL {
+        guard root.first == 47, !root.contains(0), !components.isEmpty,
+              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.utf8.contains(47) && !$0.utf8.contains(0) }) else {
+            throw Unavailable.changed
+        }
         var rootPath = root.map { CChar(bitPattern: $0) }
         while rootPath.count > 1 && rootPath.last == 47 { rootPath.removeLast() }
         rootPath.append(0)
@@ -134,7 +155,7 @@ struct CleaningPreviewSource: Sendable {
         if absolute.last != 47 { absolute.append(47) }
         absolute.append(contentsOf: relative.utf8.map { CChar(bitPattern: $0) })
         absolute.append(0)
-        // Quick Look takes a live URL. Check the same file at the path the provider will receive.
+        // Recheck the same file through the live path before handing it off.
         guard lstat(rootPath, &info) == 0, matchesRoot(info),
               fstatat(AT_FDCWD, canonical, &info, noLinks) == 0, matchesRoot(info),
               fstatat(AT_FDCWD, absolute, &info, noLinks) == 0, matches(info) else {

@@ -158,6 +158,83 @@ fn failing(output: Output, message: &str) {
     assert!(stderr.contains(message), "{stderr}");
 }
 
+#[test]
+fn archives_only_the_file_from_the_cleaning_review_and_its_parent_paths() {
+    let f = Fixture::new();
+    let name = "Project/draft v1.pdf";
+    let original = f.source.join(name);
+    fs::write(&original, b"older draft\n").unwrap();
+    fs::write(f.source.join("Project signed.pdf"), b"signed record\n").unwrap();
+    fs::write(f.source.join("Project proposal.docx"), b"editable master\n").unwrap();
+    let report = json(
+        Command::new(env!("CARGO_BIN_EXE_pairfinder-cleaning"))
+            .arg(&f.source)
+            .output()
+            .unwrap(),
+    );
+    let candidate = report["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == serde_json::json!(["Project", "draft v1.pdf"]))
+        .unwrap();
+    assert_eq!(candidate["status"], "archive_candidate");
+    let checked = serde_json::json!({
+        "root_identity": report["root_identity"],
+        "preview_stamp": candidate["preview_stamp"],
+        "size": candidate["size"],
+    })
+    .to_string();
+
+    let preview = json(
+        f.plan("preview-file")
+            .args([name, &checked])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(preview["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(preview["entries"][0]["path"], "Project");
+    assert_eq!(preview["entries"][1]["path"], name);
+    assert_eq!(fs::read_dir(&f.archive).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&f.catalog).unwrap().count(), 0);
+
+    let create = || {
+        f.plan("create-file")
+            .args([preview["approval"].as_str().unwrap(), name, &checked])
+            .output()
+            .unwrap()
+    };
+    let archive = json(create());
+    let package = Path::new(archive["package"].as_str().unwrap());
+    assert_eq!(
+        fs::read(package.join("files").join(name)).unwrap(),
+        b"older draft\n"
+    );
+    assert!(!package.join("files/Project/agreement.txt").exists());
+    assert!(!package.join("files/Project/empty").exists());
+    assert_eq!(fs::read(&original).unwrap(), b"older draft\n");
+
+    let moved = f.source.with_file_name("former source");
+    fs::rename(&f.source, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &f.source).unwrap();
+    failing(create(), "Review the folder again");
+    fs::remove_file(&f.source).unwrap();
+    fs::rename(moved, &f.source).unwrap();
+
+    fs::rename(&original, f.source.join("Project/former draft.pdf")).unwrap();
+    fs::write(&original, b"older draft\n").unwrap();
+    failing(create(), "Review the folder again");
+    failing(
+        f.plan("preview-file")
+            .args([name, &checked])
+            .output()
+            .unwrap(),
+        "Review the folder again",
+    );
+    assert_eq!(fs::read_dir(&f.archive).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&f.catalog).unwrap().count(), 1);
+}
+
 fn restore(f: &Fixture, archive: &Value, path: &str, name: &str, policy: &str) -> Output {
     cli("restore")
         .arg(&f.catalog)
