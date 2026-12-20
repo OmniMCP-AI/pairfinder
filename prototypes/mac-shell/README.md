@@ -46,8 +46,10 @@ queries Launch Services and leaves the system default unchanged.
 
 Use **New File** in the toolbar. From a row, choose **Rename**, **Copy to Other
 Pane**, or **Move to Other Pane**. The sheet shows the destination and allows
-skipping a collision or keeping both items. These actions handle one item
-at a time. Recorded same-volume moves and renames of regular files can be
+skipping a collision or keeping both items. Select multiple rows to review a
+batch copy or move to the other pane. The batch lists each result, including
+failures. **Stop After Current** lets the active operation finish and leaves
+the remaining items untouched. Recorded same-volume moves and renames of regular files can be
 undone after restart from **Recovery → Manual Change History**. Undo refuses
 an occupied original path and stops on detected changes. If the filesystem
 changes during a rename, the history may mark the outcome as ambiguous
@@ -63,7 +65,8 @@ Drag a row out of the pane to provide its file URL to the receiving app.
 Use Command-V or **Paste Files** with the receiving pane active. Dropping regular
 files on a pane opens the same review sheet, with the sources and receiving folder.
 Choose **Skip** or **Keep both** for conflicts, then **Copy** to start or **Cancel**
-to close the review. A drop with a single folder opens it in the receiving pane.
+to close the review. Use **Stop After Current** to leave the rest of a running
+batch untouched. A drop with a single folder opens it in the receiving pane.
 PairFinder's incoming transfers support copies of regular files, with no replacement
 or undo available in this prototype. A batch with a folder or unavailable item is
 rejected before copying.
