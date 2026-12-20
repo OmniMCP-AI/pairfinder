@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 public final class ListingWorker {
-    private typealias Request = (Int, String, [Data], () -> Void, ((Data) -> Void)?, (Result<Data, Error>) -> Void, Pipe?)
+    private typealias Request = (Int, String, [Data], () -> Void, ((Data) -> Void)?, (Result<Data, Error>) -> Void, Pipe?, inheritEnvironment: Bool)
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "pairfinder.listing", qos: .userInitiated)
     private var pending: Request?
@@ -23,10 +23,10 @@ public final class ListingWorker {
     }
 
     @discardableResult
-    public func submit(executable: String, arguments: [Data], input: Pipe? = nil, onStart: @escaping () -> Void = {}, onData: ((Data) -> Void)? = nil, completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
+    public func submit(executable: String, arguments: [Data], input: Pipe? = nil, inheritEnvironment: Bool = true, onStart: @escaping () -> Void = {}, onData: ((Data) -> Void)? = nil, completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
         lock.lock()
         generation += 1
-        pending = (generation, executable, arguments, onStart, onData, completion, input)
+        pending = (generation, executable, arguments, onStart, onData, completion, input, inheritEnvironment)
         let waiting = running
         if !running {
             running = true
@@ -109,7 +109,9 @@ public final class ListingWorker {
             pointer[bytes.count] = 0
             return pointer
         }
-        let environment = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)")! }
+        let environment = request.inheritEnvironment
+            ? ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)")! }
+            : []
         defer { free(executable); arguments.forEach { $0.deallocate() }; environment.forEach { free($0) } }
         var argv: [UnsafeMutablePointer<CChar>?] = [executable] + arguments.map(Optional.some) + [nil]
         var envp: [UnsafeMutablePointer<CChar>?] = environment.map { $0 } + [nil]

@@ -234,6 +234,23 @@ folder beside its reviewed destination.
 
 Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 
+Right-click a single local UTF-8 `.txt` file and choose **Convert Text to RTF…**.
+Choose an output folder, name and font size, then click **Preview** to review the
+text sample, destination and literal `textutil` arguments. Changes require a new
+preview. **Approve and Save RTF** runs Apple's `/usr/bin/textutil` on a private
+staged copy and publishes to an unoccupied path. The original stays in place.
+The utility can read the staged input and macOS libraries and fonts, and it
+writes to PairFinder's inherited output descriptor. The macOS sandbox denies
+direct network access and path-based writes. This prototype uses macOS's
+deprecated `sandbox-exec` and reports a failure if confinement is unavailable.
+
+**Stop Conversion** terminates and reaps the utility before removing its staging
+files. A forced kill of the helper itself can leave a private
+`.pairfinder-convert-…` directory beside the destination. **Undo…** in the result
+sheet moves an unchanged output into an owner-only Recovery folder on the same
+volume. The sheet holds the conversion receipt until it closes. Build
+`pairfinder-convert` and `pairfinder-compare` with Cargo before using these actions.
+
 Choose **Disk Usage** to scan the active pane's folder in a separate window.
 PairFinder shows regular-file sizes as allocated blocks and logical bytes.
 The treemap scales rectangles by the selected size, with **List** available
