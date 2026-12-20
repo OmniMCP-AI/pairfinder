@@ -92,7 +92,8 @@ pub enum CopyOutcome {
 
 /// Copy a regular file into a new entry, without replacing existing entries.
 /// The caller must authorize and protect both paths. Copies do not yet support undo.
-/// Ownership, timestamps, extended attributes and other metadata are not preserved.
+/// macOS uses the system copy API to copy extended attributes along with the data.
+/// Ownership, timestamps, and access control lists are not preserved.
 /// Only Unix is supported; a source whose final component is a symlink is rejected.
 /// Metadata checks detect ordinary concurrent source edits, but are not a snapshot.
 /// Staging is private to the owner, but does not isolate other processes running as
@@ -106,7 +107,7 @@ pub fn copy_file(
     policy: CollisionPolicy,
 ) -> io::Result<CopyOutcome> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-    let mut input = fs::OpenOptions::new()
+    let input = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(source)?;
@@ -118,6 +119,13 @@ pub fn copy_file(
         ));
     }
     let destination = destination.as_ref();
+    if policy == CollisionPolicy::Skip {
+        match fs::symlink_metadata(destination) {
+            Ok(_) => return Ok(CopyOutcome::Skipped(destination.to_path_buf())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -126,7 +134,24 @@ pub fn copy_file(
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
     let mut staged = tempfile::NamedTempFile::new_in(staging_dir.path())?;
-    io::copy(&mut input, &mut staged)?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+
+        let copied = unsafe {
+            libc::fcopyfile(
+                input.as_raw_fd(),
+                staged.as_file().as_raw_fd(),
+                std::ptr::null_mut(),
+                libc::COPYFILE_DATA | libc::COPYFILE_XATTR,
+            )
+        };
+        if copied < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    io::copy(&mut &input, &mut staged)?;
     let after = input.metadata()?;
     if (
         before.dev(),
