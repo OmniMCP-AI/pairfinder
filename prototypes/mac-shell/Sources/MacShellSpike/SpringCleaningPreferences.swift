@@ -109,9 +109,15 @@ struct SpringCleaningPreferences {
         var current = state
         var folder = current.folders[path] ?? Folder()
         let currentGrouping = preference(for: path, in: current)?.grouping ?? .together
-        guard current.offersEnabled, !folder.dismissed.contains(grouping),
-              grouping != currentGrouping,
-              folder.correction?.visit != visit else { return }
+        guard current.offersEnabled else { return }
+        if grouping == currentGrouping {
+            guard folder.correction?.visit == visit else { return }
+            folder.correction = nil
+            current.folders[path] = folder.confirmed == nil && folder.dismissed.isEmpty ? nil : folder
+            state = current
+            return
+        }
+        guard !folder.dismissed.contains(grouping), folder.correction?.visit != visit else { return }
         folder.correction = Correction(grouping: grouping, visit: visit, repeated: folder.correction?.grouping == grouping)
         current.folders[path] = folder
         state = current

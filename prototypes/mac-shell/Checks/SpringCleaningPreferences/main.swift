@@ -39,6 +39,12 @@ func fixture() throws {
     try expect(store.preference(for: folder) == nil, "Remember requires a current offer.")
 
     let reopened = SpringCleaningPreferences(defaults: reopenedDefaults)
+    let reverted = Data("/fixtures/reverted".utf8)
+    store.observe(.customer, in: reverted, visit: first)
+    store.observe(.together, in: reverted, visit: first)
+    reopened.observe(.customer, in: reverted, visit: second)
+    try expect(reopened.suggestion(in: reverted, visit: second) == nil, "Reverting a correction should remove its evidence.")
+
     reopened.observe(.customer, in: folder, visit: second)
     try expect(reopened.suggestion(in: folder, visit: second) == .customer, "A repeated correction should offer to remember it.")
     try expect(reopened.preference(for: folder) == nil, "An offer should leave the default in place.")
