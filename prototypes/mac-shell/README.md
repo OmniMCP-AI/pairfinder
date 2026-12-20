@@ -174,6 +174,15 @@ The imported review uses the currently selected folder's filenames and
 metadata to infer purpose, with no saved-purpose lookup. PairFinder accepts its
 own version 1 definitions and uses the built-in review adapter for playback.
 
+Open a third-party `SKILL.md` from the same menu to inspect its declarations and
+source text. PairFinder displays declared origin, revision, license, tools,
+dependencies and effects when it finds them in simple frontmatter. Host metadata
+and the full document are available as text. It also looks for adjacent
+`LICENSE`, `LICENSE.txt`, `LICENSE.md` and `COPYING` files. Each inspected file
+must be a regular UTF-8 file on a local volume and at most 64 KB. Declarations
+and licenses are unverified. The inspection cannot run the workflow, resolve
+dependencies, grant folder access or enable a menu item.
+
 Right-click a row to open it, choose a compatible macOS application for a file,
 reveal the item in Finder, or open the system share menu. The app chooser
 queries Launch Services and leaves the system default unchanged.

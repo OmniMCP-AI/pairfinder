@@ -235,6 +235,7 @@ private struct ShellView: View {
     @State private var purposeFolder: String?
     @State private var questionRequest: FolderQuestionRequest?
     @State private var cleaningRequest: SpringCleaningRequest?
+    @State private var skillReview: ThirdPartySkillReview?
     @State private var cleaningWorker = ListingWorker()
     @State private var cleaningHistoryOpen = false
     @State private var compareOpen = false
@@ -359,6 +360,9 @@ private struct ShellView: View {
             }
             .disabled(selectedFiles == nil)
             .help("Select a file in each pane to compare their text")
+        }
+        .sheet(item: $skillReview) { review in
+            SkillReviewSheet(review: review)
         }
         .sheet(item: $cleaningRequest) { request in
             SpringCleaningSheet(request: request, worker: cleaningWorker, onChange: {
@@ -577,8 +581,8 @@ private struct ShellView: View {
     private func openCleaningSkill() {
         let root = activeModel.navigation.rawPath
         let panel = NSOpenPanel()
-        panel.title = "Open a Spring Cleaning Skill"
-        panel.message = "Choose a SKILL.md exported by PairFinder."
+        panel.title = "Open Skill"
+        panel.message = "Choose a local SKILL.md to inspect or replay."
         panel.prompt = "Open Skill"
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
@@ -586,8 +590,12 @@ private struct ShellView: View {
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             do {
-                let skill = try SpringCleaningSkill.load(from: url)
-                cleaningRequest = SpringCleaningRequest(root: root, skill: skill)
+                switch try SkillImport.open(from: url) {
+                case .replay(let skill):
+                    cleaningRequest = SpringCleaningRequest(root: root, skill: skill)
+                case .review(let review):
+                    skillReview = review
+                }
             } catch {
                 let alert = NSAlert(error: error)
                 if let window { alert.beginSheetModal(for: window) }
