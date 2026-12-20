@@ -158,6 +158,7 @@ private struct ShellView: View {
     @State private var previewWorker = PreviewWorker()
     @State private var purposeFolder: String?
     @State private var compareOpen = false
+    @State private var sshBrowserOpen = false
     @State private var textDiffRequest: TextDiffRequest?
     @State private var textDiffWorker = ListingWorker()
     @StateObject private var imageOverlay = ImageOverlayModel()
@@ -201,6 +202,7 @@ private struct ShellView: View {
             .help(space.message)
             Button("Workspaces") { workspacesOpen = true }
             Button("Compare") { compareOpen = true }
+            Button("SSH…") { sshBrowserOpen = true }
             Button("Recovery") {
                 let item = activeModel.selection.count == 1 ? activeModel.selectedItem : nil
                 recoveryRequest = RecoveryRequest(selectedFile: item.flatMap { $0.directory ? nil : $0.path })
@@ -231,6 +233,9 @@ private struct ShellView: View {
                 imagePair: selectedFiles.map { ($0.left.fileURL, $0.right.fileURL) },
                 imageOverlay: imageOverlay
             )
+        }
+        .sheet(isPresented: $sshBrowserOpen) {
+            SSHBrowserSheet()
         }
         .sheet(isPresented: $workspacesOpen, onDismiss: restoreSelectedWorkspace) {
             WorkspaceSheet(left: left.navigation, right: right.navigation, focus: lastActive.active) {
