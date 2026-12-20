@@ -4,7 +4,7 @@ use std::io::{Cursor, Read, Seek};
 use zip::read::ZipFileEntry;
 use zip::unstable::read::ZipIterable;
 
-pub(super) const MAX_DOCX_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_DOCX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DOCUMENT_XML_BYTES: u64 = 1024 * 1024;
 const MAX_RELATIONSHIPS_XML_BYTES: u64 = 64 * 1024;
 const MAX_PARTS: usize = 1024;
@@ -20,7 +20,7 @@ const WORD_NAMESPACES: [&str; 2] = [
     "http://purl.oclc.org/ooxml/wordprocessingml/main",
 ];
 
-pub(super) struct ExtractedDocx {
+pub(crate) struct ExtractedDocx {
     pub text: String,
     pub issue: Option<String>,
 }
@@ -31,7 +31,7 @@ struct BodyText {
     incomplete: bool,
 }
 
-pub(super) fn extract(bytes: &[u8]) -> Result<ExtractedDocx, String> {
+pub(crate) fn extract(bytes: &[u8]) -> Result<ExtractedDocx, String> {
     let invalid_package = |_| "Could not open Word document package.";
     let mut package = ZipIterable::try_new(Cursor::new(bytes), Default::default())
         .map_err(invalid_package)?

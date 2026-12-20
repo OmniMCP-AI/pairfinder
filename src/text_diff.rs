@@ -211,7 +211,7 @@ fn read_open_utf8(
 }
 
 #[cfg(unix)]
-fn check_text_lines(text: &str, cancel: &AtomicBool) -> Result<(), String> {
+pub(crate) fn check_text_lines(text: &str, cancel: &AtomicBool) -> Result<(), String> {
     for (index, line) in text.split_inclusive('\n').enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err("Reading cancelled.".into());
@@ -258,7 +258,7 @@ fn same_state(expected: &Metadata, actual: &Metadata) -> bool {
 }
 
 #[cfg(unix)]
-fn align(left: &str, right: &str, cancel: &AtomicBool) -> TextDiff {
+pub(crate) fn align(left: &str, right: &str, cancel: &AtomicBool) -> TextDiff {
     let left_lines: Vec<_> = left.split_inclusive('\n').collect();
     let right_lines: Vec<_> = right.split_inclusive('\n').collect();
     let deadline = Instant::now() + Duration::from_millis(ALIGNMENT_MILLISECONDS);

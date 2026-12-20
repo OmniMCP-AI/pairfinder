@@ -4,11 +4,20 @@ import PaneNavigation
 import SwiftUI
 
 struct TextDiffRequest: Identifiable {
+    enum Source {
+        case files(left: Data, right: Data)
+        case wordRevisions(root: Data, selection: Data)
+    }
+
     let id = UUID()
-    let leftPath: Data
+    let source: Source
     let leftName: String
-    let rightPath: Data
     let rightName: String
+
+    var comparesWordBody: Bool {
+        if case .wordRevisions = source { return true }
+        return false
+    }
 
     static var executable: String {
         AdapterLocator.executable("pairfinder-diff", override: "PAIRFINDER_DIFF")
@@ -16,6 +25,12 @@ struct TextDiffRequest: Identifiable {
 }
 
 private struct TextDiffReport: Decodable {
+    enum CodingKeys: String, CodingKey {
+        case status, identical, rows, inputs, milliseconds
+        case leftIssue = "left_issue"
+        case rightIssue = "right_issue"
+    }
+
     enum Status: String, Decodable {
         case compared, skipped, cancelled
         case workLimit = "work_limit"
@@ -49,6 +64,8 @@ private struct TextDiffReport: Decodable {
     let rows: [Row]?
     let inputs: [SkippedInput]?
     let milliseconds: Int?
+    let leftIssue: String?
+    let rightIssue: String?
 }
 
 struct TextDiffSheet: View {
@@ -81,7 +98,12 @@ struct TextDiffSheet: View {
 
     private var diffContent: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Text Diff").font(.headline)
+            Text(request.comparesWordBody ? "Word Body Text Diff" : "Text Diff").font(.headline)
+            if request.comparesWordBody {
+                Text("Compares extracted body text, including supported table text. Formatting, tracked-change history, headers, footers, comments and embedded objects are omitted.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 12) {
                 fileHeader("Left", name: request.leftName)
                 fileHeader("Right", name: request.rightName)
@@ -95,7 +117,7 @@ struct TextDiffSheet: View {
             }
             Spacer(minLength: 0)
             HStack {
-                if allowsMerge {
+                if allowsMerge && !request.comparesWordBody {
                     Button("Choose Base for Three-Way Merge…", action: chooseBase)
                 }
                 Spacer()
@@ -126,8 +148,15 @@ struct TextDiffSheet: View {
     private func reportContent(_ report: TextDiffReport) -> some View {
         switch report.status {
         case .compared:
+            if let issue = report.leftIssue {
+                Text("Left file, \(request.leftName) — \(issue)").foregroundStyle(.secondary)
+            }
+            if let issue = report.rightIssue {
+                Text("Right file, \(request.rightName) — \(issue)").foregroundStyle(.secondary)
+            }
             if report.identical == true {
-                Text("The files are identical.").foregroundStyle(.secondary)
+                Text(request.comparesWordBody ? "The extracted body text matches." : "The files are identical.")
+                    .foregroundStyle(.secondary)
             }
             if let rows = report.rows, !rows.isEmpty {
                 ScrollView {
@@ -205,7 +234,17 @@ struct TextDiffSheet: View {
     }
 
     private func load() {
-        waiting = worker.submit(executable: TextDiffRequest.executable, arguments: [request.leftPath, request.rightPath], onStart: {
+        let executable: String
+        let arguments: [Data]
+        switch request.source {
+        case let .files(left, right):
+            executable = TextDiffRequest.executable
+            arguments = [left, right]
+        case let .wordRevisions(root, selection):
+            executable = DocumentRevisionsRequest.executable
+            arguments = [Data("--compare-word".utf8), root, selection]
+        }
+        waiting = worker.submit(executable: executable, arguments: arguments, onStart: {
             waiting = false
         }) { result in
             do { report = try JSONDecoder().decode(TextDiffReport.self, from: result.get()) }

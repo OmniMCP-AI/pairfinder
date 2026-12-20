@@ -584,8 +584,8 @@ private struct ShellView: View {
             Button("Text Diff…") {
                 guard let files = selectedFiles else { return }
                 textDiffRequest = TextDiffRequest(
-                    leftPath: files.left.path, leftName: files.left.name,
-                    rightPath: files.right.path, rightName: files.right.name
+                    source: .files(left: files.left.path, right: files.right.path),
+                    leftName: files.left.name, rightName: files.right.name
                 )
             }
             .disabled(selectedFiles == nil)

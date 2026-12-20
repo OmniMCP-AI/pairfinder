@@ -1,25 +1,29 @@
 #[cfg(unix)]
 fn main() {
+    use pairfinder_core::document_revisions::{compare_word, review_folder};
     use std::{
         env,
         io::{self, Write},
+        os::unix::ffi::OsStrExt,
         path::Path,
     };
 
     let result = (|| {
-        let mut args = env::args_os().skip(1);
-        let root = args
-            .next()
-            .filter(|_| args.next().is_none())
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "expected: pairfinder-revisions folder",
-                )
-            })?;
-        let report = pairfinder_core::document_revisions::review_folder(Path::new(&root))?;
+        let args: Vec<_> = env::args_os().skip(1).collect();
         let mut output = io::stdout().lock();
-        serde_json::to_writer(&mut output, &report)?;
+        match args.as_slice() {
+            [root] => serde_json::to_writer(&mut output, &review_folder(Path::new(root))?)?,
+            [flag, root, selection] if flag == "--compare-word" => {
+                let pair = serde_json::from_slice(selection.as_bytes())?;
+                serde_json::to_writer(&mut output, &compare_word(Path::new(root), &pair)?)?;
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "expected: pairfinder-revisions folder or pairfinder-revisions --compare-word folder selection",
+                ));
+            }
+        }
         writeln!(output)
     })();
     if let Err(error) = result {

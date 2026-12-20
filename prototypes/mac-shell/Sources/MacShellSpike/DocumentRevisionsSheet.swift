@@ -5,6 +5,10 @@ import SwiftUI
 struct DocumentRevisionsRequest: Identifiable {
     let id = UUID()
     let root: Data
+
+    static var executable: String {
+        AdapterLocator.executable("pairfinder-revisions", override: "PAIRFINDER_REVISIONS")
+    }
 }
 
 private struct RevisionReport: Decodable {
@@ -40,6 +44,10 @@ private struct RevisionReport: Decodable {
         var supportsTextDiff: Bool {
             ["txt", "md", "markdown"].contains((name as NSString).pathExtension.lowercased())
         }
+
+        var isWordDocument: Bool {
+            (name as NSString).pathExtension.lowercased() == "docx"
+        }
     }
 
     let rootIdentity: CleaningPreviewSource.RootIdentity
@@ -47,6 +55,24 @@ private struct RevisionReport: Decodable {
     let limited: Bool
     let skipped: Int
     let groups: [Group]
+}
+
+private struct ReviewedWordPair: Encodable {
+    struct Document: Encodable {
+        let name: String
+        let size: Int64
+        let previewStamp: CleaningPreviewSource.Stamp
+
+        init(_ version: RevisionReport.Version) {
+            name = version.name
+            size = version.size
+            previewStamp = version.previewStamp
+        }
+    }
+
+    let rootIdentity: CleaningPreviewSource.RootIdentity
+    let left: Document
+    let right: Document
 }
 
 struct DocumentRevisionsSheet: View {
@@ -163,6 +189,9 @@ struct DocumentRevisionsSheet: View {
                             if earlier.supportsTextDiff && file.supportsTextDiff {
                                 Button("Text Diff with Previous…") { compare(earlier, file, rootIdentity, asText: true) }
                             }
+                            if earlier.isWordDocument && file.isWordDocument {
+                                Button("Word Body Text Diff with Previous…") { compareWord(earlier, file, rootIdentity) }
+                            }
                         }
                     }
                 }
@@ -172,8 +201,7 @@ struct DocumentRevisionsSheet: View {
     }
 
     private func scan() {
-        let executable = AdapterLocator.executable("pairfinder-revisions", override: "PAIRFINDER_REVISIONS")
-        worker.submit(executable: executable, rawPath: request.root) { result in
+        worker.submit(executable: DocumentRevisionsRequest.executable, rawPath: request.root) { result in
             do {
                 let decoder = JSONDecoder()
                 decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -181,6 +209,20 @@ struct DocumentRevisionsSheet: View {
             } catch {
                 scanError = "Could not review this folder. \(error.localizedDescription)"
             }
+        }
+    }
+
+    private func compareWord(_ earlier: RevisionReport.Version, _ later: RevisionReport.Version,
+                             _ rootIdentity: CleaningPreviewSource.RootIdentity) {
+        comparisonError = nil
+        let selection = ReviewedWordPair(rootIdentity: rootIdentity, left: .init(earlier), right: .init(later))
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        do {
+            diff = TextDiffRequest(source: .wordRevisions(root: request.root, selection: try encoder.encode(selection)),
+                                   leftName: earlier.name, rightName: later.name)
+        } catch {
+            comparisonError = "Could not prepare the Word comparison. \(error.localizedDescription)"
         }
     }
 
@@ -203,8 +245,8 @@ struct DocumentRevisionsSheet: View {
                     url.withUnsafeFileSystemRepresentation { $0.map { Data(bytes: $0, count: strlen($0)) } }
                 }
                 guard paths.count == 2 else { throw CocoaError(.fileReadInvalidFileName) }
-                diff = TextDiffRequest(leftPath: paths[0], leftName: earlier.name,
-                                       rightPath: paths[1], rightName: later.name)
+                diff = TextDiffRequest(source: .files(left: paths[0], right: paths[1]),
+                                       leftName: earlier.name, rightName: later.name)
             } else {
                 preview = Preview(urls: urls, names: versions.map(\.name))
             }

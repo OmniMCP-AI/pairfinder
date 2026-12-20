@@ -181,13 +181,14 @@ struct TextMergeSheet: View {
     }
 
     private func load() {
+        guard case let .files(leftPath, rightPath) = request.source else { return }
         guard let basePath = base.withUnsafeFileSystemRepresentation({ pointer in
             pointer.map { Data(bytes: $0, count: strlen($0)) }
         }) else {
             error = "Unable to read the base file path."
             return
         }
-        let paths = [basePath, request.leftPath, request.rightPath]
+        let paths = [basePath, leftPath, rightPath]
         worker.submit(executable: TextDiffRequest.executable, arguments: [Data("--three-way".utf8)] + paths) { result in
             do {
                 let report = try JSONDecoder().decode(TextMergeReport.self, from: result.get())
