@@ -11,6 +11,7 @@ struct FolderSourceQuestionView: View {
     @State private var session = FolderTextSession()
     @State private var scope: String?
     @State private var prompt = ""
+    @State private var recognizeScans = false
     @State private var progress: String?
     @State private var error: String?
     @State private var answer: Answer?
@@ -19,13 +20,17 @@ struct FolderSourceQuestionView: View {
     private struct Citation: Decodable {
         let path: [UInt8]
         let page: Int?
+        let ocr: Bool?
         let line: Int
         let text: String
         let revision: String
 
         var location: String {
             let name = questionPathLabel(Data(path))
-            if let page { return "\(name), page \(page), line \(line)" }
+            if let page {
+                let lineLabel = ocr == true ? "OCR line" : "line"
+                return "\(name), page \(page), \(lineLabel) \(line)"
+            }
             if String(decoding: path, as: UTF8.self).lowercased().hasSuffix(".docx") {
                 return "\(name), Word body text line \(line)"
             }
@@ -71,6 +76,12 @@ struct FolderSourceQuestionView: View {
     private struct Request: Encodable {
         let question: String?
         let citation: Location?
+        let recognizeScans: Bool?
+
+        private enum CodingKeys: String, CodingKey {
+            case question, citation
+            case recognizeScans = "recognize_scans"
+        }
     }
 
     private struct Location: Encodable {
@@ -106,6 +117,12 @@ struct FolderSourceQuestionView: View {
                 }
             }
             if scope != nil && folderIsCurrent {
+                Toggle("Recognize scanned PDF pages on this Mac", isOn: $recognizeScans)
+                    .disabled(progress != nil)
+                if recognizeScans {
+                    Text("OCR checks up to 8 PDF pages without embedded text per question.")
+                        .foregroundStyle(.secondary)
+                }
                 HStack {
                     TextField("When is the launch?", text: $prompt)
                         .accessibilityLabel("Question for folder text")
@@ -136,6 +153,10 @@ struct FolderSourceQuestionView: View {
             }
         }
         .onChange(of: prompt) { _ in clearResult() }
+        .onChange(of: recognizeScans) { _ in
+            clearResult()
+            session.cancel()
+        }
         .onChange(of: folderIsCurrent) { current in if !current { revoke() } }
         .onDisappear { revoke() }
     }
@@ -205,6 +226,9 @@ struct FolderSourceQuestionView: View {
         VStack(alignment: .leading, spacing: 6) {
             Button("Back to Answer") { openPassage = nil }
             Text(opened.citation.location).font(.headline).textSelection(.enabled)
+            if opened.citation.ocr == true {
+                Text("Text recognized by OCR may contain errors.").foregroundStyle(.secondary)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(opened.passage.lines.indices, id: \.self) { index in
@@ -247,7 +271,8 @@ struct FolderSourceQuestionView: View {
             error = "Enter a question of up to 512 bytes."
             return
         }
-        send(Request(question: question, citation: nil), scope: scope, progress: "Checking text sources…") { (result: Answer) in
+        let request = Request(question: question, citation: nil, recognizeScans: recognizeScans)
+        send(request, scope: scope, progress: "Checking text sources…") { (result: Answer) in
             answer = result
         }
     }
@@ -255,7 +280,7 @@ struct FolderSourceQuestionView: View {
     private func open(_ cite: Citation) {
         guard folderIsCurrent, let scope, progress == nil else { return }
         let location = Location(path: cite.path, page: cite.page, line: cite.line, revision: cite.revision)
-        send(Request(question: nil, citation: location), scope: scope, progress: "Checking cited lines…") { (passage: Passage) in
+        send(Request(question: nil, citation: location, recognizeScans: nil), scope: scope, progress: "Checking cited lines…") { (passage: Passage) in
             openPassage = OpenPassage(citation: cite, passage: passage)
         }
     }
@@ -299,6 +324,7 @@ struct FolderSourceQuestionView: View {
         clearResult()
         session.cancel()
         scope = nil
+        recognizeScans = false
         prompt = ""
     }
 }
