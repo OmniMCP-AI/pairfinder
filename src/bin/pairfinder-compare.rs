@@ -1,4 +1,9 @@
-use pairfinder_core::{compare_directories, CompareOptions, CompareStatus};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use pairfinder_core::reviewed_copy::{CompletedCopy, CopyConfirmation, ReviewedCopy};
+use pairfinder_core::{review_directory_copies, CompareOptions, CompareStatus};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod local_destination;
+
 use serde_json::{json, Value};
 use std::env;
 use std::ffi::OsStr;
@@ -6,6 +11,10 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
+
+const USAGE: &str = "pairfinder-compare LEFT RIGHT [--recursive] [--verify-contents] [--tolerance-seconds SECONDS] [--exclude RELATIVE_PATH]
+pairfinder-compare --copy EVIDENCE [--protect PATH]
+pairfinder-compare --undo-copy RECEIPT RECOVERY_FOLDER [--protect PATH]";
 
 fn main() {
     if let Err(error) = run() {
@@ -16,14 +25,23 @@ fn main() {
 
 fn run() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
-    let invalid = || {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected: pairfinder-compare left-folder right-folder [--recursive] [--verify-contents] [--tolerance-seconds seconds] [--exclude relative-path]",
-        )
-    };
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
     let left = args.next().ok_or_else(invalid)?;
+    if left == "--help" && args.len() == 0 {
+        return writeln!(io::stdout(), "{USAGE}");
+    }
     let right = args.next().ok_or_else(invalid)?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if left == "--copy" {
+        let evidence: ReviewedCopy = serde_json::from_str(right.to_str().ok_or_else(invalid)?)?;
+        return apply_copy(evidence, &protected_roots(args)?);
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if left == "--undo-copy" {
+        let receipt: CompletedCopy = serde_json::from_str(right.to_str().ok_or_else(invalid)?)?;
+        let recovery = PathBuf::from(args.next().ok_or_else(invalid)?);
+        return undo_copy(receipt, &recovery, &protected_roots(args)?);
+    }
     let mut options = CompareOptions::default();
     while let Some(flag) = args.next() {
         match flag.to_str() {
@@ -53,19 +71,129 @@ fn run() -> io::Result<()> {
             _ => return Err(invalid()),
         }
     }
-    let result = compare_directories(left, right, &options, &AtomicBool::new(false));
+    let result = review_directory_copies(&left, &right, &options, &AtomicBool::new(false));
     let output = json!({
         "complete": result.complete,
-        "entries": result.entries.iter().map(|entry| json!({
-            "path": display_path(&entry.path),
-            "status": status_label(entry.status),
-        })).collect::<Vec<Value>>(),
+        "entries": result.entries.iter().map(entry_output).collect::<Vec<Value>>(),
         "errors": result.errors.iter().map(|error| json!({
             "path": display_path(&error.path),
             "side": format!("{:?}", error.side),
             "message": error.error.to_string(),
         })).collect::<Vec<Value>>(),
     });
+    write_output(output)
+}
+
+fn entry_output(entry: &pairfinder_core::CompareEntry) -> Value {
+    let mut output = json!({
+        "path": display_path(&entry.path),
+        "status": status_label(entry.status),
+    });
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Some(candidate) = &entry.reviewed_copy {
+        let details = (|| -> io::Result<Value> {
+            let copy = candidate
+                .as_ref()
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            let (source, destination) = copy.paths()?;
+            authorize_copy(&source, &destination, &[])?;
+            Ok(json!({
+                "direction": copy.direction,
+                "destination": display_absolute(&destination),
+                "evidence": serde_json::to_string(copy)?,
+            }))
+        })();
+        match details {
+            Ok(candidate) => output["copy"] = candidate,
+            Err(error) => output["copyIssue"] = json!(error.to_string()),
+        }
+    }
+    output
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn protected_roots(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Vec<PathBuf>> {
+    let mut protected = Vec::new();
+    let invalid = || io::Error::other("expected --protect PATH");
+    while let Some(flag) = args.next() {
+        if flag != "--protect" {
+            return Err(invalid());
+        }
+        protected.push(PathBuf::from(args.next().ok_or_else(invalid)?));
+    }
+    Ok(protected)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn authorize_copy(source: &Path, destination: &Path, protected: &[PathBuf]) -> io::Result<()> {
+    for path in [source, destination] {
+        if local_destination::mutable_path(path)? != path {
+            return Err(io::Error::other(
+                "reviewed path now resolves to a different location",
+            ));
+        }
+        for root in protected {
+            pairfinder_core::operation_journal::protect_journal_path(root, path)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn apply_copy(copy: ReviewedCopy, protected: &[PathBuf]) -> io::Result<()> {
+    let (source, destination) = copy.paths()?;
+    let outcome = authorize_copy(&source, &destination, protected).and_then(|()| copy.apply());
+    let (status, message, undo) = match outcome {
+        Ok(CopyConfirmation::Copied(receipt)) => {
+            ("copied", None, Some(serde_json::to_string(&receipt)?))
+        }
+        Ok(CopyConfirmation::NeedsInspection(error)) => ("inspect", Some(error.to_string()), None),
+        Err(error) => ("blocked", Some(error.to_string()), None),
+    };
+    write_output(json!({
+        "status": status,
+        "destination": display_absolute(&destination),
+        "message": message,
+        "undo": undo,
+    }))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn undo_copy(copy: CompletedCopy, recovery_root: &Path, protected: &[PathBuf]) -> io::Result<()> {
+    use pairfinder_core::operation_journal::protect_journal_path;
+    use pairfinder_core::recovery::{AmbiguousOutcome, Recovery};
+
+    let destination = copy.path()?;
+    let result = (|| {
+        let recovery = local_destination::mutable_path(recovery_root)?;
+        authorize_copy(&destination, &recovery, protected)?;
+        protect_journal_path(&recovery, &destination)?;
+        copy.undo(&Recovery::open(&recovery)?)
+    })();
+    let (status, recovery_id, message) = match result {
+        Ok(id) => ("undone", Some(id), None),
+        Err(error) => {
+            let ambiguous = error
+                .get_ref()
+                .is_some_and(|cause| cause.is::<AmbiguousOutcome>());
+            let status = if ambiguous { "inspect" } else { "undo_blocked" };
+            (status, None, Some(error.to_string()))
+        }
+    };
+    write_output(json!({
+        "status": status,
+        "destination": display_absolute(&destination),
+        "message": message,
+        "recoveryID": recovery_id,
+    }))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn display_absolute(path: &Path) -> String {
+    format!("/{}", display_path(path.strip_prefix("/").unwrap_or(path)))
+}
+
+fn write_output(output: Value) -> io::Result<()> {
     let stdout = io::stdout();
     let mut writer = stdout.lock();
     serde_json::to_writer(&mut writer, &output).map_err(io::Error::other)?;

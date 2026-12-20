@@ -351,6 +351,12 @@ private struct ShellView: View {
                 leftPath: left.navigation.rawPath,
                 rightPath: right.navigation.rawPath,
                 imagePair: selectedFiles.map { ($0.left.fileURL, $0.right.fileURL) },
+                recoveryFolder: recoveryFolder,
+                refresh: {
+                    left.reload()
+                    right.reload()
+                    space.sample()
+                },
                 imageOverlay: imageOverlay
             )
         }

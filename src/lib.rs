@@ -45,9 +45,12 @@ fn candidate_path(path: &Path, number: usize) -> io::Result<PathBuf> {
 
 mod compare;
 pub use compare::{
-    compare_directories, CompareEntry, CompareError, CompareOptions, CompareResult, CompareSide,
-    CompareStatus,
+    compare_directories, review_directory_copies, CompareEntry, CompareError, CompareOptions,
+    CompareResult, CompareSide, CompareStatus,
 };
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod reviewed_copy;
 
 mod move_item;
 pub use move_item::{move_item, MoveOutcome};
@@ -144,24 +147,7 @@ pub fn copy_file(
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
     let mut staged = tempfile::NamedTempFile::new_in(staging_dir.path())?;
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::fd::AsRawFd;
-
-        let copied = unsafe {
-            libc::fcopyfile(
-                input.as_raw_fd(),
-                staged.as_file().as_raw_fd(),
-                std::ptr::null_mut(),
-                libc::COPYFILE_DATA | libc::COPYFILE_XATTR,
-            )
-        };
-        if copied < 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    io::copy(&mut &input, &mut staged)?;
+    stage_file_data(&input, staged.as_file())?;
     let after = input.metadata()?;
     if (
         before.dev(),
@@ -185,10 +171,7 @@ pub fn copy_file(
             "source changed while copying",
         ));
     }
-    staged
-        .as_file()
-        .set_permissions(fs::Permissions::from_mode(before.mode() & 0o777))?;
-    staged.as_file().sync_all()?;
+    finish_staged_file(staged.as_file(), before.mode())?;
     for number in 1..=10_000 {
         let candidate = candidate_path(destination, number)?;
         match staged.persist_noclobber(&candidate) {
@@ -206,6 +189,36 @@ pub fn copy_file(
         io::ErrorKind::AlreadyExists,
         "no available destination name",
     ))
+}
+
+#[cfg(unix)]
+fn stage_file_data(input: &fs::File, staged: &fs::File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+
+        let copied = unsafe {
+            libc::fcopyfile(
+                input.as_raw_fd(),
+                staged.as_raw_fd(),
+                std::ptr::null_mut(),
+                libc::COPYFILE_DATA | libc::COPYFILE_XATTR,
+            )
+        };
+        if copied < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    io::copy(&mut &*input, &mut &*staged)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn finish_staged_file(staged: &fs::File, mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    staged.set_permissions(fs::Permissions::from_mode(mode & 0o777))?;
+    staged.sync_all()
 }
 
 #[cfg(not(unix))]
