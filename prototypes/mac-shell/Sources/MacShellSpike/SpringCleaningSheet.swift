@@ -38,7 +38,11 @@ struct SpringCleaningSheet: View {
     @State private var localRecoveryFolder: Data?
     @State private var checkingArchiveSource = false
     @State private var archiveMessage: String?
-    @State private var keptInPlace = Set<[Data]>()
+    @State private var draft = CleaningDraft()
+    @State private var draftRevision = UUID()
+    @State private var proposedFolder: [String] = []
+    @State private var draftError: String?
+    @State private var draftEditor: CleaningDraftEditor.Request?
     @State private var reviewID = UUID()
     @State private var approvalPipe: Pipe?
     @State private var output = Data()
@@ -115,36 +119,7 @@ struct SpringCleaningSheet: View {
                     Text(skip.reason).foregroundStyle(.secondary)
                 }
                 if approvalExpired { Text("This review expired. Review the folder again to apply changes.").foregroundStyle(.secondary) }
-                Text(summary(report)).foregroundStyle(.secondary)
-                HSplitView {
-                    CleaningTree(title: "Original", showProposal: false, entries: report.entries, keptInPlace: keptInPlace, selected: $selected)
-                    CleaningTree(title: "Proposed", showProposal: true, entries: report.entries, keptInPlace: keptInPlace, selected: $selected)
-                    if previewOpen, let selected, let entry = selectedEntry {
-                        VStack(alignment: .leading, spacing: 8) {
-                            preview(entry)
-                            if let source = report.previewSource(root: request.root, entryAt: selected) {
-                                CleaningContentPreview(source: source)
-                            }
-                        }
-                        .frame(minWidth: 280, idealWidth: 340, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    }
-                }
-                if let entry = selectedEntry {
-                    HStack {
-                        if entry.proposed != nil {
-                            Toggle("Keep selected file in place", isOn: keepBinding(for: entry))
-                        }
-                        if let move = eligibleMoves.first(where: { $0.source.map { Data($0.utf8) } == entry.pathBytes }) {
-                            Button("Edit Destination…") { reviewChanges(editMoveID: move.id) }
-                                .disabled(approvalPipe == nil)
-                        }
-                        if request.skill == nil, let selected,
-                           let source = report.archiveSource(root: request.root, entryAt: selected) {
-                            Button("Review in Cold Storage…") { reviewArchive(source, at: selected) }
-                                .disabled(checkingArchiveSource)
-                        }
-                    }
-                }
+                simulation(report)
             }
             Spacer(minLength: 0)
             if let archiveMessage { Text(archiveMessage).foregroundStyle(.secondary) }
@@ -205,6 +180,9 @@ struct SpringCleaningSheet: View {
                 apply: { selection in apply(review, selection: selection) }
             )
         }
+        .sheet(item: $draftEditor) { editor in
+            CleaningDraftEditor(request: editor)
+        }
         .sheet(isPresented: $cleanupAdviceOpen) {
             if let space, let report = adviceReport, let identity = report.rootIdentity, let scope = preferenceScope {
                 CleanupAdviceSheet(root: request.root, folder: String(decoding: scope, as: UTF8.self),
@@ -242,11 +220,12 @@ struct SpringCleaningSheet: View {
 
     private func adviceEntries(_ report: CleaningReport) -> [CleaningReport.Entry] {
         let skipped = Set((report.plan?.skipped ?? []).map { CleanupAdvice.pathID($0.source) })
+        let kept = draft.project(root: request.root, report: report).kept
         return report.entries.filter { entry in
             guard entry.cleanupEligible == true, [.preserve, .archiveCandidate, .uncertain].contains(entry.status),
                   !entry.path.contains(where: { $0.hasPrefix(".") || $0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) }),
                   !skipped.contains(CleanupAdvice.pathID(entry.path)) else { return false }
-            return !keptInPlace.contains(entry.pathBytes)
+            return !kept.contains(entry.pathBytes)
         }
     }
 
@@ -333,24 +312,137 @@ struct SpringCleaningSheet: View {
         }
     }
 
-    private func summary(_ report: CleaningReport) -> String {
-        let proposals = report.entries.count { $0.proposed != nil }
-        let kept = report.entries.count { $0.proposed != nil && keptInPlace.contains($0.pathBytes) }
+    private func simulation(_ report: CleaningReport) -> some View {
+        let projection = draft.project(root: request.root, report: report)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(summary(report, projection)).foregroundStyle(.secondary)
+            if !projection.messages.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(projection.messages.enumerated()), id: \.offset) { item in
+                            Text(item.element).textSelection(.enabled)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: projection.messages.count == 1 ? 26 : 55)
+                .foregroundStyle(projection.hasConflicts ? Color.red : Color.secondary)
+            }
+            if let draftError { Text(draftError).foregroundStyle(.red).textSelection(.enabled) }
+            HSplitView {
+                CleaningTree(title: "Original", entries: report.entries, projection: nil, selected: $selected, folder: nil)
+                CleaningTree(title: "Proposed", entries: report.entries, projection: projection, selected: $selected,
+                             folder: $proposedFolder, dragToken: request.skill == nil && approvalPipe != nil ? dragToken : nil,
+                             onMove: request.skill == nil && approvalPipe != nil ? { token, folder in drop(token, into: folder, report: report) } : nil)
+                if previewOpen, let selected, let entry = selectedEntry {
+                    VStack(alignment: .leading, spacing: 8) {
+                        preview(entry, projection)
+                        if let source = report.previewSource(root: request.root, entryAt: selected) {
+                            CleaningContentPreview(source: source)
+                        }
+                    }
+                    .frame(minWidth: 280, idealWidth: 340, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+            }
+            if request.skill == nil {
+                HStack {
+                    Button("Propose Folder…") { editFolder(report) }
+                        .disabled(approvalPipe == nil)
+                    Button("Edit Destination…") { editSelectedDestination(report, projection) }
+                        .keyboardShortcut(.return, modifiers: [.command])
+                        .disabled(approvalPipe == nil || selectedEntry.flatMap(projection.destination(for:)) == nil)
+                    Button("Undo Edit") { updateDraft { draft.undo() } }
+                        .keyboardShortcut("z", modifiers: [.command])
+                        .disabled(!draft.canUndo || input != nil)
+                    Button("Reset Edits") { updateDraft { draft.reset() } }
+                        .disabled(!draft.hasEdits)
+                }
+                if let entry = selectedEntry {
+                    HStack {
+                        if entry.revision != nil {
+                            Toggle("Keep selected file in place", isOn: keepBinding(for: entry, in: report, projection))
+                            if projection.edited.contains(entry.pathBytes) {
+                                Button("Use Suggestion") {
+                                    updateDraft { draft.restoreSuggestion(for: entry) }
+                                }
+                                .help("Discard the manual edit for this original.")
+                            }
+                        }
+                        if let selected, let source = report.archiveSource(root: request.root, entryAt: selected) {
+                            Button("Review in Cold Storage…") { reviewArchive(source, at: selected) }
+                                .disabled(checkingArchiveSource)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var dragToken: String { "\(reviewID.uuidString)/\(draftRevision.uuidString)" }
+
+    private func drop(_ token: String, into folder: [String], report: CleaningReport) -> Bool {
+        let prefix = dragToken + "/"
+        guard request.skill == nil, approvalPipe != nil, token.hasPrefix(prefix),
+              let index = Int(token.dropFirst(prefix.count)), report.entries.indices.contains(index) else { return false }
+        let entry = report.entries[index]
+        guard let filename = draft.project(root: request.root, report: report).destination(for: entry)?.last else { return false }
+        updateDraft { try draft.change(.destination(folder + [filename]), entry: entry, root: request.root, report: report) }
+        return draftError == nil
+    }
+
+    private func editFolder(_ report: CleaningReport) {
+        let revision = draftRevision
+        let id = reviewID
+        let prefix = proposedFolder
+        draftEditor = CleaningDraftEditor.Request(title: "Propose Folder", folder: prefix.joined(separator: "/"),
+                                                   name: "", isFolder: true) { folder, name in
+            guard id == reviewID, revision == draftRevision else { return }
+            updateDraft { try draft.addFolder(folder + [name], root: request.root, report: report) }
+        }
+    }
+
+    private func editSelectedDestination(_ report: CleaningReport, _ projection: CleaningDraft.Projection) {
+        guard let entry = selectedEntry, let path = projection.destination(for: entry), let name = path.last else { return }
+        let revision = draftRevision
+        let id = reviewID
+        draftEditor = CleaningDraftEditor.Request(title: "Edit Proposed Destination", folder: path.dropLast().joined(separator: "/"),
+                                                   name: name, isFolder: false) { folder, name in
+            guard id == reviewID, revision == draftRevision else { return }
+            updateDraft { try draft.change(.destination(folder + [name]), entry: entry, root: request.root, report: report) }
+        }
+    }
+
+    private func updateDraft(_ change: () throws -> Void) {
+        draftError = nil
+        do {
+            try change()
+            draftRevision = UUID()
+            batchMessage = nil
+            approval = nil
+        } catch {
+            draftError = error.localizedDescription
+        }
+    }
+
+    private func summary(_ report: CleaningReport, _ projection: CleaningDraft.Projection) -> String {
         let unresolved = report.entries.count { [.missing, .uncertain, .unavailable].contains($0.status) }
         let skipped = report.entries.count { [.excluded, .unchecked].contains($0.status) }
         let drafts = draftsWithCustomers ? "Drafts under each customer." : "Drafts grouped together."
         let limit = report.limited ? " Scan limit reached. Some paths remained unchecked." : ""
-        return "\(proposals - kept) proposed locations · \(kept) kept in place · \(unresolved) unresolved · \(skipped) skipped. \(drafts)\(limit)"
+        let creates = Set((projection.moves.flatMap(\.creates) + projection.folders).map(CleaningDraft.pathID)).count
+        let available = report.plan == nil ? projection.locationCount : projection.moves.count
+        let conflicts = projection.conflictedSources.count
+        return "\(available) proposed moves · \(creates) proposed folders · \(projection.kept.count) kept in place · \(conflicts) need review · \(unresolved) unresolved · \(skipped) skipped. \(drafts)\(limit)"
     }
 
-    private func preview(_ entry: CleaningReport.Entry) -> some View {
+    private func preview(_ entry: CleaningReport.Entry, _ projection: CleaningDraft.Projection) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(entry.status.label).font(.headline)
             Text(entry.path.joined(separator: "/")).textSelection(.enabled)
             if let size = entry.size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
-            if let proposed = entry.proposed {
-                Text(keptInPlace.contains(entry.pathBytes) ? "Kept in its original location." : "Proposed location: \(proposed.joined(separator: "/"))")
-                    .textSelection(.enabled)
+            if projection.kept.contains(entry.pathBytes) {
+                Text("Kept in its original location.")
+            } else if let proposed = projection.destination(for: entry) {
+                Text("Proposed location: \(proposed.joined(separator: "/"))").textSelection(.enabled)
             }
             Text(entry.reason).foregroundStyle(.secondary)
         }
@@ -359,10 +451,15 @@ struct SpringCleaningSheet: View {
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
     }
 
-    private func keepBinding(for entry: CleaningReport.Entry) -> Binding<Bool> {
-        Binding(get: { keptInPlace.contains(entry.pathBytes) }, set: { keep in
-            if keep { keptInPlace.insert(entry.pathBytes) }
-            else { keptInPlace.remove(entry.pathBytes) }
+    private func keepBinding(for entry: CleaningReport.Entry, in report: CleaningReport, _ projection: CleaningDraft.Projection) -> Binding<Bool> {
+        Binding(get: { projection.kept.contains(entry.pathBytes) }, set: { keep in
+            updateDraft {
+                if keep {
+                    try draft.change(.exclude, entry: entry, root: request.root, report: report)
+                } else {
+                    draft.restoreSuggestion(for: entry)
+                }
+            }
         })
     }
 
@@ -411,19 +508,18 @@ struct SpringCleaningSheet: View {
         }
     }
 
-    private var eligibleMoves: [CleaningPlan.Move] {
-        report?.plan?.moves.filter { !keptInPlace.contains($0.source.map { Data($0.utf8) }) } ?? []
+    private var hasProposedChanges: Bool {
+        guard let report else { return false }
+        let projection = draft.project(root: request.root, report: report)
+        return !projection.blocked && (!projection.moves.isEmpty || !projection.tags.isEmpty)
     }
 
-    private var eligibleTags: [CleaningPlan.Tag] {
-        report?.plan?.tags ?? []
-    }
-
-    private var hasProposedChanges: Bool { !eligibleMoves.isEmpty || !eligibleTags.isEmpty }
-
-    private func reviewChanges(editMoveID: Int? = nil) {
-        guard let plan = report?.plan, approvalPipe != nil, hasProposedChanges else { return }
-        approval = CleaningApproval(id: reviewID, root: plan.rootDisplay, moves: eligibleMoves, tags: eligibleTags, editMoveID: editMoveID)
+    private func reviewChanges() {
+        guard let report, let plan = report.plan, approvalPipe != nil else { return }
+        let projection = draft.project(root: request.root, report: report)
+        guard !projection.blocked, !projection.moves.isEmpty || !projection.tags.isEmpty else { return }
+        approval = CleaningApproval(id: reviewID, root: plan.rootDisplay, moves: projection.moves, tags: projection.tags,
+                                    revisedMoves: projection.revisedMoves, draftRevision: draftRevision)
     }
 
     private func reviewArchive(_ source: CleaningPreviewSource, at index: Int) {
@@ -451,7 +547,7 @@ struct SpringCleaningSheet: View {
 
     private func reviewDestinations(_ review: CleaningApproval, moves: [CleaningDestinationRequest.Move]) {
         let eligible = Set(review.moves.map(\.id))
-        guard review.id == reviewID, !batchRunning, !checkingDestinations, destinationPreview == nil,
+        guard review.id == reviewID, review.draftRevision == draftRevision, !batchRunning, !checkingDestinations, destinationPreview == nil,
               !moves.isEmpty, moves.count <= 100, moves.allSatisfy({ eligible.contains($0.id) }),
               let pipe = approvalPipe else { return }
         do {
@@ -465,7 +561,15 @@ struct SpringCleaningSheet: View {
     }
 
     private func apply(_ review: CleaningApproval, selection: CleaningSelection) {
-        guard review.id == reviewID, !batchRunning, !checkingDestinations, let pipe = approvalPipe else { return }
+        guard review.id == reviewID, review.draftRevision == draftRevision, !batchRunning, !checkingDestinations,
+              let pipe = approvalPipe else { return }
+        if let destinationPreview {
+            let checked = destinationPreview.selection
+            guard selection.reviewID == checked.reviewID, selection.selected == checked.selected,
+                  selection.destinations?.map(CleaningDraft.pathID) == checked.destinations?.map(CleaningDraft.pathID) else { return }
+        } else if !review.revisedMoves.isDisjoint(with: selection.selected) {
+            return
+        }
         do {
             let data = try JSONEncoder().encode(selection)
             try pipe.fileHandleForWriting.write(contentsOf: data)
@@ -503,6 +607,8 @@ struct SpringCleaningSheet: View {
         guard !batchRunning, request.skill == nil || folderApproved else { return }
         cancelReview()
         let id = reviewID
+        proposedFolder = []
+        draftError = nil
         approvalExpired = false
         batchMessage = nil
         loading = true
@@ -594,6 +700,8 @@ struct SpringCleaningSheet: View {
                         batchMessage = "Approval expired. Review the folder again to apply changes."
                     } else {
                         let batch = try CleaningCommands.decode(CleaningBatch.self, from: output)
+                        draft.completed(batch)
+                        draftRevision = UUID()
                         batchMessage = batch.summary + ". Inspect individual steps in Spring Cleaning History."
                     }
                 }
@@ -672,86 +780,214 @@ private struct SpringCleaningPreferencesSheet: View {
     }
 }
 
+private struct CleaningDraftEditor: View {
+    struct Request: Identifiable {
+        let id = UUID()
+        let title: String
+        let folder: String
+        let name: String
+        let isFolder: Bool
+        let save: ([String], String) -> Void
+    }
+
+    let request: Request
+    @Environment(\.dismiss) private var dismiss
+    @State private var folder: String
+    @State private var name: String
+
+    init(request: Request) {
+        self.request = request
+        _folder = State(initialValue: request.folder)
+        _name = State(initialValue: request.name)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(request.title).font(.headline)
+            TextField("Parent folders", text: $folder)
+            TextField(request.isFolder ? "New folder name" : "Filename", text: $name)
+            Text(request.isFolder
+                 ? "Use / between parent folders. Proposed folders are created when an approved move needs them."
+                 : "Use / between parent folders. Leave the field empty to use the review folder.")
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save Edit") {
+                    request.save(folder.isEmpty ? [] : folder.components(separatedBy: "/"), name)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(name.isEmpty)
+            }
+        }.padding(16).frame(width: 420)
+    }
+}
+
 private struct CleaningTree: View {
     private struct Row: Identifiable {
-        // Use the exact UTF-8 representation for stable filenames.
-        let id: Data
-        let name: String
+        enum ID: Hashable { case folder([Data]), entry(Int) }
+        let id: ID
+        let path: [String]
         let directory: Bool
         let entry: Int?
+        let canDrop: Bool
+
+        var name: String { path.last ?? "" }
     }
 
     let title: String
-    let showProposal: Bool
     let entries: [CleaningReport.Entry]
-    let keptInPlace: Set<[Data]>
+    let projection: CleaningDraft.Projection?
     @Binding var selected: Int?
-    @State private var folder: [String] = []
+    let folder: Binding<[String]>?
+    var dragToken: String? = nil
+    var onMove: ((String, [String]) -> Bool)? = nil
+    @State private var originalFolder: [String] = []
+    @State private var expanded = Set<[Data]>()
 
+    // Files keep their original row identity even when two proposed paths conflict.
     private var rows: [Row] {
-        var result: [Data: Row] = [:]
-        for (index, entry) in entries.enumerated() {
-            let path = showProposal && !keptInPlace.contains(entry.pathBytes) ? entry.proposed ?? entry.path : entry.path
-            guard path.count > folder.count,
-                  zip(path, folder).allSatisfy({ $0.utf8.elementsEqual($1.utf8) }) else { continue }
-            let name = path[folder.count]
-            let key = Data(name.utf8)
-            if path.count == folder.count + 1 {
-                result[key] = Row(id: key, name: name, directory: entry.directory, entry: index)
-            } else if result[key] == nil {
-                result[key] = Row(id: key, name: name, directory: true, entry: nil)
+        var children: [[Data]: [Row.ID: Row]] = [:]
+        func add(_ path: [String], directory: Bool, entry: Int?, canDrop: Bool) {
+            guard !path.isEmpty else { return }
+            let bytes = CleaningDraft.pathID(path)
+            for depth in 1..<path.count {
+                let parent = Array(bytes.prefix(depth - 1))
+                let id = Row.ID.folder(Array(bytes.prefix(depth)))
+                if children[parent]?[id] == nil {
+                    children[parent, default: [:]][id] = Row(id: id, path: Array(path.prefix(depth)),
+                                                             directory: true, entry: nil, canDrop: true)
+                }
+            }
+            let id = directory ? Row.ID.folder(bytes) : Row.ID.entry(entry ?? -1)
+            let parent = Array(bytes.dropLast())
+            if children[parent]?[id] == nil || entry != nil {
+                children[parent, default: [:]][id] = Row(id: id, path: path, directory: directory,
+                                                         entry: entry, canDrop: canDrop)
             }
         }
-        return result.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        for (index, entry) in entries.enumerated() {
+            add(projection?.destination(for: entry) ?? entry.path, directory: entry.directory, entry: index,
+                canDrop: entry.status == .folder || entry.status == .missing)
+        }
+        for path in projection?.folders ?? [] { add(path, directory: true, entry: nil, canDrop: true) }
+
+        func visible(_ path: [Data]) -> [Row] {
+            let rows = (children[path]?.values.sorted {
+                let compare = $0.name.localizedStandardCompare($1.name)
+                return compare == .orderedSame ? ($0.entry ?? -1) < ($1.entry ?? -1) : compare == .orderedAscending
+            } ?? [])
+            return rows.flatMap { row in
+                let key = CleaningDraft.pathID(row.path)
+                return projection != nil && row.directory && expanded.contains(key) ? [row] + visible(key) : [row]
+            }
+        }
+        return visible(projection == nil ? CleaningDraft.pathID(originalFolder) : [])
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.headline)
-            HStack {
-                Button {
-                    folder.removeLast()
-                    selected = nil
-                } label: {
-                    Label("Parent folder", systemImage: "chevron.up")
+            if projection == nil {
+                HStack {
+                    Button {
+                        originalFolder.removeLast()
+                        selected = nil
+                    } label: {
+                        Label("Parent folder", systemImage: "chevron.up")
+                    }.labelStyle(.iconOnly).disabled(originalFolder.isEmpty)
+                    Text(originalFolder.isEmpty ? "Review folder" : originalFolder.joined(separator: "/"))
+                        .lineLimit(1).truncationMode(.middle)
                 }
-                .labelStyle(.iconOnly)
-                .disabled(folder.isEmpty)
-                Text(folder.isEmpty ? "Review folder" : folder.joined(separator: "/"))
-                    .lineLimit(1).truncationMode(.middle)
+            } else {
+                dropTarget(path: []) {
+                    Text("Review folder")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
             }
             List(rows, selection: $selected) { row in
-                HStack {
-                    Image(systemName: row.directory ? "folder" : "doc")
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: row.name)
-                        if let index = row.entry {
-                            let entry = entries[index]
-                            if entry.status != .folder {
-                                let kept = entry.proposed != nil && keptInPlace.contains(entry.pathBytes)
-                                Text(kept ? "Keep in place" : entry.status.label).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
+                Group {
+                    if row.directory, row.canDrop {
+                        dropTarget(path: row.path) { label(row) }
+                    } else if let index = row.entry, let dragToken, projection?.destination(for: entries[index]) != nil {
+                        label(row).draggable(dragToken + "/\(index)")
+                    } else {
+                        label(row)
                     }
-                    Spacer(minLength: 4)
-                    if row.directory {
-                        Button {
-                            folder.append(row.name)
-                            selected = nil
-                        } label: {
-                            Label("Open \(row.name)", systemImage: "chevron.right")
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                    }
-                }
-                .tag(row.entry ?? -1)
-                .accessibilityElement(children: .contain)
+                }.tag(row.entry ?? -1)
             }
             .accessibilityLabel("\(title) tree")
         }
+        .onChange(of: projection?.folders ?? []) { paths in
+            for path in paths where path.count > 1 {
+                for depth in 1..<path.count {
+                    expanded.insert(CleaningDraft.pathID(Array(path.prefix(depth))))
+                }
+            }
+        }
         .frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private func dropTarget<Content: View>(path: [String], @ViewBuilder content: () -> Content) -> some View {
+        if let onMove {
+            content().dropDestination(for: String.self) { items, _ in
+                guard items.count == 1, let item = items.first else { return false }
+                return onMove(item, path)
+            }
+        } else {
+            content()
+        }
+    }
+
+    private func label(_ row: Row) -> some View {
+        let key = CleaningDraft.pathID(row.path)
+        let isExpanded = expanded.contains(key)
+        return HStack {
+            if row.directory {
+                Button {
+                    if let folder {
+                        if isExpanded {
+                            expanded.remove(key)
+                            folder.wrappedValue = Array(row.path.dropLast())
+                        } else {
+                            expanded.insert(key)
+                            folder.wrappedValue = row.path
+                        }
+                    } else {
+                        originalFolder = row.path
+                    }
+                    selected = nil
+                } label: {
+                    Label(isExpanded ? "Collapse \(row.name)" : "Open \(row.name)",
+                          systemImage: isExpanded ? "chevron.down" : "chevron.right")
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+            }
+            Image(systemName: row.directory ? "folder" : "doc").accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: row.name)
+                if let index = row.entry {
+                    let entry = entries[index]
+                    if projection?.conflictedSources.contains(entry.pathBytes) == true {
+                        Text("Needs review").font(.caption).foregroundStyle(.red)
+                    } else if projection?.kept.contains(entry.pathBytes) == true {
+                        Text("Keep in place").font(.caption).foregroundStyle(.secondary)
+                    } else if projection?.edited.contains(entry.pathBytes) == true, projection?.destination(for: entry) != nil {
+                        Text("From \(entry.path.joined(separator: "/"))").font(.caption).foregroundStyle(.secondary)
+                    } else if entry.status != .folder {
+                        Text(entry.status.label).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Spacer(minLength: 4)
+        }
+        .padding(.leading, projection == nil ? 0 : CGFloat(max(0, row.path.count - 1)) * 12)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .contain)
     }
 }
 

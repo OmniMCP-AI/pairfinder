@@ -34,7 +34,8 @@ struct CleaningApproval: Identifiable {
     let root: String
     let moves: [CleaningPlan.Move]
     let tags: [CleaningPlan.Tag]
-    let editMoveID: Int?
+    let revisedMoves: Set<Int>
+    let draftRevision: UUID
 }
 
 struct CleaningSelection: Encodable {
@@ -80,10 +81,6 @@ struct CleaningPlanSheet: View {
     let apply: (CleaningSelection) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selected: Set<Int>
-    @State private var editingDestinations: Bool
-    @State private var editedFolders: [Int: String] = [:]
-    @State private var editedNames: [Int: String] = [:]
-
     init(
         review: CleaningApproval, destinationPreview: Binding<CleaningDestinationPreview?>, checkingDestinations: Binding<Bool>,
         reviewDestinations: @escaping ([CleaningDestinationRequest.Move]) -> Void, apply: @escaping (CleaningSelection) -> Void
@@ -93,27 +90,15 @@ struct CleaningPlanSheet: View {
         _checkingDestinations = checkingDestinations
         self.reviewDestinations = reviewDestinations
         self.apply = apply
-        _selected = State(initialValue: Set(review.editMoveID.map { [$0] } ?? review.moves.prefix(100).map(\.id)))
-        _editingDestinations = State(initialValue: review.editMoveID != nil)
+        _selected = State(initialValue: Set(review.moves.prefix(100).map(\.id)))
     }
 
     private var selectedMoves: [CleaningPlan.Move] {
         review.moves.filter { selected.contains($0.id) }
     }
 
-    private var revisedMoves: [CleaningDestinationRequest.Move] {
-        selectedMoves.map { move in
-            let folder = editedFolders[move.id].map { $0.isEmpty ? [] : $0.components(separatedBy: "/") }
-                ?? Array(move.destination.dropLast())
-            let filename = editedNames[move.id] ?? move.destination.last ?? ""
-            return .init(id: move.id, destination: folder + [filename])
-        }
-    }
-
-    private var canReviewDestinations: Bool {
-        let moves = revisedMoves
-        return moves.allSatisfy { !$0.destination.contains("") }
-            && zip(selectedMoves, moves).contains { !samePath($0.destination, $1.destination) }
+    private var hasRevisedMoves: Bool {
+        !review.revisedMoves.isDisjoint(with: selected)
     }
 
     private var folders: [[String]] {
@@ -133,25 +118,6 @@ struct CleaningPlanSheet: View {
                     Section("Reviewed moves") {
                         ForEach(destinationPreview.proposedMoves) { move in
                             paths(for: move, absoluteDestination: true)
-                        }
-                    }
-                } else if editingDestinations {
-                    Section("Edit destinations") {
-                        Text("Enter folders relative to the review folder, using / between names. Leave the folder blank to move a file to the review folder itself.")
-                            .foregroundStyle(.secondary)
-                        ForEach(selectedMoves) { move in
-                            let source = move.source.joined(separator: "/")
-                            VStack(alignment: .leading) {
-                                Text(verbatim: source).textSelection(.enabled)
-                                TextField("Destination folder", text: Binding(
-                                    get: { editedFolders[move.id] ?? move.destination.dropLast().joined(separator: "/") },
-                                    set: { editedFolders[move.id] = $0 }
-                                )).accessibilityLabel("Destination folder for \(source)")
-                                TextField("Destination filename", text: Binding(
-                                    get: { editedNames[move.id] ?? move.destination.last ?? "" },
-                                    set: { editedNames[move.id] = $0 }
-                                )).accessibilityLabel("Destination filename for \(source)")
-                            }.disabled(checkingDestinations)
                         }
                     }
                 } else {
@@ -183,17 +149,20 @@ struct CleaningPlanSheet: View {
                         }
                     }
                 }
-                if (!editingDestinations || destinationPreview != nil) && !folders.isEmpty {
+                if !folders.isEmpty {
                     Section("Create required folders") {
                         ForEach(Array(folders.enumerated()), id: \.offset) { item in
                             Text(verbatim: item.element.joined(separator: "/")).textSelection(.enabled)
                         }
                     }
                 }
-            }
-            if destinationPreview == nil, !editingDestinations {
+            }.disabled(checkingDestinations)
+            if destinationPreview == nil {
                 if !review.tags.isEmpty && !review.moves.isEmpty {
                     Text("Selecting a tag keeps that file in place for this batch.").foregroundStyle(.secondary)
+                }
+                if hasRevisedMoves && selectedMoves.count != selected.count {
+                    Text("Review edited moves and Finder tags in separate batches.").foregroundStyle(.secondary)
                 }
                 if review.moves.count + review.tags.count > 100 {
                     Text("Select up to 100 changes per batch.").foregroundStyle(.secondary)
@@ -202,8 +171,8 @@ struct CleaningPlanSheet: View {
             Text("PairFinder skips changed paths and occupied destinations. Inspect or undo this batch in Spring Cleaning History.")
                 .foregroundStyle(.secondary)
             HStack {
-                if destinationPreview == nil, !editingDestinations {
-                    Button("Clear Selection") { selected.removeAll() }.disabled(selected.isEmpty)
+                if destinationPreview == nil {
+                    Button("Clear Selection") { selected.removeAll() }.disabled(selected.isEmpty || checkingDestinations)
                 }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -213,22 +182,12 @@ struct CleaningPlanSheet: View {
                         apply(destinationPreview.selection)
                         dismiss()
                     }.disabled(count == 0)
-                } else if editingDestinations {
-                    Button("Back") {
-                        editedFolders.removeAll()
-                        editedNames.removeAll()
-                        editingDestinations = false
-                    }.disabled(checkingDestinations)
-                    Button(checkingDestinations ? "Checking Destinations…" : "Review Destinations") {
-                        reviewDestinations(revisedMoves)
+                } else if hasRevisedMoves {
+                    Button(checkingDestinations ? "Checking Destinations…" : "Validate Selected Moves") {
+                        reviewDestinations(selectedMoves.map { .init(id: $0.id, destination: $0.destination) })
                     }
-                    .disabled(checkingDestinations || !canReviewDestinations)
+                    .disabled(checkingDestinations || selected.count > 100 || selectedMoves.count != selected.count)
                 } else {
-                    if !review.moves.isEmpty {
-                        Button("Edit Selected Destinations…") { editingDestinations = true }
-                            .disabled(selected.isEmpty || selected.count > 100 || selectedMoves.count != selected.count)
-                            .help("Select moves to edit their destination folders and filenames.")
-                    }
                     Button("Apply \(selected.count) Selected Changes") {
                         apply(CleaningSelection(selected: selected.sorted()))
                         dismiss()

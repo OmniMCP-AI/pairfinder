@@ -194,11 +194,160 @@ func reviewedDestinations(includeDelivery: Bool) throws {
     try check(try Data(contentsOf: signed) == signedContents, "Approval changed the deselected signed record.")
 }
 
+func editedHandoff() throws {
+    let files = FileManager.default
+    let directory = files.temporaryDirectory.appendingPathComponent("cleaning-edits-\(UUID())", isDirectory: true)
+    let root = directory.appendingPathComponent("original", isDirectory: true)
+    let journal = directory.appendingPathComponent("journal", isDirectory: true)
+    let unreadable = root.appendingPathComponent("Beta/Private", isDirectory: true)
+    try files.createDirectory(at: unreadable, withIntermediateDirectories: true)
+    defer {
+        _ = chmod(unreadable.path, 0o700)
+        try? files.removeItem(at: directory)
+    }
+    try check(chmod(unreadable.path, 0) == 0, "Could not set permissions on the fixture folder.")
+
+    let draftName = "Acme draft 2.docx"
+    let scanName = "scan-017.pdf"
+    let initialNames = ["Acme signed.pdf", "Acme proposal.docx", draftName,
+                        "Acme approved delivery.zip", scanName, "Beta"]
+    for name in initialNames where name != "Beta" {
+        try Data(name.utf8).write(to: root.appendingPathComponent(name))
+    }
+
+    func command(_ arguments: [String]) throws -> Data {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
+        process.arguments = arguments
+        process.standardOutput = output
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        defer { if process.isRunning { process.terminate(); process.waitUntilExit() } }
+        let result = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        try check(process.terminationStatus == 0, "Cleaning command failed.")
+        return result
+    }
+
+    let initial = try CleaningCommands.decode(CleaningReport.self, from: command([root.path, "--native-review", journal.path]))
+    let rootBytes = Data(root.path.utf8)
+    if geteuid() != 0 {
+        try check(initial.entries.contains { $0.path == ["Beta", "Private"] && $0.status == .unavailable },
+                  "The model must report incomplete coverage for Beta.")
+    }
+    let initialDraft = try initial.entries.first(where: { $0.path == [draftName] }).unwrap()
+    let initialScan = try initial.entries.first(where: { $0.path == [scanName] }).unwrap()
+    var draft = CleaningDraft()
+    try draft.addFolder(["Acme", "Drafts"], root: rootBytes, report: initial)
+    try draft.change(.destination(["Acme", "Drafts", draftName]), entry: initialDraft, root: rootBytes, report: initial)
+    try draft.change(.exclude, entry: initialScan, root: rootBytes, report: initial)
+    try draft.change(.destination(["Acme", "Drafts", "Working draft.docx"]), entry: initialDraft, root: rootBytes, report: initial)
+    draft.undo()
+    try check(draft.project(root: rootBytes, report: initial).destination(for: initialDraft) == ["Acme", "Drafts", draftName],
+              "Undo should restore the preceding proposed destination.")
+    try draft.change(.destination(["Acme", "Drafts", "Working draft.docx"]), entry: initialDraft, root: rootBytes, report: initial)
+    try draft.change(.destination(["Acme signed.pdf"]), entry: initialDraft, root: rootBytes, report: initial)
+    let collision = draft.project(root: rootBytes, report: initial)
+    try check(collision.conflictedSources.contains(initialDraft.pathBytes)
+              && !collision.moves.contains(where: { $0.source == [draftName] })
+              && collision.moves.contains(where: { $0.source == ["Acme signed.pdf"] }),
+              "The occupied destination must appear immediately and only block the affected move.")
+    draft.undo()
+    try check(!files.fileExists(atPath: journal.path) && Set(try files.contentsOfDirectory(atPath: root.path)) == Set(initialNames),
+              "Editing the simulated tree should leave the original paths untouched.")
+
+    let worker = ListingWorker()
+    let input = Pipe()
+    var output = Data()
+    var completion: Result<Data, Error>?
+    worker.submit(executable: CommandLine.arguments[1], arguments: [
+        root.path, "--drafts-with-customers", "--native-review", journal.path
+    ].map { Data($0.utf8) }, input: input, onData: { output.append($0) }) { completion = $0 }
+    func waitFor(_ ready: () -> Bool) {
+        let deadline = Date().addingTimeInterval(5)
+        while !ready() && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    }
+    defer {
+        try? input.fileHandleForWriting.close()
+        waitFor { completion != nil }
+        worker.cancel()
+    }
+    func read<T: Decodable>(_ type: T.Type) throws -> T {
+        waitFor { output.contains(10) || completion != nil }
+        let end = try output.firstIndex(of: 10).unwrap()
+        defer { output.removeSubrange(...end) }
+        return try CleaningCommands.decode(type, from: Data(output[..<end]))
+    }
+    let refined = try read(CleaningReport.self)
+    let projection = draft.project(root: rootBytes, report: refined)
+    try check(projection.kept.contains(initialScan.pathBytes) && !projection.blocked,
+              "Keep in place should survive language refinement.")
+    try check(projection.messages.contains(where: { $0.contains("Working draft.docx") && $0.contains(draftName) }),
+              "A new conflicting suggestion must show both paths.")
+    let proposed = try projection.moves.first(where: { $0.source == [draftName] }).unwrap()
+    let request = CleaningDestinationRequest(moves: [.init(id: proposed.id, destination: proposed.destination)])
+    try input.fileHandleForWriting.write(contentsOf: request.message())
+    let reviewed = try read(CleaningDestinationPreview.self)
+    try check(reviewed.proposedMoves.map(\.destination) == [["Acme", "Drafts", "Working draft.docx"]],
+              "Core preview must bind the exact edited destination.")
+    try input.fileHandleForWriting.write(contentsOf: JSONEncoder().encode(reviewed.selection))
+    try input.fileHandleForWriting.close()
+    let batch = try read(CleaningBatch.self)
+    waitFor { completion != nil }
+    _ = try completion?.get()
+    try check(batch.steps.compactMap(\.action.move).map(\.destination) == [["Acme", "Drafts", "Working draft.docx"]]
+              && batch.steps.compactMap(\.action.create).map(\.path) == [["Acme"], ["Acme", "Drafts"]]
+              && batch.steps.allSatisfy { $0.status == .completed },
+              "Only the approved steps should run.")
+    try check(Set(try files.contentsOfDirectory(atPath: root.path)) == Set(initialNames.filter { $0 != draftName } + ["Acme"]),
+              "The batch must leave every unselected original in place.")
+    try check(try Data(contentsOf: root.appendingPathComponent("Acme/Drafts/Working draft.docx")) == Data(draftName.utf8),
+              "The edited path should contain the original.")
+    try check(try Data(contentsOf: root.appendingPathComponent(scanName)) == Data(scanName.utf8),
+              "The excluded scan must stay unchanged.")
+    _ = try command(["--undo", journal.path, batch.id])
+    try check(Set(try files.contentsOfDirectory(atPath: root.path)) == Set(initialNames),
+              "Undo must restore the initial paths and remove generated folders.")
+
+    try Data("external edit".utf8).write(to: root.appendingPathComponent(draftName))
+    let changed = try CleaningCommands.decode(CleaningReport.self, from: command([root.path, "--native-review", journal.path]))
+    let stale = draft.project(root: rootBytes, report: changed)
+    try check(stale.conflictedSources.contains(initialDraft.pathBytes)
+              && !stale.moves.contains(where: { $0.source == [draftName] })
+              && stale.moves.contains(where: { $0.source == ["Acme proposal.docx"] }),
+              "A changed original must block its edit while leaving other reviewed moves available.")
+    let former = directory.appendingPathComponent("former")
+    try files.moveItem(at: root, to: former)
+    defer {
+        try? files.removeItem(at: root)
+        try? files.moveItem(at: former, to: root)
+    }
+    try files.createDirectory(at: root, withIntermediateDirectories: false)
+    for name in initialNames where name != "Beta" {
+        try Data(name.utf8).write(to: root.appendingPathComponent(name))
+    }
+    let replacement = try CleaningCommands.decode(CleaningReport.self, from: command([root.path, "--native-review", journal.path]))
+    try check(draft.project(root: rootBytes, report: replacement).blocked,
+              "An edit must stay bound to the same original folder identity.")
+    draft.reset()
+    try check(!draft.project(root: rootBytes, report: changed).hasConflicts,
+              "Reset should let the user review the current originals.")
+}
+
+private extension Optional {
+    func unwrap() throws -> Wrapped {
+        guard let self else { throw CocoaError(.fileReadCorruptFile) }
+        return self
+    }
+}
+
 do {
     try fixture()
     try reviewedDestinations(includeDelivery: false)
     try reviewedDestinations(includeDelivery: true)
-    print("Spring Cleaning original preview, Cold Storage selection and reviewed destination validation passed")
+    try editedHandoff()
+    print("Spring Cleaning preview, edited handoff, exact approval and undo passed")
 } catch {
     FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
     exit(1)

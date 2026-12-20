@@ -13,6 +13,16 @@ struct CleaningReport: Decodable {
         let proposed: [String]?
         fileprivate let previewStamp: CleaningPreviewSource.Stamp?
 
+        struct Revision: Equatable {
+            let stamp: CleaningPreviewSource.Stamp
+            let size: Int64
+        }
+
+        var revision: Revision? {
+            guard let previewStamp, let size else { return nil }
+            return Revision(stamp: previewStamp, size: size)
+        }
+
         var pathBytes: [Data] { path.map { Data($0.utf8) } }
     }
 
@@ -63,12 +73,12 @@ struct CleaningReport: Decodable {
 }
 
 struct CleaningPreviewSource: Sendable {
-    struct RootIdentity: Codable, Sendable {
+    struct RootIdentity: Codable, Equatable, Sendable {
         let device: UInt64
         let inode: UInt64
     }
 
-    struct Stamp: Codable, Sendable {
+    struct Stamp: Codable, Equatable, Sendable {
         let inode: UInt64
         let modified: [Int64]
         let changed: [Int64]
