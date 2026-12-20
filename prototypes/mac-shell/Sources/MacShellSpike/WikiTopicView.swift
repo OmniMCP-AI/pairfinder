@@ -15,8 +15,14 @@ struct WikiTopicCommands: Commands {
 }
 
 struct WikiTopicView: View {
+    private enum Workflow: String, CaseIterable {
+        case new = "New Topic"
+        case revision = "Refresh Topic"
+        case saved = "Saved Sources"
+    }
+
     private struct Inputs: Equatable {
-        var refreshing = false
+        var workflow = Workflow.new
         var topic = ""
         var sources: [URL] = []
         var vault: URL?
@@ -27,10 +33,18 @@ struct WikiTopicView: View {
             filename.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        var canPreview: Bool {
-            !topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                !sources.isEmpty && vault != nil &&
-                (!refreshing || priorNote != nil) &&
+        var refreshTarget: WikiRefreshTarget? {
+            guard let vault, let priorNote else { return nil }
+            return WikiRefreshTarget(vault: vault, note: priorNote)
+        }
+
+        var hasTopic: Bool {
+            !topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+
+        var canPreviewEditableNote: Bool {
+            workflow != .saved && hasTopic && !sources.isEmpty && vault != nil &&
+                (workflow == .new || refreshTarget != nil) &&
                 !noteName.hasPrefix(".") && !noteName.contains("/") &&
                 !noteName.contains(":") && noteName.hasSuffix(".md") && noteName.count > 3 &&
                 !noteName.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
@@ -38,37 +52,31 @@ struct WikiTopicView: View {
 
         func arguments(vault: URL, expectedPreview: String?) -> [Data] {
             var arguments = expectedPreview.map { ["--expect-preview", $0].map { Data($0.utf8) } } ?? []
-            if refreshing, let priorNote {
-                arguments += [Data("refresh".utf8), filePath(vault), Data(priorNote.lastPathComponent.utf8)]
+            if workflow == .revision, let refreshTarget {
+                arguments += refreshTarget.arguments(command: "refresh")
                 if expectedPreview != nil {
                     arguments += [Data("--save-as".utf8), Data(noteName.utf8)]
                 }
             } else if expectedPreview != nil {
-                arguments += [Data("publish".utf8), filePath(vault), Data(noteName.utf8)]
+                arguments += [Data("publish".utf8), wikiFilePath(vault), Data(noteName.utf8)]
             } else {
                 arguments.append(Data("preview".utf8))
             }
             arguments.append(Data(topic.utf8))
-            arguments += sources.map(filePath)
+            arguments += sources.map(wikiFilePath)
             return arguments
-        }
-
-        private func filePath(_ url: URL) -> Data {
-            url.withUnsafeFileSystemRepresentation { bytes in
-                guard let bytes else { return Data(url.path.utf8) }
-                return Data(bytes: bytes, count: strlen(bytes))
-            }
         }
     }
 
     private enum Activity {
-        case previewing, saving
+        case reviewingScope, previewing, saving
     }
 
     @State private var inputs = Inputs()
     @State private var worker = ListingWorker()
     @State private var activity: Activity?
-    @State private var review: (inputs: Inputs, text: String, digest: String)?
+    @State private var review: (inputs: Inputs, text: String, digest: String?)?
+    @State private var savedScope: WikiSavedSourceScope?
     @State private var error: String?
     @State private var savedNote: URL?
 
@@ -89,11 +97,18 @@ struct WikiTopicView: View {
                 }
             }
             HStack {
-                if activity == .previewing {
-                    ProgressView("Preparing preview…").controlSize(.small)
-                    Button("Cancel") { cancelPreview() }
-                } else if activity == .saving {
-                    ProgressView("Saving note…").controlSize(.small)
+                if let activity {
+                    switch activity {
+                    case .reviewingScope:
+                        ProgressView("Reading saved paths…").controlSize(.small)
+                    case .previewing:
+                        ProgressView("Preparing preview…").controlSize(.small)
+                    case .saving:
+                        ProgressView("Saving note…").controlSize(.small)
+                    }
+                    if activity != .saving {
+                        Button("Cancel") { cancelRead() }
+                    }
                 }
                 Spacer()
                 if let savedNote {
@@ -101,34 +116,80 @@ struct WikiTopicView: View {
                         NSWorkspace.shared.activateFileViewerSelecting([savedNote])
                     }
                 }
-                Button("Preview") { run() }
-                    .disabled(!inputs.canPreview || activity != nil)
-                Button(inputs.refreshing ? "Save Revision" : "Publish Note") {
-                    guard let review, review.inputs == inputs else { return }
-                    run(expectedPreview: review.digest)
+                if inputs.workflow == .saved {
+                    Button("Preview Saved Sources") { previewSavedSources() }
+                        .disabled(currentScope == nil || !inputs.hasTopic || activity != nil)
+                } else {
+                    Button("Preview") { runEditableNote() }
+                        .disabled(!inputs.canPreviewEditableNote || activity != nil)
+                    Button(inputs.workflow == .revision ? "Save Revision" : "Publish Note") {
+                        guard let review, review.inputs == inputs, let digest = review.digest else { return }
+                        runEditableNote(expectedPreview: digest)
+                    }
+                    .disabled(review?.inputs != inputs || activity != nil)
                 }
-                .disabled(review?.inputs != inputs || activity != nil)
             }
         }
         .padding(16)
         .frame(minWidth: 610, minHeight: 535)
         .onChange(of: inputs) { _ in
+            if currentScope == nil { savedScope = nil }
             review = nil
             error = nil
             savedNote = nil
         }
-        .onDisappear { cancelPreview() }
+        .onDisappear {
+            cancelRead()
+            savedScope = nil
+            review = nil
+        }
     }
 
     private var form: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Picker("Workflow", selection: $inputs.refreshing) {
-                Text("New Topic").tag(false)
-                Text("Refresh Topic").tag(true)
+            Picker("Workflow", selection: $inputs.workflow) {
+                ForEach(Workflow.allCases, id: \.self) { workflow in
+                    Text(workflow.rawValue).tag(workflow)
+                }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             TextField("Topic title", text: $inputs.topic)
+            if inputs.workflow != .saved {
+                sourcePicker
+            }
+            HStack {
+                Button("Choose Vault…", action: chooseVault)
+                pathLabel(inputs.vault, empty: "Select a vault folder separate from the source files.")
+            }
+            if inputs.workflow != .new {
+                HStack {
+                    Button("Choose Starting Note…", action: choosePriorNote)
+                        .disabled(inputs.vault == nil)
+                    pathLabel(inputs.priorNote, empty: "Select a Markdown note in the vault’s root folder.")
+                }
+            }
+            if inputs.workflow == .saved {
+                Button("Review Saved Paths", action: reviewSavedPaths)
+                    .disabled(inputs.refreshTarget == nil)
+                if let currentScope {
+                    ScrollView { reportText(currentScope.report) }
+                        .padding(10)
+                        .frame(height: 110)
+                        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+                }
+                Text("Review the recorded paths before previewing. Read-only previews skip missing files and symbolic links. Use Refresh Topic to save a revision.")
+                    .foregroundStyle(.secondary)
+            } else {
+                TextField(inputs.workflow == .revision ? "New revision filename" : "New note filename",
+                          text: $inputs.filename,
+                          prompt: Text(inputs.workflow == .revision ? "Topic revised.md" : "Topic.md"))
+            }
+        }
+    }
+
+    private var sourcePicker: some View {
+        VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Button("Choose Sources…", action: chooseSources)
                 Text(inputs.sources.isEmpty ? "Select up to 32 Markdown or plain-text files." :
@@ -146,34 +207,19 @@ struct WikiTopicView: View {
                 }
                 .frame(height: min(72, CGFloat(inputs.sources.count * 18)))
             }
-            HStack {
-                Button("Choose Vault…", action: chooseVault)
-                pathLabel(inputs.vault, empty: "Select a vault folder separate from the source files.")
-            }
-            if inputs.refreshing {
-                HStack {
-                    Button("Choose Starting Note…", action: choosePriorNote)
-                        .disabled(inputs.vault == nil)
-                    pathLabel(inputs.priorNote, empty: "Select a Markdown note in the vault’s root folder.")
-                }
-            }
-            TextField(inputs.refreshing ? "New revision filename" : "New note filename", text: $inputs.filename,
-                      prompt: Text(inputs.refreshing ? "Topic revised.md" : "Topic.md"))
         }
     }
 
     private var evidence: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(inputs.refreshing ? "Source Changes and Diff" : "Markdown Preview")
+            Text(inputs.workflow == .new ? "Markdown Preview" : "Source Changes and Diff")
                 .font(.headline)
             ScrollView {
                 if let review {
-                    Text(verbatim: review.text)
-                        .font(.system(.body, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    reportText(review.text)
                 } else {
-                    Text("Preview the evidence before saving a new note.")
+                    Text(inputs.workflow == .saved ? "Preview against the reviewed paths to see changes." :
+                        "Preview the evidence before saving a new note.")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -182,6 +228,18 @@ struct WikiTopicView: View {
             .frame(minHeight: 160)
             .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
         }
+    }
+
+    private var currentScope: WikiSavedSourceScope? {
+        guard inputs.workflow == .saved, savedScope?.target == inputs.refreshTarget else { return nil }
+        return savedScope
+    }
+
+    private func reportText(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.system(.body, design: .monospaced))
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func pathLabel(_ url: URL?, empty: String) -> some View {
@@ -240,39 +298,69 @@ struct WikiTopicView: View {
         inputs.priorNote = note
     }
 
-    private func run(expectedPreview: String? = nil) {
-        guard activity == nil, inputs.canPreview, let vault = inputs.vault else { return }
+    private func reviewSavedPaths() {
+        guard activity == nil, inputs.workflow == .saved, let target = inputs.refreshTarget else { return }
+        savedScope = nil
+        run(.reviewingScope, arguments: target.scopeArguments) { data in
+            guard let scope = WikiSavedSourceScope(target: target, data: data) else {
+                error = "PairFinder returned an unreadable list of saved paths."
+                return
+            }
+            savedScope = scope
+        }
+    }
+
+    private func previewSavedSources() {
+        guard activity == nil, inputs.hasTopic, let currentScope else { return }
+        let inputs = inputs
+        run(.previewing, arguments: currentScope.previewArguments(topic: inputs.topic)) { data in
+            recordPreview(data, inputs: inputs)
+        }
+    }
+
+    private func runEditableNote(expectedPreview: String? = nil) {
+        guard activity == nil, inputs.canPreviewEditableNote, let vault = inputs.vault else { return }
         let inputs = inputs
         let saving = expectedPreview != nil
-        let destination = vault.appendingPathComponent(inputs.noteName)
-        activity = saving ? .saving : .previewing
-        if !saving { review = nil }
+        run(saving ? .saving : .previewing,
+            arguments: inputs.arguments(vault: vault, expectedPreview: expectedPreview)) { data in
+            if saving {
+                savedNote = vault.appendingPathComponent(inputs.noteName)
+            } else {
+                recordPreview(data, inputs: inputs)
+            }
+        }
+    }
+
+    private func recordPreview(_ data: Data, inputs: Inputs) {
+        guard let text = String(data: data, encoding: .utf8), !text.isEmpty else {
+            error = "PairFinder returned an unreadable preview."
+            return
+        }
+        let digest = inputs.workflow == .saved ? nil : SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        review = (inputs, text, digest)
+    }
+
+    private func run(_ nextActivity: Activity, arguments: [Data], completion: @escaping (Data) -> Void) {
+        activity = nextActivity
+        review = nil
         error = nil
         savedNote = nil
         worker.submit(executable: AdapterLocator.executable("pairfinder-wiki"),
-                      arguments: inputs.arguments(vault: vault, expectedPreview: expectedPreview)) { result in
+                      arguments: arguments) { result in
             activity = nil
             switch result {
             case .success(let data):
-                if saving {
-                    review = nil
-                    savedNote = destination
-                } else if let text = String(data: data, encoding: .utf8), !text.isEmpty {
-                    let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-                    review = (inputs, text, digest)
-                } else {
-                    error = "PairFinder returned an unreadable preview."
-                }
+                completion(data)
             case .failure(let failure):
-                review = nil
                 error = failure.localizedDescription
             }
         }
     }
 
-    private func cancelPreview() {
-        guard activity == .previewing else { return }
+    private func cancelRead() {
+        guard let activity, activity != .saving else { return }
         worker.cancel()
-        activity = nil
+        self.activity = nil
     }
 }

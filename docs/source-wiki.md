@@ -13,6 +13,14 @@ choose a fresh revision filename. **Preview** shows source changes and the diff.
 **Save Revision** creates a separate copy and carries forward handwritten material outside
 the generated section. Edits inside the generated section require a manual merge.
 
+To preview the same set of sources again, select **Saved Sources**, choose the vault and
+starting note, and click **Review Saved Paths**. Check the recorded paths and fingerprint
+before choosing **Preview Saved Sources**. Repeat the preview as the source contents change.
+PairFinder reports missing files, symbolic links and handwritten conflicts. If the note’s
+recorded paths change, PairFinder refuses the preview until you explicitly review the paths
+again. The review lasts while the window is open and the selection stays the same. Use
+**Refresh Topic** with explicitly selected files to save a separate revision.
+
 ## Use the CLI
 
 Build it with `cargo build --bin pairfinder-wiki` on macOS or Linux. Preview the topic
