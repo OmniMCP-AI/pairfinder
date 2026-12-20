@@ -450,6 +450,14 @@ the originals stayed in place. A file copied from Finder opened the native
 PairFinder transfer review. Both Cancel and Skip left the source and occupied
 destination byte-for-byte unchanged. The test restored the clipboard after use.
 
+A separate macOS 27.2.1 fixture used a floating PairFinder test window next to
+a dedicated Finder window. Option-drag from Finder opened Copy review. Cancel
+left the original in place and the destination empty. Approving a repeat drop
+copied the original bytes. A plain folder drop navigated to the original folder.
+An outbound Option-drag copied a file into a Finder folder, and a separate
+native attachment app received the exact bytes of a dragged file. Both outbound
+sources stayed in place.
+
 Choose **Compare** in the window toolbar to compare the two open folders. The
 sheet shows metadata differences and any unavailable paths. Enable **Include
 subfolders** to recurse, and enter a timestamp tolerance in seconds if needed.
@@ -1066,10 +1074,11 @@ measured selection and layout through accessibility controls.
   and pane widths after reopening a window. The cold and warm desktop
   fixture verified independent folder windows and the order of a two-folder
   comparison.
-- Test Finder drag-and-drop in both directions in a live macOS session. Exercise
-  copy and move modifiers, folder drops and dragging a file into an attachment
-  field. The `Checks/Finder` fixture uses a private native pasteboard and AppKit
-  drag URL representations. It verifies conflict handling and journaled batch Undo.
+- The `Checks/Finder` fixture uses a private native pasteboard and AppKit drag
+  URL representations. It verifies conflict handling, rejected input, and
+  journaled Undo. Live drag fixtures covered Finder in both directions, folder
+  drops, a separate native attachment field, Option-copy, and Command-move
+  between PairFinder panes.
 - Repeat the live model handoff with other locally configured models. Stale
   input, interrupted apply, and undo that preserves later edits are covered
   by the deterministic adapter fixtures.

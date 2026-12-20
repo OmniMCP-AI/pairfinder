@@ -14,7 +14,7 @@ Checked against crates.io, the npm registry, domain registration and public trad
 
 | Name | crates.io | npm | Domain | Trademark risk | Verdict |
 | --- | --- | --- | --- | --- | --- |
-| **PairFinder** | Clear | Clear | `parifinder.com` unregistered (whois: No match) | None found | **Selected** |
+| **PairFinder** | Clear | Clear | Exact spelling `pairfinder.com` awaits a separate check | None found | **Selected** |
 | TwinDeck | Clear | Clear | `.com` taken since 2010; `.app` free | Stemid (Netherlands, composite building materials) TwinDeck and Water Lane TWINDECK (aluminium decking), neither software | Runner-up; would need `twindeck.app` or `.dev` |
 | PariFinder | Clear | Clear | `.com` free | None found | Rejected: easily misspelled |
 | Scout | Taken | Taken | `.com` taken since 1985 | Multiple Class 9 and 42 registrations and applications, including AI software | Rejected |
@@ -79,9 +79,20 @@ Candidates in `assets/brand/`:
 | `pairfinder-logo-v1-door-violet.png` | Opening double panels with a gold seam | Alternative — suits a website hero, not the Dock |
 | `pairfinder-logo-v3-teal-pillars.png` | Teal tile, two pillars with gold dots | Alternative — product-like but the dual-pane read is weak |
 
-Refinement backlog: seam colour variants (cyan versus gold), a light-mode inversion, a 1024px
-transparent-background master, a 32px legibility test, and a USPTO Class 9 logo similarity search before
-the mark is final.
+The v2 draft exports share the geometry of the selected concept. The outlines
+are wider so the two panes and the seam remain distinct in renders at 32 and
+128 pixels on dark and light backgrounds. The seam is bright cyan on charcoal
+and deeper teal on the light tile. Both 1024-pixel PNGs have transparent
+corners.
+
+| Appearance | Vector master | 1024-pixel export |
+| --- | --- | --- |
+| Dark | [SVG](../../assets/brand/pairfinder-icon-v2-dark.svg) | [PNG](../../assets/brand/pairfinder-icon-v2-dark-1024.png) |
+| Light | [SVG](../../assets/brand/pairfinder-icon-v2-light.svg) | [PNG](../../assets/brand/pairfinder-icon-v2-light-1024.png) |
+
+The drafts use two outlined panes and a separator with no face, standalone
+wordmark, or magnifier. Owner review of the exports and formal search for
+similar names and logos are pending before public launch.
 
 Icon guidance for future iterations, given the dual-pane and AI positioning:
 
@@ -96,8 +107,9 @@ Icon guidance for future iterations, given the dual-pane and AI positioning:
 
 ## Follow-ups
 
-1. Register `parifinder.com`, plus the `pairfinder` GitHub organization and optionally `pairfinder.app`
-   and `pairfinder.dev`.
+1. Check domain availability for the selected spelling, `pairfinder.com`, and
+   optionally `pairfinder.app` and `pairfinder.dev`. The earlier `parifinder.com`
+   result applies to PariFinder.
 2. Reserve the `pairfinder` crate name on crates.io.
 3. Commission a Class 9 and Class 42 clearance search with counsel before finalizing.
 
