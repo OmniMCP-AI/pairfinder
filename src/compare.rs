@@ -60,8 +60,8 @@ pub struct CompareResult {
 
 /// Compare directory entries without writing. Results reflect a live, non-atomic view of the trees.
 /// Child links are never followed. Root path ancestors are resolved by the operating system.
-/// Content verification is currently unsupported and is reported for every equal-size
-/// regular-file pair when requested, regardless of timestamp differences.
+/// Content verification on Unix reads matching regular files opened relative to pinned directories.
+/// Use it for trusted filesystem trees. Files that change during the read are reported as unavailable.
 pub fn compare_directories(
     left: impl AsRef<Path>,
     right: impl AsRef<Path>,
@@ -97,6 +97,8 @@ mod platform {
     use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
     use std::collections::{BTreeMap, BTreeSet};
     use std::ffi::{OsStr, OsString};
+    use std::fs::File;
+    use std::io::Read;
     use std::os::unix::ffi::OsStrExt;
 
     fn record(
@@ -235,10 +237,114 @@ mod platform {
         }
     }
 
+    fn same_file_state(first: &fs::Stat, second: &fs::Stat) -> bool {
+        first.st_dev == second.st_dev
+            && first.st_ino == second.st_ino
+            && first.st_mode == second.st_mode
+            && first.st_size == second.st_size
+            && first.st_mtime == second.st_mtime
+            && first.st_mtime_nsec == second.st_mtime_nsec
+            && first.st_ctime == second.st_ctime
+            && first.st_ctime_nsec == second.st_ctime_nsec
+    }
+
+    fn open_regular(dir: &OwnedFd, name: &OsStr, expected: &fs::Stat) -> io::Result<File> {
+        let current = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(current.st_mode) != FileType::RegularFile
+            || !same_file_state(expected, &current)
+        {
+            return Err(io::Error::other("file changed before verification"));
+        }
+        let fd = fs::openat(
+            dir,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let actual = fs::fstat(&fd)?;
+        if FileType::from_raw_mode(actual.st_mode) != FileType::RegularFile
+            || !same_file_state(expected, &actual)
+        {
+            return Err(io::Error::other("file changed before verification"));
+        }
+        Ok(File::from(fd))
+    }
+
+    struct FilePair<'a> {
+        left: (&'a OwnedFd, &'a fs::Stat),
+        right: (&'a OwnedFd, &'a fs::Stat),
+        name: &'a OsStr,
+    }
+
+    fn verify_contents(
+        pair: FilePair<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<CompareStatus, (CompareSide, io::Error)> {
+        let (left_dir, left_stat) = pair.left;
+        let (right_dir, right_stat) = pair.right;
+        let mut left = open_regular(left_dir, pair.name, left_stat)
+            .map_err(|error| (CompareSide::Left, error))?;
+        let mut right = open_regular(right_dir, pair.name, right_stat)
+            .map_err(|error| (CompareSide::Right, error))?;
+        let mut left_buf = [0u8; 64 * 1024];
+        let mut right_buf = [0u8; 64 * 1024];
+        let mut remaining = left_stat.st_size as u64;
+        let mut matched = true;
+        while remaining > 0 {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(CompareStatus::Unavailable);
+            }
+            let take = remaining.min(left_buf.len() as u64) as usize;
+            left.read_exact(&mut left_buf[..take])
+                .map_err(|error| (CompareSide::Left, error))?;
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(CompareStatus::Unavailable);
+            }
+            right
+                .read_exact(&mut right_buf[..take])
+                .map_err(|error| (CompareSide::Right, error))?;
+            if left_buf[..take] != right_buf[..take] {
+                matched = false;
+                break;
+            }
+            remaining -= take as u64;
+        }
+        for (dir, expected, side) in [
+            (left_dir, left_stat, CompareSide::Left),
+            (right_dir, right_stat, CompareSide::Right),
+        ] {
+            let current = fs::statat(dir, pair.name, AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(|error| (side, error.into()))?;
+            if !same_file_state(expected, &current) {
+                return Err((side, io::Error::other("file changed during verification")));
+            }
+        }
+        Ok(if matched {
+            CompareStatus::Equal
+        } else {
+            CompareStatus::Differs
+        })
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
         use std::os::unix::fs::symlink;
+
+        #[test]
+        fn verification_rejects_a_replaced_file() -> io::Result<()> {
+            let tree = tempfile::tempdir()?;
+            let path = tree.path().join("file");
+            std::fs::write(&path, b"original")?;
+            let mut result = CompareResult::default();
+            let directory = root(tree.path(), CompareSide::Left, &mut result).unwrap();
+            let name = OsStr::new("file");
+            let initial = fs::statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            std::fs::rename(&path, tree.path().join("kept"))?;
+            std::fs::write(&path, b"replaced")?;
+            assert!(open_regular(&directory, name, &initial).is_err());
+            Ok(())
+        }
 
         #[test]
         fn replacement_with_symlink_cannot_be_opened_after_classification() -> io::Result<()> {
@@ -356,7 +462,18 @@ mod platform {
                         } else if l.st_size != r.st_size {
                             CompareStatus::Differs
                         } else if options.verify_contents {
-                            CompareStatus::VerificationUnsupported
+                            let pair = FilePair {
+                                left: (left.unwrap(), &l),
+                                right: (right.unwrap(), &r),
+                                name: &name,
+                            };
+                            match verify_contents(pair, cancel) {
+                                Ok(status) => status,
+                                Err((side, error)) => {
+                                    record(result, &path, side, error);
+                                    CompareStatus::Unavailable
+                                }
+                            }
                         } else {
                             let lm = (l.st_mtime as i128) * 1_000_000_000 + l.st_mtime_nsec as i128;
                             let rm = (r.st_mtime as i128) * 1_000_000_000 + r.st_mtime_nsec as i128;

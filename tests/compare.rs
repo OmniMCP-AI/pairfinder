@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, UNIX_EPOCH};
 
 #[test]
-fn equal_metadata_reports_unsupported_byte_verification() -> std::io::Result<()> {
+fn equal_metadata_does_not_hide_different_bytes() -> std::io::Result<()> {
     let left = tempfile::tempdir()?;
     let right = tempfile::tempdir()?;
     let timestamp = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
@@ -25,16 +25,13 @@ fn equal_metadata_reports_unsupported_byte_verification() -> std::io::Result<()>
     assert_eq!(result.entries[0].status, CompareStatus::Unverified);
     options.verify_contents = true;
     let result = compare_directories(left.path(), right.path(), &options, &cancel);
-    assert_eq!(
-        result.entries[0].status,
-        CompareStatus::VerificationUnsupported
-    );
-    assert!(!result.complete);
+    assert_eq!(result.entries[0].status, CompareStatus::Differs);
+    assert!(result.complete);
     Ok(())
 }
 
 #[test]
-fn verification_is_unsupported_even_with_different_timestamps() -> std::io::Result<()> {
+fn verification_checks_content_even_with_different_timestamps() -> std::io::Result<()> {
     let left = tempfile::tempdir()?;
     let right = tempfile::tempdir()?;
     let base = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
@@ -62,13 +59,38 @@ fn verification_is_unsupported_even_with_different_timestamps() -> std::io::Resu
             let result = compare_directories(left.path(), right.path(), &options, &cancel);
             assert_eq!(
                 result.entries[0].status,
-                CompareStatus::VerificationUnsupported
+                if right_bytes == b"abc" {
+                    CompareStatus::Equal
+                } else {
+                    CompareStatus::Differs
+                }
             );
-            assert!(!result.complete);
+            assert!(result.complete);
             assert_eq!(fs::read(left.path().join("file"))?, b"abc");
             assert_eq!(fs::read(right.path().join("file"))?, right_bytes);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn verifies_data_past_the_first_read_buffer() -> std::io::Result<()> {
+    let left = tempfile::tempdir()?;
+    let right = tempfile::tempdir()?;
+    let data = vec![b'x'; 256 * 1024 + 1];
+    fs::write(left.path().join("file"), &data)?;
+    fs::write(right.path().join("file"), &data)?;
+    let options = CompareOptions {
+        verify_contents: true,
+        ..Default::default()
+    };
+    let cancel = AtomicBool::new(false);
+    let compare = || compare_directories(left.path(), right.path(), &options, &cancel);
+    assert_eq!(compare().entries[0].status, CompareStatus::Equal);
+    let mut revised = data;
+    *revised.last_mut().unwrap() = b'y';
+    fs::write(right.path().join("file"), revised)?;
+    assert_eq!(compare().entries[0].status, CompareStatus::Differs);
     Ok(())
 }
 

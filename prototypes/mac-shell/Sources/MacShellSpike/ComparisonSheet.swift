@@ -24,7 +24,9 @@ struct ComparisonSheet: View {
     let rightPath: Data
     @Environment(\.dismiss) private var dismiss
     @State private var recursive = false
+    @State private var verifyContents = false
     @State private var tolerance = "0"
+    @State private var exclusions = ""
     @State private var loading = false
     @State private var generation = 0
     @State private var report: ComparisonReport?
@@ -38,13 +40,25 @@ struct ComparisonSheet: View {
             Text("Right: \(display(rightPath))").lineLimit(1).truncationMode(.middle)
             HStack {
                 Toggle("Include subfolders", isOn: $recursive)
+                    .disabled(loading)
                 TextField("Tolerance (seconds)", text: $tolerance)
                     .frame(width: 160)
                     .accessibilityLabel("Timestamp tolerance in seconds")
+                    .disabled(loading)
                 Spacer()
                 Button("Compare", action: compare).disabled(loading || UInt64(tolerance) == nil)
             }
-            Text("Compares metadata. File contents remain unverified.")
+            Toggle("Verify file contents", isOn: $verifyContents).disabled(loading)
+            DisclosureGroup("Exclusions") {
+                Text("Enter one relative path per line.").foregroundStyle(.secondary)
+                TextEditor(text: $exclusions)
+                    .frame(height: 60)
+                    .accessibilityLabel("Paths to exclude")
+                    .disabled(loading)
+            }
+            Text(verifyContents
+                ? "Reads matching regular files. Use folders and volumes you trust."
+                : "Compares metadata. File contents remain unverified.")
                 .foregroundStyle(.secondary)
             if loading { ProgressView("Comparing…") }
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
@@ -80,6 +94,10 @@ struct ComparisonSheet: View {
         }
         .padding(16)
         .frame(minWidth: 540, minHeight: 380)
+        .onChange(of: recursive) { _ in report = nil }
+        .onChange(of: tolerance) { _ in report = nil }
+        .onChange(of: verifyContents) { _ in report = nil }
+        .onChange(of: exclusions) { _ in report = nil }
         .onDisappear {
             generation += 1
             worker.cancel()
@@ -103,6 +121,11 @@ struct ComparisonSheet: View {
                 .appendingPathComponent("target/debug/pairfinder-compare").path
         var arguments = [leftPath, rightPath, Data("--tolerance-seconds".utf8), Data(String(seconds).utf8)]
         if recursive { arguments.append(Data("--recursive".utf8)) }
+        if verifyContents { arguments.append(Data("--verify-contents".utf8)) }
+        for path in exclusions.split(separator: "\n") {
+            arguments.append(Data("--exclude".utf8))
+            arguments.append(Data(path.utf8))
+        }
         worker.submit(executable: executable, arguments: arguments) { result in
             guard generation == request else { return }
             loading = false

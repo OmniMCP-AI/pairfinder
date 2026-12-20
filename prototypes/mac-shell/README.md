@@ -40,8 +40,11 @@ queries Launch Services and leaves the system default unchanged.
 Choose **Compare** in the window toolbar to compare the two open folders. The
 sheet shows metadata differences and any unavailable paths. Enable **Include
 subfolders** to recurse, and enter a timestamp tolerance in seconds if needed.
-File contents are unverified. Closing or cancelling the sheet cancels its
-comparison worker. Set `PAIRFINDER_COMPARE` to use a custom adapter path.
+Choose **Verify file contents** in trusted local folders to check matching regular
+files byte by byte. Add relative paths under **Exclusions** to leave them out of
+the scan. Verification uses a live filesystem view and rejects detected
+changes. Closing or cancelling the sheet cancels its comparison worker.
+Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 
 Space in a file pane toggles the preview beside the two panes. It follows the
 active pane's selection, shows file size and modification time, and uses the
