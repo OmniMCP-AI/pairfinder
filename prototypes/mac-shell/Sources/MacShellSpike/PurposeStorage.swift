@@ -1,6 +1,11 @@
 import Foundation
 import Darwin
 
+func purposeStorageDirectory() throws -> URL {
+    let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+    return base.appendingPathComponent("PairFinder", isDirectory: true)
+}
+
 func preparePurposeStorage(folder: URL, storage: URL, create: Bool = true) throws -> URL {
     let manager = FileManager.default
     var isDirectory: ObjCBool = false
