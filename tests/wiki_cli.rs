@@ -1,0 +1,166 @@
+#![cfg(any(target_os = "macos", target_os = "linux"))]
+
+use std::fs;
+use std::process::{Command, Output};
+
+const CLI: &str = env!("CARGO_BIN_EXE_pairfinder-wiki");
+
+fn markdown(result: Output) -> String {
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).unwrap()
+}
+
+#[test]
+fn preview_links_observed_concepts_and_labels_omissions() {
+    let fixture = tempfile::tempdir().unwrap();
+    let research = fixture.path().join("Field notes #1.md");
+    let report = fixture.path().join("Report.md");
+    let missing = fixture.path().join("Missing.md");
+    let original = "# Migration schedule\nThe pilot begins in April.\n";
+    fs::write(&research, original).unwrap();
+    fs::write(
+        &report,
+        "---\ntitle: Ignored frontmatter\n---\n# Pilot results\n~~~md\n# Quoted syntax\n~~~\n",
+    )
+    .unwrap();
+
+    let preview = |sources| {
+        markdown(
+            Command::new(CLI)
+                .args(["preview", "Migration"])
+                .args(sources)
+                .output()
+                .unwrap(),
+        )
+    };
+    let page = preview([&research, &missing, &report]);
+    assert_eq!(page, preview([&report, &research, &missing]));
+    assert!(page.starts_with("# Migration\n"));
+    assert!(page.contains("Migration schedule"));
+    assert!(page.contains("Pilot results"));
+    assert!(page.contains("The pilot begins in April"));
+    assert!(page.contains("Field%20notes%20%231.md"));
+    assert!(page.contains("line 1"));
+    assert!(page.contains("Missing.md"));
+    assert!(page.contains("## Evidence gaps"));
+    assert!(page.contains("## Inferred relationships"));
+    assert!(!page.contains("Quoted syntax"));
+    assert!(!page.contains("Ignored frontmatter"));
+    assert_eq!(fs::read_to_string(&research).unwrap(), original);
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn publication_creates_a_new_page_and_protects_handwritten_edits_on_retries() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("Source.md");
+    let vault = fixture.path().join("Vault");
+    let note = vault.join("Migration.md");
+    fs::create_dir(&vault).unwrap();
+    fs::write(&source, "# Original plan\nThe pilot starts in April.\n").unwrap();
+
+    let publish = || {
+        Command::new(CLI)
+            .arg("publish")
+            .arg(&vault)
+            .args(["Migration.md", "Migration"])
+            .arg(&source)
+            .output()
+            .unwrap()
+    };
+    let output = publish();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut edited = fs::read_to_string(&note).unwrap();
+    assert!(edited.contains("The pilot starts in April"));
+    edited.push_str("\n## Handwritten\n\nAsk the field team first.\n");
+    fs::write(&note, &edited).unwrap();
+
+    for month in ["May", "June"] {
+        let revised = format!("# Revised plan\nThe pilot starts in {month}.\n");
+        fs::write(&source, &revised).unwrap();
+        let output = publish();
+        assert!(!output.status.success());
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(message.contains("already exists"), "{message}");
+        assert!(message.contains("new filename"), "{message}");
+        assert_eq!(fs::read_to_string(&note).unwrap(), edited);
+        assert_eq!(fs::read_to_string(&source).unwrap(), revised);
+    }
+    assert_eq!(fs::read_dir(&vault).unwrap().count(), 1);
+}
+
+#[test]
+fn refuses_to_publish_over_links_or_outside_the_vault() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let vault = fixture.path().join("Vault");
+    let source = fixture.path().join("Source.md");
+    let missing = fixture.path().join("Absent.md");
+    fs::create_dir(&vault).unwrap();
+    fs::write(&source, "# Selected heading\n").unwrap();
+    let link = vault.join("Topic.md");
+    symlink(&missing, &link).unwrap();
+
+    let publish = |name| {
+        Command::new(CLI)
+            .arg("publish")
+            .arg(&vault)
+            .args([name, "Topic"])
+            .arg(&source)
+            .output()
+            .unwrap()
+    };
+    let conflict = publish("Topic.md");
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("already exists"));
+    let escape = publish("../Escaped.md");
+    assert!(!escape.status.success());
+    assert!(String::from_utf8_lossy(&escape.stderr).contains("single .md filename"));
+    assert_eq!(fs::read_link(&link).unwrap(), missing);
+    assert!(!missing.exists());
+    assert!(!fixture.path().join("Escaped.md").exists());
+    assert_eq!(fs::read_dir(&vault).unwrap().count(), 1);
+}
+
+#[test]
+fn previews_a_source_link_as_a_gap_and_requires_evidence_to_publish() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let vault = fixture.path().join("Vault");
+    let unselected = fixture.path().join("Unselected.md");
+    let source = fixture.path().join("Link.md");
+    fs::create_dir(&vault).unwrap();
+    fs::write(&unselected, "# Unselected material\n").unwrap();
+    symlink(&unselected, &source).unwrap();
+
+    let page = markdown(
+        Command::new(CLI)
+            .args(["preview", "Topic"])
+            .arg(&source)
+            .output()
+            .unwrap(),
+    );
+    assert!(page.contains("Link.md"));
+    assert!(page.contains("## Evidence gaps"));
+    assert!(!page.contains("Unselected material"));
+    let output = Command::new(CLI)
+        .arg("publish")
+        .arg(&vault)
+        .args(["Topic.md", "Topic"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no evidence"));
+    assert_eq!(fs::read_dir(&vault).unwrap().count(), 0);
+}
