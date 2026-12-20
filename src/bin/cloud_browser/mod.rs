@@ -1,0 +1,516 @@
+use crate::download_stage::{LocalStage, DIRECTORY_FLAGS};
+use crate::local_destination::mutable_path;
+use rustix::fs::{fstat, open, statat, AtFlags, Mode};
+use rustix::io::Errno;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::Command;
+use tokio::signal::unix::{signal, Signal, SignalKind};
+use tokio::time::timeout;
+
+const MAX_METADATA: u64 = 2 * 1024 * 1024;
+const MAX_PREVIEW: u64 = 32 * 1024;
+const MAX_DOWNLOAD: u64 = 512 * 1024 * 1024;
+const MAX_ENTRIES: usize = 5_000;
+const ACCESS: &str =
+    "Google Drive is unavailable. Check your connection and this account’s access in rclone.";
+const INVALID_RESPONSE: &str = "rclone returned unreadable Google Drive metadata.";
+const SOURCE_CHANGED: &str =
+    "The selected file changed or is unavailable. Refresh the folder and select it again.";
+const DESTINATION: &str = "The selected local folder is unavailable or protected.";
+const CANCELLED: &str = "Cancelled.";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct DriveRow {
+    name: String,
+    #[serde(default, rename = "ID")]
+    id: String,
+    is_dir: bool,
+    #[serde(default)]
+    mime_type: String,
+    size: i64,
+    #[serde(default)]
+    hashes: BTreeMap<String, String>,
+}
+
+#[derive(Serialize)]
+struct Entry {
+    name: String,
+    id: String,
+    directory: bool,
+    size: Option<u64>,
+    sha256: Option<String>,
+    text: bool,
+}
+
+struct Selection<'a> {
+    folder: &'a str,
+    name: &'a str,
+    id: &'a str,
+    sha256: &'a str,
+}
+
+struct Bridge {
+    executable: PathBuf,
+    terminate: Signal,
+    interrupt: Signal,
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub(super) async fn run() {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let result = match Bridge::new() {
+        Ok(mut bridge) => bridge.request(&args).await,
+        Err(error) => Err(error),
+    };
+    let reply = match result {
+        Ok(reply) => reply,
+        Err(CANCELLED) => return,
+        Err(error) => json!({"error": error}),
+    };
+    let _ = serde_json::to_writer(io::stdout().lock(), &reply);
+}
+
+impl Bridge {
+    fn new() -> Result<Self, &'static str> {
+        let executable = env::var_os("PAIRFINDER_RCLONE")
+            .map(PathBuf::from)
+            .or_else(|| {
+                let path = env::var_os("PATH").unwrap_or_default();
+                env::split_paths(&path)
+                    .chain([
+                        PathBuf::from("/opt/homebrew/bin"),
+                        PathBuf::from("/usr/local/bin"),
+                    ])
+                    .filter(|path| path.is_absolute())
+                    .map(|path| path.join("rclone"))
+                    .find(|path| path.is_file())
+            })
+            .filter(|path| path.is_absolute())
+            .ok_or("rclone was not found. Configure an installed rclone to browse Google Drive.")?;
+        Ok(Self {
+            executable,
+            terminate: signal(SignalKind::terminate())
+                .map_err(|_| "Can’t monitor cancellation.")?,
+            interrupt: signal(SignalKind::interrupt())
+                .map_err(|_| "Can’t monitor cancellation.")?,
+        })
+    }
+
+    async fn request(&mut self, args: &[OsString]) -> Result<Value, &'static str> {
+        if args == ["accounts"] {
+            return Ok(json!({"accounts": self.accounts().await?}));
+        }
+        let [operation, remote, folder, extra @ ..] = args else {
+            return Err("Choose a Google Drive account and folder.");
+        };
+        let remote = remote
+            .to_str()
+            .filter(|name| valid_remote(name))
+            .ok_or("Choose a configured Google Drive remote.")?;
+        let folder = folder
+            .to_str()
+            .filter(|path| valid_folder(path))
+            .ok_or("Enter a relative Google Drive folder path.")?;
+        if !self.accounts().await?.contains(remote) {
+            return Err("The selected Google Drive remote is no longer configured in rclone.");
+        }
+        let target = format!("{remote}:{folder}");
+        match (operation.to_str(), extra) {
+            (Some("list"), []) => {
+                let entries = self.list(&target).await?;
+                Ok(json!({"entries": entries, "remote": remote, "folder": folder}))
+            }
+            (Some("preview"), [name, id, sha256]) => {
+                let selection = selection(&target, name, id, sha256)?;
+                self.preview(&selection).await
+            }
+            (Some("download"), [name, id, sha256, destination, protected @ ..]) => {
+                let selection = selection(&target, name, id, sha256)?;
+                self.download(&selection, Path::new(destination), protected)
+                    .await
+            }
+            _ => Err("Choose a valid Google Drive browser operation."),
+        }
+    }
+
+    async fn accounts(&mut self) -> Result<BTreeSet<String>, &'static str> {
+        let mut bytes = Vec::new();
+        self.read(&["listremotes", "--long"], None, MAX_METADATA, &mut bytes, Duration::from_secs(8))
+            .await.map_err(|error| if error == ACCESS {
+                "Can’t read configured remotes. Check your rclone setup and update rclone if needed."
+            } else { error })?;
+        let output = std::str::from_utf8(&bytes).map_err(|_| INVALID_RESPONSE)?;
+        Ok(output
+            .lines()
+            .filter_map(|line| {
+                let (name, rest) = line.split_once(':')?;
+                (rest.split_whitespace().next() == Some("drive") && valid_remote(name))
+                    .then(|| name.to_owned())
+            })
+            .collect())
+    }
+
+    async fn list(&mut self, target: &str) -> Result<Vec<Entry>, &'static str> {
+        let mut bytes = Vec::new();
+        self.read(
+            &[
+                "lsjson",
+                target,
+                "--max-depth",
+                "1",
+                "--recursive=false",
+                "--hash-type",
+                "sha256",
+                "--drive-skip-shortcuts",
+                "--drive-skip-gdocs",
+                "--fast-list=false",
+            ],
+            None,
+            MAX_METADATA,
+            &mut bytes,
+            Duration::from_secs(30),
+        )
+        .await?;
+        let rows: Vec<DriveRow> = serde_json::from_slice(&bytes).map_err(|_| INVALID_RESPONSE)?;
+        if rows.len() > MAX_ENTRIES {
+            return Err("This folder has too many entries. Choose a smaller folder path.");
+        }
+        let mut counts = BTreeMap::<String, usize>::new();
+        for row in &rows {
+            *counts.entry(row.name.clone()).or_default() += 1;
+        }
+        let mut entries: Vec<_> = rows
+            .into_iter()
+            .filter_map(|row| {
+                if !valid_leaf(&row.name) || counts.get(&row.name) != Some(&1) || row.id.is_empty()
+                {
+                    return None;
+                }
+                Some(Entry {
+                    name: row.name,
+                    id: row.id,
+                    directory: row.is_dir,
+                    size: u64::try_from(row.size).ok().filter(|_| !row.is_dir),
+                    sha256: row
+                        .hashes
+                        .get("sha256")
+                        .filter(|hash| valid_hash(hash))
+                        .map(|hash| hash.to_ascii_lowercase()),
+                    text: row.mime_type.starts_with("text/"),
+                })
+            })
+            .collect();
+        entries.sort_by(|left, right| {
+            (!left.directory, &left.name).cmp(&(!right.directory, &right.name))
+        });
+        Ok(entries)
+    }
+
+    async fn reviewed_entry(&mut self, selection: &Selection<'_>) -> Result<Entry, &'static str> {
+        self.list(selection.folder)
+            .await?
+            .into_iter()
+            .find(|entry| {
+                !entry.directory
+                    && entry.name == selection.name
+                    && entry.id == selection.id
+                    && entry.sha256.as_deref() == Some(selection.sha256)
+            })
+            .ok_or(SOURCE_CHANGED)
+    }
+
+    async fn preview(&mut self, selection: &Selection<'_>) -> Result<Value, &'static str> {
+        let entry = self.reviewed_entry(selection).await?;
+        if !entry.text {
+            return Err("Preview is available for UTF-8 text files.");
+        }
+        let size = entry.size.ok_or(SOURCE_CHANGED)?;
+        let length = size.min(MAX_PREVIEW);
+        let mut bytes = Vec::new();
+        if length > 0 {
+            self.contents(selection, length, &mut bytes, Duration::from_secs(30))
+                .await?;
+        }
+        let truncated = size > length;
+        let preview = match std::str::from_utf8(&bytes) {
+            Ok(text) => text,
+            Err(error) if truncated && error.error_len().is_none() => {
+                std::str::from_utf8(&bytes[..error.valid_up_to()]).map_err(|_| INVALID_RESPONSE)?
+            }
+            Err(_) => return Err("Preview is available for UTF-8 text files."),
+        };
+        if bytes.len() as u64 != length || !truncated && checksum(&bytes) != selection.sha256 {
+            return Err(SOURCE_CHANGED);
+        }
+        self.reviewed_entry(selection).await?;
+        Ok(json!({"preview": preview, "truncated": truncated}))
+    }
+
+    async fn download(
+        &mut self,
+        selection: &Selection<'_>,
+        folder: &Path,
+        protected: &[OsString],
+    ) -> Result<Value, &'static str> {
+        if !folder.is_absolute() {
+            return Err(DESTINATION);
+        }
+        let requested = folder.join(selection.name);
+        let destination = mutable_path(&requested).map_err(|_| DESTINATION)?;
+        protect_destination(&requested, &destination, protected)?;
+        let folder = destination.parent().ok_or(DESTINATION)?;
+        let parent = open(folder, DIRECTORY_FLAGS, Mode::empty()).map_err(|_| DESTINATION)?;
+        let name = OsStr::new(selection.name);
+        match statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => return Err("A file with this name already exists in the local folder."),
+            Err(Errno::NOENT) => {}
+            Err(_) => return Err(DESTINATION),
+        }
+        let size = self
+            .reviewed_entry(selection)
+            .await?
+            .size
+            .ok_or(SOURCE_CHANGED)?;
+        if size > MAX_DOWNLOAD {
+            return Err("PairFinder can download Google Drive files up to 512 MiB.");
+        }
+        let stage =
+            LocalStage::create(folder, &parent, ".pairfinder-cloud-").map_err(|_| DESTINATION)?;
+        let mut file = stage.create_file().map_err(|_| DESTINATION)?;
+        let mut stream = VerifiedWriter {
+            file: &mut file,
+            digest: Sha256::new(),
+        };
+        let count = self
+            .contents(selection, size, &mut stream, Duration::from_secs(300))
+            .await?;
+        if count != size || format!("{:x}", stream.digest.finalize()) != selection.sha256 {
+            return Err("The downloaded content did not match Google Drive’s size and SHA-256.");
+        }
+        file.sync_all().map_err(|_| DESTINATION)?;
+        self.reviewed_entry(selection).await?;
+        let original = fstat(&parent).map_err(|_| DESTINATION)?;
+        let current = open(folder, DIRECTORY_FLAGS, Mode::empty())
+            .and_then(|current| fstat(&current))
+            .map_err(|_| DESTINATION)?;
+        if (original.st_dev, original.st_ino) != (current.st_dev, current.st_ino) {
+            return Err(DESTINATION);
+        }
+        match stage.publish(name) {
+            Ok(()) => {}
+            Err(Errno::EXIST) => {
+                return Err("A file with this name already exists in the local folder.")
+            }
+            Err(_) => return Err("Can’t publish the download without replacing an existing file."),
+        }
+        Ok(json!({"downloaded": destination.to_string_lossy()}))
+    }
+
+    async fn contents(
+        &mut self,
+        selection: &Selection<'_>,
+        limit: u64,
+        destination: &mut impl Write,
+        duration: Duration,
+    ) -> Result<u64, &'static str> {
+        let name = format!("{}\n", selection.name);
+        let head = limit.to_string();
+        let mut args = vec![
+            "cat",
+            selection.folder,
+            "--max-depth",
+            "1",
+            "--files-from-raw",
+            "-",
+            "--drive-skip-shortcuts",
+            "--drive-skip-gdocs",
+            "--fast-list=false",
+            "--ignore-case=false",
+        ];
+        if limit > 0 {
+            args.extend(["--head", &head]);
+        }
+        self.read(&args, Some(name.as_bytes()), limit, destination, duration)
+            .await
+    }
+
+    async fn read(
+        &mut self,
+        args: &[&str],
+        input: Option<&[u8]>,
+        limit: u64,
+        output: &mut impl Write,
+        duration: Duration,
+    ) -> Result<u64, &'static str> {
+        let mut child = Command::new(&self.executable)
+            .args(args)
+            .args([
+                "--contimeout",
+                "8s",
+                "--timeout",
+                "15s",
+                "--retries",
+                "1",
+                "--low-level-retries",
+                "1",
+                "--rc=false",
+                "--log-file=",
+            ])
+            // Inherited file lists must not broaden the exact file selected for cat.
+            .env_remove("RCLONE_FILES_FROM")
+            .env_remove("RCLONE_FILES_FROM_RAW")
+            .env_remove("RCLONE_FILES_FROM0")
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|_| "Can’t start rclone. Check that rclone is installed and executable.")?;
+        let mut stdout = child.stdout.take().unwrap();
+        let work = async {
+            if let Some(input) = input {
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(input)
+                    .await
+                    .map_err(|_| ACCESS)?;
+            }
+            let mut bytes = [0u8; 32 * 1024];
+            let mut total = 0;
+            loop {
+                let count = stdout.read(&mut bytes).await.map_err(|_| ACCESS)?;
+                if count == 0 {
+                    break;
+                }
+                total += count as u64;
+                if total > limit {
+                    return Err("The Google Drive response exceeded the browser’s size limit.");
+                }
+                output.write_all(&bytes[..count]).map_err(|_| DESTINATION)?;
+            }
+            if !child.wait().await.map_err(|_| ACCESS)?.success() {
+                return Err(ACCESS);
+            }
+            Ok(total)
+        };
+        let result = tokio::select! {
+            biased;
+            _ = self.terminate.recv() => Err(CANCELLED),
+            _ = self.interrupt.recv() => Err(CANCELLED),
+            result = timeout(duration, work) => result.unwrap_or(Err("The Google Drive request timed out.")),
+        };
+        if result.is_err() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        result
+    }
+}
+
+fn valid_remote(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.starts_with('-')
+        && name.trim() == name
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._- ".contains(&byte))
+}
+
+fn valid_leaf(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(char::is_control)
+}
+
+fn valid_folder(path: &str) -> bool {
+    path.len() <= 4096 && (path.is_empty() || path.split('/').all(valid_leaf))
+}
+
+fn valid_hash(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn selection<'a>(
+    folder: &'a str,
+    name: &'a OsString,
+    id: &'a OsString,
+    sha256: &'a OsString,
+) -> Result<Selection<'a>, &'static str> {
+    Ok(Selection {
+        folder,
+        name: name
+            .to_str()
+            .filter(|name| valid_leaf(name))
+            .ok_or(SOURCE_CHANGED)?,
+        id: id
+            .to_str()
+            .filter(|id| !id.is_empty())
+            .ok_or(SOURCE_CHANGED)?,
+        sha256: sha256
+            .to_str()
+            .filter(|hash| valid_hash(hash))
+            .ok_or("Google Drive did not provide a SHA-256 for this file.")?,
+    })
+}
+
+fn checksum(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+struct VerifiedWriter<'a> {
+    file: &'a mut fs::File,
+    digest: Sha256,
+}
+
+impl Write for VerifiedWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.file.write(bytes)?;
+        self.digest.update(&bytes[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+fn protect_destination(
+    requested: &Path,
+    destination: &Path,
+    protected: &[OsString],
+) -> Result<(), &'static str> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    for root in protected {
+        for path in [requested, destination] {
+            pairfinder_core::operation_journal::protect_journal_path(Path::new(root), path)
+                .map_err(|_| DESTINATION)?;
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    if !protected.is_empty() {
+        return Err(DESTINATION);
+    }
+    Ok(())
+}

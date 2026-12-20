@@ -290,6 +290,7 @@ private struct ShellView: View {
     @State private var cleaningHistoryOpen = false
     @State private var compareOpen = false
     @State private var sshBrowserOpen = false
+    @State private var cloudBrowserOpen = false
     @State private var sshSendRequest: SSHSendRequest?
     @State private var sendToDestinationsOpen = false
     @AppStorage("PairFinder.sendToDestinations") private var storedSendToDestinations = Data()
@@ -382,6 +383,7 @@ private struct ShellView: View {
                                                         pane: lastActive.active, generation: model.generation)
             }
             Button("Compare") { compareOpen = true }
+            Button("Google Drive…") { cloudBrowserOpen = true }
             Button("SSH…") { sshBrowserOpen = true }
             Button("SMB…") {
                 smbConnectRequest = SMBConnectRequest(pane: lastActive.active, generation: activeModel.generation)
@@ -504,6 +506,13 @@ private struct ShellView: View {
         }
         .sheet(isPresented: $sshBrowserOpen) {
             SSHBrowserSheet(localFolder: activeModel.navigation.rawPath, recoveryFolder: recoveryFolder) {
+                left.reload()
+                right.reload()
+                space.sample()
+            }
+        }
+        .sheet(isPresented: $cloudBrowserOpen) {
+            CloudBrowserSheet(localFolder: activeModel.navigation.rawPath, recoveryFolder: recoveryFolder) {
                 left.reload()
                 right.reload()
                 space.sample()

@@ -1,0 +1,318 @@
+import AppKit
+import Foundation
+import PaneNavigation
+import SwiftUI
+
+private struct DriveEntry: Decodable, Identifiable {
+    let id: String
+    let name: String
+    let directory: Bool
+    let size: UInt64?
+    let sha256: String?
+    let text: Bool
+
+    var canDownload: Bool { sha256 != nil && (size ?? .max) <= 512 * 1024 * 1024 }
+}
+
+private struct CloudReply: Decodable {
+    let accounts: [String]?
+    let entries: [DriveEntry]?
+    let remote: String?
+    let folder: String?
+    let preview: String?
+    let truncated: Bool?
+    let downloaded: String?
+    let error: String?
+}
+
+@MainActor
+private final class CloudBrowser: ObservableObject {
+    @Published private(set) var accounts: [String] = []
+    @Published private(set) var listing: CloudReply?
+    @Published private(set) var preview: CloudReply?
+    @Published private(set) var activity: String?
+    @Published private(set) var message: String?
+    private var request: (token: UUID, process: Process)?
+
+    deinit {
+        if let process = request?.process, process.isRunning { process.terminate() }
+    }
+
+    func reset() {
+        cancel()
+        listing = nil
+        preview = nil
+        message = nil
+    }
+
+    func clearPreview() { preview = nil }
+
+    func cancel() {
+        let process = request?.process
+        request = nil
+        activity = nil
+        if let process, process.isRunning { process.terminate() }
+    }
+
+    func discover() {
+        reset()
+        accounts = []
+        run(["accounts"], activity: "Finding configured Google Drive remotes…") { [weak self] reply in
+            self?.accounts = reply.accounts ?? []
+            if reply.accounts?.isEmpty == true {
+                self?.message = "Configure a Google Drive remote in rclone, then reload accounts."
+            }
+        }
+    }
+
+    func browse(remote: String, folder: String) {
+        reset()
+        run(["list", remote, folder], activity: "Loading Google Drive folder…") { [weak self] reply in
+            if reply.remote == remote && reply.folder == folder { self?.listing = reply }
+        }
+    }
+
+    func openPreview(_ entry: DriveEntry) {
+        guard let args = arguments(for: entry) else { return }
+        preview = nil
+        run(["preview"] + args, activity: "Reading text preview…") { [weak self] reply in
+            self?.preview = reply
+        }
+    }
+
+    func download(_ entry: DriveEntry, to folder: URL, protected: [String], onPublished: @escaping () -> Void) {
+        guard let args = arguments(for: entry) else { return }
+        run(["download"] + args + [folder.path] + protected, activity: "Downloading and verifying \(entry.name)…") { [weak self] reply in
+            guard let path = reply.downloaded else { return }
+            self?.message = "Verified and downloaded to \(path)."
+            onPublished()
+        }
+    }
+
+    func destinationUnavailable() {
+        message = "PairFinder couldn’t verify its protected local folders."
+    }
+
+    private func arguments(for entry: DriveEntry) -> [String]? {
+        guard let listing, let remote = listing.remote, let folder = listing.folder,
+              let hash = entry.sha256, listing.entries?.contains(where: { $0.id == entry.id }) == true
+        else { return nil }
+        return [remote, folder, entry.name, entry.id, hash]
+    }
+
+    private func run(_ arguments: [String], activity: String, receive: @escaping (CloudReply) -> Void) {
+        cancel()
+        let token = UUID()
+        let process = Process()
+        let output = Pipe()
+        let executable = AdapterLocator.executable("pairfinder-cloud", override: "PAIRFINDER_CLOUD")
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        message = nil
+        do {
+            try process.run()
+        } catch {
+            message = "Can’t start the Google Drive adapter. Build the PairFinder adapters and try again."
+            return
+        }
+        request = (token, process)
+        self.activity = activity
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            let reply = try? JSONDecoder().decode(CloudReply.self, from: data)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.request?.token == token else { return }
+                self.request = nil
+                self.activity = nil
+                guard let reply else {
+                    self.message = "The Google Drive request was interrupted. Try again."
+                    return
+                }
+                if let error = reply.error {
+                    self.listing = nil
+                    self.preview = nil
+                    self.message = error
+                } else {
+                    receive(reply)
+                }
+            }
+        }
+    }
+}
+
+struct CloudBrowserSheet: View {
+    let localFolder: Data
+    let recoveryFolder: Data?
+    let onFileChange: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var browser = CloudBrowser()
+    @State private var remote = ""
+    @State private var prefix = ""
+    @State private var selection: DriveEntry.ID?
+    @State private var pending: DownloadReview?
+
+    private struct DownloadReview {
+        let entry: DriveEntry
+        let source: String
+        let folder: URL
+    }
+
+    private var selected: DriveEntry? {
+        browser.listing?.entries?.first(where: { $0.id == selection })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Google Drive").font(.headline)
+            HStack {
+                Picker("rclone remote", selection: Binding(get: { remote }, set: { account in
+                    remote = account
+                    prefix = ""
+                    clearSelection()
+                    browser.reset()
+                })) {
+                    Text("Choose a remote").tag("")
+                    ForEach(browser.accounts, id: \.self) { Text($0).tag($0) }
+                }
+                Button("Reload Accounts") {
+                    remote = ""
+                    prefix = ""
+                    clearSelection()
+                    browser.discover()
+                }
+            }
+            HStack {
+                TextField("Folder path (optional)", text: Binding(get: { prefix }, set: { folder in
+                    prefix = folder
+                    clearSelection()
+                    browser.reset()
+                }))
+                    .onSubmit(browsePrefix)
+                Button("Browse", action: browsePrefix).disabled(remote.isEmpty)
+            }
+            if let listing = browser.listing, let folder = listing.folder {
+                HStack {
+                    Text("\(remote):\(folder)").lineLimit(1).truncationMode(.middle)
+                        .textSelection(.enabled)
+                    Spacer()
+                    Button("Up") { browse(folder.split(separator: "/").dropLast().joined(separator: "/")) }
+                        .disabled(folder == prefix)
+                    Button("Refresh") { browse(folder) }
+                }
+                List(selection: $selection) {
+                    ForEach(listing.entries ?? []) { entry in
+                        Label(entry.name, systemImage: entry.directory ? "folder" : "doc").tag(entry.id)
+                    }
+                }
+                .overlay {
+                    if listing.entries?.isEmpty == true { Text("This folder is empty.").foregroundStyle(.secondary) }
+                }
+                .frame(minHeight: 160)
+                .disabled(browser.activity != nil)
+                .onChange(of: selection) { _ in
+                    pending = nil
+                    browser.clearPreview()
+                }
+                HStack {
+                    Button("Open Folder") {
+                        guard let selected else { return }
+                        browse(folder.isEmpty ? selected.name : "\(folder)/\(selected.name)")
+                    }
+                    .disabled(selected?.directory != true)
+                    Button("Preview Text") {
+                        if let selected { browser.openPreview(selected) }
+                    }
+                    .disabled(selected?.text != true || selected?.sha256 == nil || browser.activity != nil)
+                    Button("Download…") {
+                        if let selected { chooseDestination(for: selected, folder: folder) }
+                    }
+                    .disabled(selected?.canDownload != true || browser.activity != nil)
+                }
+            }
+            if let preview = browser.preview, let text = preview.preview {
+                Text(preview.truncated == true ? "Preview · First 32 KiB" : "Preview").font(.subheadline)
+                ScrollView {
+                    Text(verbatim: text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 150)
+            }
+            if let pending {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Review Download").font(.headline)
+                    Text(verbatim: pending.source).textSelection(.enabled)
+                    Text(verbatim: pending.folder.appendingPathComponent(pending.entry.name).path).textSelection(.enabled)
+                    HStack {
+                        Button("Back") { self.pending = nil }
+                        Button("Download") { confirm(pending) }.disabled(browser.activity != nil)
+                    }
+                }
+            }
+            if let message = browser.message { Text(message).textSelection(.enabled) }
+            HStack {
+                if let activity = browser.activity {
+                    ProgressView().controlSize(.small)
+                    Text(activity)
+                    Button("Cancel Request") { browser.cancel() }
+                }
+                Spacer()
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(18)
+        .frame(minWidth: 560, idealWidth: 620)
+        .onAppear { browser.discover() }
+        .onDisappear { browser.cancel() }
+    }
+
+    private func clearSelection() {
+        selection = nil
+        pending = nil
+    }
+
+    private func browsePrefix() {
+        guard !remote.isEmpty else { return }
+        browse(prefix)
+    }
+
+    private func browse(_ folder: String) {
+        clearSelection()
+        browser.browse(remote: remote, folder: folder)
+    }
+
+    private func chooseDestination(for entry: DriveEntry, folder: String) {
+        let panel = NSOpenPanel()
+        panel.title = "Choose a local download folder"
+        panel.prompt = "Review Download"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.resolvesAliases = false
+        if let path = String(data: localFolder, encoding: .utf8) {
+            panel.directoryURL = URL(fileURLWithPath: path, isDirectory: true)
+        }
+        guard panel.runModal() == .OK, let directory = panel.url else { return }
+        let source = folder.isEmpty ? entry.name : "\(folder)/\(entry.name)"
+        pending = DownloadReview(entry: entry, source: "\(remote):\(source)", folder: directory)
+    }
+
+    private func confirm(_ review: DownloadReview) {
+        pending = nil
+        guard selection == review.entry.id, let journal = try? FileOperations.journalURL() else {
+            browser.destinationUnavailable()
+            return
+        }
+        var protected = [journal.path, journal.deletingLastPathComponent().appendingPathComponent("PairFinder").path]
+        if let recoveryFolder {
+            guard let path = String(data: recoveryFolder, encoding: .utf8) else {
+                browser.destinationUnavailable()
+                return
+            }
+            protected.append(path)
+        }
+        browser.download(review.entry, to: review.folder, protected: protected, onPublished: onFileChange)
+    }
+}

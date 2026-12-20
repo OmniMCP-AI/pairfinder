@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
-default = ["ssh-browse"]
+default = ["ssh-browse", "cloud-browse"]
+cloud-browse = ["dep:tokio"]
 experimental-mcp = ["dep:cap-std", "dep:rmcp", "dep:tokio"]
 ssh-browse = ["dep:futures-util", "dep:getrandom", "dep:openssh-sftp-client", "dep:tokio"]
 
@@ -34,6 +35,10 @@ tokio = { version = "1", optional = true, features = ["rt-multi-thread", "macros
 [[bin]]
 name = "pairfinder-sftp"
 required-features = ["ssh-browse"]
+
+[[bin]]
+name = "pairfinder-cloud"
+required-features = ["cloud-browse"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFArray", "CFData", "CFError", "CFPropertyList", "CFString"] }
