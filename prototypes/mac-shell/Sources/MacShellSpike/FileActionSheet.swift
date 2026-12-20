@@ -5,9 +5,28 @@ import SwiftUI
 struct FileAction: Identifiable {
     enum Kind: String {
         case create, copy, move, rename
+        case createFolder = "create-folder"
 
         var title: String {
-            self == .create ? "New File" : rawValue.capitalized
+            switch self {
+            case .create: "New File"
+            case .createFolder: "New Folder"
+            default: rawValue.capitalized
+            }
+        }
+
+        var undoLabel: String {
+            switch self {
+            case .move, .rename: "Record undo for regular files"
+            default: "Record undo"
+            }
+        }
+
+        var undoDetail: String {
+            switch self {
+            case .move, .rename: "Undo same-volume regular-file changes in Manual Change History."
+            default: "Manual Change History can move this unchanged item to a same-volume Recovery folder."
+            }
         }
     }
 
@@ -108,11 +127,11 @@ struct FileActionSheet: View {
                 Text("Skip").tag(false)
             }
             .disabled(running || succeeded)
-            if action.kind == .move || action.kind == .rename {
-                Toggle("Record undo for regular files", isOn: $recordUndo)
+            if action.kind != .copy {
+                Toggle(action.kind.undoLabel, isOn: $recordUndo)
                     .disabled(running || succeeded)
                 Text(recordUndo
-                    ? "Use Manual Change History in Recovery to undo regular-file changes."
+                    ? action.kind.undoDetail
                     : "PairFinder cannot undo this operation.")
                     .foregroundStyle(.secondary)
             } else {
@@ -143,8 +162,7 @@ struct FileActionSheet: View {
         guard validName && !running && !succeeded else { return }
         running = true
         message = nil
-        let supportsHistory = action.kind == .move || action.kind == .rename
-        action.submit(name: leaf, keepBoth: keepBoth, recordUndo: supportsHistory && recordUndo, on: worker) { result in
+        action.submit(name: leaf, keepBoth: keepBoth, recordUndo: action.kind != .copy && recordUndo, on: worker) { result in
             running = false
             refresh()
             do {

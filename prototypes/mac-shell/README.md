@@ -179,17 +179,20 @@ and skip symbolic links and nested volumes. Each selected folder has a limit of
 20,000 entries, 500 matches and 32 levels of subfolders. Partial results are
 marked in the collection window.
 
-Use **New File** in the toolbar. From a row, choose **Rename**, **Copy to Other
+Use **New File** or **New Folder** in the toolbar. From a row, choose **Rename**, **Copy to Other
 Pane**, or **Move to Other Pane**. The sheet shows the destination and allows
 skipping a collision or keeping both items. Select multiple rows to review a
 batch copy or move to the other pane. The batch lists each result, including
 failures. **Stop After Current** lets the active operation finish and leaves
-the remaining items untouched. Recorded same-volume moves and renames of regular files can be
-undone after restart from **Recovery → Manual Change History**. Undo refuses
-an occupied original path and stops on detected changes. If the filesystem
-changes during a rename, the history may mark the outcome as ambiguous
-and show both paths for inspection. Creates, copies and unrecorded moves
-have no undo. Copies support regular files, and moves and renames require a
+the remaining items untouched. Use **Recovery → Manual Change History** to undo
+recorded creations or same-volume regular-file moves and renames after restart.
+To undo a creation, first choose a private Recovery folder on the same volume.
+Undo moves an unchanged empty item into Recovery, where it can be restored.
+Edited files and folders with new contents stay in place. Moves and renames
+require that the original name is free. History
+keeps any interrupted operation and its paths for inspection. Keep the affected
+entries and their parents stable during the operation, including Undo. Copies
+have no manual Undo and support regular files. Moves and renames require a
 filesystem with exclusive rename.
 Set `PAIRFINDER_FILEOPS` to use a custom adapter path.
 

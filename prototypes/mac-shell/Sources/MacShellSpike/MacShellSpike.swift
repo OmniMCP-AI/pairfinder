@@ -297,6 +297,11 @@ private struct ShellView: View {
                                         destinationFolder: activeModel.navigation.rawPath,
                                         initialName: Data("Untitled".utf8))
             }
+            Button("New Folder") {
+                fileAction = FileAction(kind: .createFolder, source: nil,
+                                        destinationFolder: activeModel.navigation.rawPath,
+                                        initialName: Data("Untitled Folder".utf8))
+            }
             Button("Paste Files") { paste(into: activeModel) }
             Button("Cold Storage…") {
                 let model = activeModel
