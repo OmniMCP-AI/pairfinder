@@ -375,12 +375,13 @@ private struct ShellView: View {
             }
         }
         .sheet(item: $questionRequest) { request in
-            FolderQuestionSheet(request: request, onFileChange: {
+            let model = request.pane == .left ? left : right
+            FolderQuestionSheet(request: request, isFolderCurrent: { model.navigation.rawPath == request.root },
+                                onFileChange: {
                 left.reload()
                 right.reload()
                 space.sample()
             }) { parent in
-                let model = request.pane == .left ? left : right
                 guard model.generation == request.generation else { return false }
                 if !parent.isEmpty {
                     var path = request.root
@@ -486,6 +487,11 @@ private struct ShellView: View {
         }
         .sheet(item: Binding(get: { purposeFolder.map(PurposeFolder.init) }, set: { purposeFolder = $0?.path })) { folder in
             PurposeSheet(folder: folder.path)
+        }
+        .onChange(of: [left.navigation.rawPath, right.navigation.rawPath]) { _ in
+            guard let request = questionRequest else { return }
+            let model = request.pane == .left ? left : right
+            if model.navigation.rawPath != request.root { questionRequest = nil }
         }
         .onChange(of: focus) { lastActive.record($0) }
         .onChange(of: pathFocus) { lastActive.record($0) }

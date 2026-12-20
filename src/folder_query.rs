@@ -1,4 +1,6 @@
-//! Bounded file questions using only local names and metadata.
+//! Bounded questions over local metadata or explicitly authorized text sources.
+
+pub mod sources;
 
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
 use serde::Serialize;

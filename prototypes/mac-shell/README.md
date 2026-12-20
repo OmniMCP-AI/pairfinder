@@ -90,6 +90,20 @@ file before asking about its size. Organization opens the Spring Cleaning
 review. Set `PAIRFINDER_QUERY` to
 use a custom folder-query adapter path.
 
+For questions about file contents, switch to **Folder Text**, select **Allow
+Folder**, and ask a specific question such as “When is the launch?” PairFinder
+checks current UTF-8 Markdown and plain text in the displayed folder and its
+subfolders. Answers quote matching lines. Click a cited filename and line
+number to reread that passage with its surrounding lines. The answer shows
+possible conflicting values for the same field, unreadable items, and
+incomplete coverage. Searches skip hidden entries, links and other volumes,
+and cap the files, bytes and depth inspected.
+
+The text search runs locally on each question. **Remove Access**, switching
+question modes, or closing the sheet cancels the search and clears the grant
+and its results. Open **Ask PairFinder…** in another folder to grant access
+there.
+
 **Ask with Ollama…** is an optional route for other phrasings of those tasks. It
 requires Ollama in local-only mode at `127.0.0.1:11434` and the name of a model
 already installed locally. Each request shows the question before you choose **Send
