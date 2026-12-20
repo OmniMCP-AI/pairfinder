@@ -7,6 +7,40 @@ import PaneNavigation
 import XCTest
 
 final class VideoVariantReviewTests: XCTestCase {
+    func testPreviewReportsDurationAndVideoDimensions() async throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let movie = folder.appendingPathComponent("preview.mp4")
+        try await writeVideo(movie, codec: .h264, width: 160)
+
+        let file = try PreviewDetails.inspect(rawPath: Data(movie.path.utf8))
+        let metadata = await file.loadMediaMetadata()
+
+        XCTAssertEqual(try XCTUnwrap(metadata?.duration), 2, accuracy: 0.05)
+        XCTAssertEqual(metadata?.dimensions?.width, 160)
+        XCTAssertEqual(metadata?.dimensions?.height, 120)
+    }
+
+    func testPreviewReportsAudioDurationWithoutDimensions() async throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let audio = folder.appendingPathComponent("preview.wav")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 8_000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000))
+        buffer.frameLength = 16_000
+        buffer.floatChannelData?[0].initialize(repeating: 0, count: 16_000)
+        do {
+            let writer = try AVAudioFile(forWriting: audio, settings: format.settings)
+            try writer.write(from: buffer)
+        }
+
+        let file = try PreviewDetails.inspect(rawPath: Data(audio.path.utf8))
+        let metadata = await file.loadMediaMetadata()
+
+        XCTAssertEqual(try XCTUnwrap(metadata?.duration), 2, accuracy: 0.05)
+        XCTAssertNil(metadata?.dimensions)
+    }
+
     func testRanksTranscodedResizeAheadOfUnrelatedVideoWithSameDuration() async throws {
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

@@ -1155,6 +1155,8 @@ private struct PreviewPane: View {
     let worker: PreviewWorker
     let close: () -> Void
     @State private var details: PreviewDetails?
+    @State private var mediaMetadata: PreviewDetails.MediaMetadata?
+    @State private var mediaTask: Task<Void, Never>?
     @State private var error: String?
     @State private var loading = false
 
@@ -1177,6 +1179,14 @@ private struct PreviewPane: View {
                 if let modified = details.modified {
                     Text("Modified \(modified.formatted(date: .abbreviated, time: .shortened))")
                 }
+                if let duration = mediaMetadata?.duration {
+                    let pattern: Duration.TimeFormatStyle.Pattern = duration >= 3600 ? .hourMinuteSecond : .minuteSecond
+                    let display = Duration.seconds(duration).formatted(.time(pattern: pattern))
+                    Text("Duration \(display)")
+                }
+                if let dimensions = mediaMetadata?.dimensions {
+                    Text("Dimensions \(dimensions.width) × \(dimensions.height)")
+                }
                 if supportsPreview(details) {
                     QuickLookView(url: details.url)
                 } else {
@@ -1192,20 +1202,34 @@ private struct PreviewPane: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear { load(path) }
         .onChange(of: path) { load($0) }
-        .onDisappear { worker.cancel() }
+        .onDisappear(perform: cancelLoad)
+    }
+
+    private func cancelLoad() {
+        worker.cancel()
+        mediaTask?.cancel()
+        mediaTask = nil
     }
 
     private func load(_ path: Data?) {
-        worker.cancel()
+        cancelLoad()
         details = nil
+        mediaMetadata = nil
         error = nil
         guard let path else { loading = false; return }
         loading = true
         worker.submit(rawPath: path) { result in
             loading = false
             switch result {
-            case .success(let value): details = value
-            case .failure(let failure): error = failure.localizedDescription
+            case .success(let value):
+                details = value
+                mediaTask = Task { @MainActor in
+                    let metadata = await value.loadMediaMetadata()
+                    guard !Task.isCancelled else { return }
+                    mediaMetadata = metadata
+                }
+            case .failure(let failure):
+                error = failure.localizedDescription
             }
         }
     }
