@@ -3,50 +3,6 @@ import Foundation
 import PaneNavigation
 import SwiftUI
 
-private struct CleaningReport: Decodable {
-    struct Entry: Decodable {
-        let path: [String]
-        let status: Status
-        let directory: Bool
-        let size: Int64?
-        let reason: String
-        let proposed: [String]?
-
-        var pathBytes: [Data] { path.map { Data($0.utf8) } }
-    }
-
-    enum Status: String, Decodable {
-        case folder, preserve, missing, uncertain, unavailable, excluded, unchecked
-        case archiveCandidate = "archive_candidate"
-
-        var label: String {
-            switch self {
-            case .folder: return "Folder"
-            case .preserve: return "Keep"
-            case .missing: return "Expected item missing"
-            case .uncertain: return "Uncertain"
-            case .unavailable: return "Unreadable"
-            case .excluded: return "Excluded"
-            case .unchecked: return "Unchecked"
-            case .archiveCandidate: return "Archive candidate"
-            }
-        }
-    }
-
-    struct Purpose: Decodable {
-        let source: String
-        let purpose: String
-    }
-
-    let entries: [Entry]
-    let limited: Bool
-    let savedPurpose: Purpose?
-    let suggestedPurpose: String?
-    let purposeEvidence: [[String]]
-    let purposeError: String?
-    let plan: CleaningPlan?
-}
-
 struct SpringCleaningSheet: View {
     let request: SpringCleaningRequest
     let worker: ListingWorker
@@ -67,7 +23,7 @@ struct SpringCleaningSheet: View {
     @State private var exportMessage: String?
     @State private var editingPurpose = false
     @State private var selected: Int?
-    @State private var previewOpen = false
+    @State private var previewedEntry: Int?
     @State private var keptInPlace = Set<[Data]>()
     @State private var reviewID = UUID()
     @State private var approvalPipe: Pipe?
@@ -87,6 +43,8 @@ struct SpringCleaningSheet: View {
         return report.entries[selected]
     }
 
+    private var previewOpen: Bool { selected != nil && selected == previewedEntry }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Spring Cleaning").font(.headline)
@@ -102,7 +60,7 @@ struct SpringCleaningSheet: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .textSelection(.enabled)
-            Text("Local filenames and metadata only. Scans up to 1,000 entries and 6 levels on this volume.")
+            Text("Scans local names and metadata up to 1,000 entries and 6 levels. Space previews the selected original.")
                 .foregroundStyle(.secondary)
             HStack {
                 TextField("Exclude relative paths (one per line)", text: $exclusions, axis: .vertical)
@@ -139,12 +97,20 @@ struct SpringCleaningSheet: View {
                 HSplitView {
                     CleaningTree(title: "Original", showProposal: false, entries: report.entries, keptInPlace: keptInPlace, selected: $selected)
                     CleaningTree(title: "Proposed", showProposal: true, entries: report.entries, keptInPlace: keptInPlace, selected: $selected)
+                    if previewOpen, let selected, let entry = selectedEntry {
+                        VStack(alignment: .leading, spacing: 8) {
+                            preview(entry)
+                            if let source = report.previewSource(root: request.root, entryAt: selected) {
+                                CleaningContentPreview(source: source)
+                            }
+                        }
+                        .frame(minWidth: 280, idealWidth: 340, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    }
                 }
                 if let entry = selectedEntry {
                     if entry.proposed != nil {
                         Toggle("Keep selected file in place", isOn: keepBinding(for: entry))
                     }
-                    if previewOpen { preview(entry) }
                 }
             }
             Spacer(minLength: 0)
@@ -154,7 +120,9 @@ struct SpringCleaningSheet: View {
                 Button("Export Skill…", action: exportSkill)
                     .disabled(report == nil)
                 Spacer()
-                Button(previewOpen ? "Hide Preview" : "Preview") { previewOpen.toggle() }
+                Button(previewOpen ? "Hide Preview" : "Preview") {
+                    previewedEntry = previewOpen ? nil : selected
+                }
                     .keyboardShortcut(.space, modifiers: [])
                     .disabled(selectedEntry == nil || input != nil)
                 Button("History…") { historyOpen = true }.disabled(batchRunning)
@@ -168,8 +136,9 @@ struct SpringCleaningSheet: View {
             }
         }
         .padding(16)
-        .frame(width: 830, height: 610)
+        .frame(width: 900, height: 610)
         .onAppear(perform: load)
+        .onChange(of: selected) { _ in previewedEntry = nil }
         .onChange(of: exclusions) { _ in
             cancelReview()
             loading = false
@@ -350,7 +319,7 @@ struct SpringCleaningSheet: View {
         error = nil
         refinementError = nil
         selected = nil
-        previewOpen = false
+        previewedEntry = nil
         input = nil
         exportMessage = nil
         worker.submit(executable: CleaningCommands.executable, arguments: arguments, input: pipe, onData: { data in
@@ -481,6 +450,34 @@ private struct CleaningTree: View {
             }
             .accessibilityLabel("\(title) tree")
         }
-        .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+private struct CleaningContentPreview: View {
+    let source: CleaningPreviewSource
+    @State private var url: URL?
+    @State private var error: String?
+
+    var body: some View {
+        Group {
+            if let url {
+                QuickLookView(url: url, style: .compact)
+            } else if let error {
+                Text(error).foregroundStyle(.secondary)
+            } else {
+                ProgressView("Loading original preview…").controlSize(.small)
+            }
+        }
+        .task {
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try source.inspect() }
+            }.value
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .success(let original): url = original
+            case .failure(let failure): error = failure.localizedDescription
+            }
+        }
     }
 }

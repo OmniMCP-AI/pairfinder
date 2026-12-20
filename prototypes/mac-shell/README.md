@@ -97,7 +97,11 @@ It checks filenames and metadata for up to 1,000 entries and six levels on the
 selected local volume. Set exclusions as relative paths, one per line, then
 choose **Review Folder**. Links, other volumes, excluded and unreadable entries,
 and scan limits remain visible in the review. Choose **Preview** or press Space
-from the review lists for the selected entry's metadata and explanation.
+from either list to see the selected entry's metadata and explanation alongside
+an in-app Quick Look preview of the eligible original. Spring Cleaning checks the
+original against the scan before previewing. Review the folder again if the
+original or its location changed. Unchecked items and archives have metadata
+only. Quick Look renders supported files through macOS using the live path.
 
 The preview uses a saved or inherited purpose when available. Filenames for
 signed records and editable files can suggest a client-handoff purpose.
@@ -107,7 +111,7 @@ and editable versions, marks draft archive candidates and leaves ambiguous
 files in place. Select a proposed file and use **Keep selected file in place**
 to remove its move from the simulation. This choice survives the supported
 offline refinements, “Keep drafts under each customer” and “Group drafts
-together”. Content Quick Look remains available in the file panes.
+together”. Content shown in Quick Look stays separate from purpose inference.
 
 Choose **Review Changes…** to check the exact source, destination and required
 folders for the selected moves. **Apply Selected Moves** approves one batch of

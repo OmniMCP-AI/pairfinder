@@ -801,13 +801,23 @@ private struct PreviewPane: View {
     }
 }
 
-private struct QuickLookView: NSViewRepresentable {
+struct QuickLookView: NSViewRepresentable {
     let url: URL
+    var style: QLPreviewViewStyle = .normal
+
     func makeNSView(context: Context) -> QLPreviewView {
-        QLPreviewView(frame: .zero, style: .normal)!
+        let view = QLPreviewView(frame: .zero, style: style)!
+        if style == .compact { view.autostarts = false }
+        return view
     }
     func updateNSView(_ view: QLPreviewView, context: Context) {
-        view.previewItem = url as NSURL
+        if (view.previewItem as? NSURL) != url as NSURL {
+            view.previewItem = url as NSURL
+        }
+    }
+
+    static func dismantleNSView(_ view: QLPreviewView, coordinator: ()) {
+        view.close()
     }
 }
 

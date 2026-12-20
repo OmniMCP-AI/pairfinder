@@ -63,6 +63,11 @@ jobs:
             prototypes/mac-shell/Checks/SpringCleaningSkill/main.swift -o "$check_dir/skill-check"
           TMPDIR="$check_dir" "$check_dir/skill-check" "$PWD/target/debug/pairfinder-cleaning"
           swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" \
+            prototypes/mac-shell/Sources/MacShellSpike/{CleaningPlanSheet,CleaningPreviewSource}.swift \
+            prototypes/mac-shell/Checks/SpringCleaningPreview/main.swift -o "$check_dir/cleaning-preview-check"
+          TMPDIR="$check_dir" "$check_dir/cleaning-preview-check" "$PWD/target/debug/pairfinder-cleaning"
+          swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
             -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/FolderQuestion/main.swift -o "$check_dir/question-check"
           TMPDIR="$check_dir" "$check_dir/question-check"
           swiftc -target "$target" -parse-as-library -I "$check_dir" -L "$check_dir" -lPaneNavigation \
