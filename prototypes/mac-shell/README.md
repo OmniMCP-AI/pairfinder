@@ -44,6 +44,15 @@ Right-click a row to open it, choose a compatible macOS application for a file,
 reveal the item in Finder, or open the system share menu. The app chooser
 queries Launch Services and leaves the system default unchanged.
 
+Choose **Finder Tags…** from a row’s menu to see names and colors for the row
+or its selection. Add, remove, or change the color of one tag across the
+selection. **Reveal in Finder** opens the selection there, and **Refresh**
+rereads the current tags after a Finder edit. **Undo Last Tag Edit** keeps a
+record of the latest edit in this window for the current session. It preserves
+later changes to other tags and reports conflicts if the edited tag or item
+changed. The editor handles modern Finder tags on regular files and folders.
+Legacy Finder Info labels are outside its scope.
+
 Use **New File** in the toolbar. From a row, choose **Rename**, **Copy to Other
 Pane**, or **Move to Other Pane**. The sheet shows the destination and allows
 skipping a collision or keeping both items. Select multiple rows to review a

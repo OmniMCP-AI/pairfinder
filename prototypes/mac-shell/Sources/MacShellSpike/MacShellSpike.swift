@@ -162,6 +162,8 @@ private struct ShellView: View {
     @State private var textDiffWorker = ListingWorker()
     @StateObject private var imageOverlay = ImageOverlayModel()
     @State private var openWithItem: Item?
+    @State private var finderTagSelection: FinderTagSelection?
+    @State private var finderTagUndo: FinderTagUndo?
     @State private var recoveryRequest: RecoveryRequest?
     @State private var fileAction: FileAction?
     @State private var fileTransfer: FileTransfer?
@@ -236,6 +238,9 @@ private struct ShellView: View {
             WorkspaceSheet(left: left.navigation, right: right.navigation, focus: lastActive.active) {
                 workspaceToOpen = $0
             }
+        }
+        .sheet(item: $finderTagSelection) { selection in
+            FinderTagSheet(selection: selection, undo: $finderTagUndo)
         }
         .sheet(item: $openWithItem) { item in
             OpenWithSheet(file: item.fileURL, name: item.name)
@@ -406,6 +411,12 @@ private struct ShellView: View {
                     Button("Open") { model.activate(item) }
                     if !item.directory {
                         Button("Open With…") { openWithItem = item }
+                    }
+                    Button("Finder Tags…") {
+                        let targets = model.selection.contains(item.id) ? model.selectedItems : [item]
+                        finderTagSelection = FinderTagSelection(targets: targets.map {
+                            .init(id: $0.id, name: $0.name, file: $0.fileURL)
+                        })
                     }
                     Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.fileURL]) }
                     ShareLink(item: item.fileURL)
