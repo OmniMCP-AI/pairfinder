@@ -4,14 +4,16 @@ use super::{invalid, open_root, DIRECTORY_FLAGS, MAX_DEPTH, MAX_ENTRIES};
 use crate::text_diff::{read_open_text, MAX_FILE_BYTES};
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, Stat};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+mod docx;
 #[cfg(target_os = "macos")]
 mod pdf;
 
@@ -216,7 +218,7 @@ fn read_passage(
     }
     let (directory, name, stat) = resolve_source(root, scope, relative)?;
     let format = SourceFormat::from_path(relative).ok_or_else(|| invalid("Unsupported source."))?;
-    let requires_page = format != SourceFormat::Text;
+    let requires_page = format.requires_page();
     if page.is_some() != requires_page || page == Some(0) {
         return Err(invalid("Choose the original cited location."));
     }
@@ -645,28 +647,19 @@ fn read_source(
                 issue: None,
             }
         }
+        SourceFormat::Docx => {
+            let bytes = read_snapshot(&file, &stat, format.bytes_limit(), "Word document")?;
+            let extracted = docx::extract(&bytes)?;
+            IndexedSource {
+                stat,
+                revision: format!("{revision}:{:x}", Sha256::digest(&bytes)),
+                sections: vec![Section::new(None, extracted.text)],
+                issue: extracted.issue,
+            }
+        }
         #[cfg(target_os = "macos")]
         SourceFormat::Pdf => {
-            use sha2::{Digest, Sha256};
-            use std::io::Read;
-
-            let size = stat.st_size.max(0) as usize;
-            if size > pdf::MAX_PDF_BYTES {
-                return Err(format!(
-                    "PDF exceeds the {}-byte limit.",
-                    pdf::MAX_PDF_BYTES
-                ));
-            }
-            let mut bytes = Vec::with_capacity(size);
-            (&file)
-                .take(size as u64 + 1)
-                .read_to_end(&mut bytes)
-                .map_err(read_error)?;
-            if bytes.len() != size
-                || !same_file_state(&stat, &fs::fstat(&file).map_err(read_error)?)
-            {
-                return Err("Source changed while reading.".into());
-            }
+            let bytes = read_snapshot(&file, &stat, format.bytes_limit(), "PDF")?;
             let extracted = pdf::extract(&bytes)?;
             IndexedSource {
                 stat,
@@ -686,6 +679,21 @@ fn read_source(
         return Err("Source changed while reading.".into());
     }
     Ok(source)
+}
+
+fn read_snapshot(file: &File, stat: &Stat, limit: usize, kind: &str) -> Result<Vec<u8>, String> {
+    let size = stat.st_size.max(0) as usize;
+    if size > limit {
+        return Err(format!("{kind} exceeds the {limit}-byte limit."));
+    }
+    let mut bytes = Vec::with_capacity(size);
+    file.take(size as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(read_error)?;
+    if bytes.len() != size || !same_file_state(stat, &fs::fstat(file).map_err(read_error)?) {
+        return Err("Source changed while reading.".into());
+    }
+    Ok(bytes)
 }
 
 fn read_error(error: impl std::fmt::Display) -> String {
@@ -731,6 +739,7 @@ fn path_bytes(path: &Path) -> Vec<u8> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SourceFormat {
     Text,
+    Docx,
     #[cfg(target_os = "macos")]
     Pdf,
 }
@@ -742,6 +751,9 @@ impl SourceFormat {
         if ext.eq_ignore_ascii_case("pdf") {
             return Some(Self::Pdf);
         }
+        if ext.eq_ignore_ascii_case("docx") {
+            return Some(Self::Docx);
+        }
         ["md", "markdown", "txt"]
             .iter()
             .any(|allowed| ext.eq_ignore_ascii_case(allowed))
@@ -751,8 +763,17 @@ impl SourceFormat {
     fn bytes_limit(self) -> usize {
         match self {
             Self::Text => MAX_FILE_BYTES,
+            Self::Docx => docx::MAX_DOCX_BYTES,
             #[cfg(target_os = "macos")]
             Self::Pdf => pdf::MAX_PDF_BYTES,
+        }
+    }
+
+    fn requires_page(self) -> bool {
+        match self {
+            Self::Text | Self::Docx => false,
+            #[cfg(target_os = "macos")]
+            Self::Pdf => true,
         }
     }
 }
