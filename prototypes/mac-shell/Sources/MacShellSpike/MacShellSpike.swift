@@ -158,6 +158,7 @@ private struct ShellView: View {
     @StateObject private var left = PaneModel(path: NSHomeDirectory())
     @StateObject private var right = PaneModel(path: NSHomeDirectory())
     @FocusState private var focus: Pane?
+    @FocusState private var pathFocus: Pane?
     @State private var keyMonitor: Any?
     @State private var window: NSWindow?
     @State private var previewOpen = false
@@ -308,23 +309,30 @@ private struct ShellView: View {
             PurposeSheet(folder: folder.path)
         }
         .onChange(of: focus) { lastActive.record($0) }
+        .onChange(of: pathFocus) { lastActive.record($0) }
         .onAppear {
             focus = lastActive.active
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                guard let window, NSApp.keyWindow === window, event.window === window,
-                      Self.isPaneResponder(window.firstResponder), let active = focus else { return event }
+                guard let window, NSApp.keyWindow === window, event.window === window else { return event }
+                let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+                let character = event.charactersIgnoringModifiers?.lowercased()
+                if modifiers == .command, character == "l" {
+                    pathFocus = lastActive.active
+                    return nil
+                }
+                guard Self.isPaneResponder(window.firstResponder), let active = focus else { return event }
                 let model = active == .left ? left : right
-                if event.keyCode == 49 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
+                if event.keyCode == 49 && modifiers.isEmpty {
                     previewOpen.toggle()
                     return nil
                 }
-                if event.keyCode == 48 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.shift).isEmpty {
+                if event.keyCode == 48 && modifiers.subtracting(.shift).isEmpty {
                     focus = active == .left ? .right : .left
                     return nil
                 }
-                if event.keyCode == 36 { model.activate(); return nil }
-                if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
-                    switch event.charactersIgnoringModifiers?.lowercased() {
+                if event.keyCode == 36 && modifiers.isEmpty { model.activate(); return nil }
+                if modifiers == .command {
+                    switch character {
                     case "c": copy(model.selectedItems, from: model); return nil
                     case "v": paste(into: model); return nil
                     default: break
@@ -407,6 +415,7 @@ private struct ShellView: View {
         left.restore(workspace.left)
         right.restore(workspace.right)
         lastActive.record(workspace.focus)
+        pathFocus = nil
         focus = workspace.focus
     }
 
@@ -421,9 +430,10 @@ private struct ShellView: View {
     }
 
     private func pane(_ title: String, model: PaneModel, pane: Pane) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let isFocused = focus == pane || pathFocus == pane
+        return VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("\(title)\(focus == pane ? " — Active" : "")").font(.headline)
+                Text("\(title)\(isFocused ? " — Active" : "")").font(.headline)
                 Button("Back") { model.back() }.disabled(!model.navigation.canGoBack)
                 Button("Forward") { model.forward() }.disabled(!model.navigation.canGoForward)
                 Button("Up") { model.up() }
@@ -432,7 +442,12 @@ private struct ShellView: View {
                 Button("Purpose") { purposeFolder = String(data: model.navigation.rawPath, encoding: .utf8) }
                     .disabled(String(data: model.navigation.rawPath, encoding: .utf8) == nil)
             }.padding(.horizontal, 8)
-            PathField(path: model.navigation.path, editablePath: String(data: model.navigation.rawPath, encoding: .utf8), onOpen: model.open).padding(.horizontal, 8)
+            PathField(path: model.navigation.path,
+                      editablePath: String(data: model.navigation.rawPath, encoding: .utf8),
+                      focus: $pathFocus, pane: pane,
+                      onOpen: model.open,
+                      onDone: { pathFocus = nil; focus = pane })
+                .padding(.horizontal, 8)
             if model.loading { ProgressView(model.waiting ? "Waiting for previous listing to stop or finish…" : "Listing incomplete — loading…").padding(8) }
             if let error = model.error { Text(error).foregroundColor(.red).textSelection(.enabled).padding(8) }
             List(model.items, selection: Binding(get: { model.selection }, set: { model.selection = $0; lastActive.record(pane); focus = pane })) { item in
@@ -501,10 +516,10 @@ private struct ShellView: View {
                 }
             })
             .focused($focus, equals: pane)
-            .accessibilityLabel("\(title) pane\(focus == pane ? ", active" : "")")
+            .accessibilityLabel("\(title) pane\(isFocused ? ", active" : "")")
         }
         .padding(.vertical, 8)
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(focus == pane ? Color.accentColor : Color.clear, lineWidth: 3))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(isFocused ? Color.accentColor : Color.clear, lineWidth: 3))
         .frame(minWidth: 250, maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -623,13 +638,22 @@ private struct WindowReader: NSViewRepresentable {
 private struct PathField: View {
     let path: String
     let editablePath: String?
+    let focus: FocusState<PreviewPaneFocus.Pane?>.Binding
+    let pane: PreviewPaneFocus.Pane
     let onOpen: (String) -> Void
+    let onDone: () -> Void
     @State private var text = ""
     var body: some View {
         TextField("Path", text: $text, onCommit: {
-            if editablePath != nil || text != path { onOpen((text as NSString).expandingTildeInPath) }
+            if !text.isEmpty, editablePath != nil || text != path {
+                onOpen((text as NSString).expandingTildeInPath)
+            }
+            text = path
+            onDone()
         })
             .accessibilityLabel("Location path")
+            .focused(focus, equals: pane)
+            .onExitCommand { text = path; onDone() }
             .onAppear { text = path }
             .onChange(of: path) { text = $0 }
     }
