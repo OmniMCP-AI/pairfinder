@@ -1,7 +1,91 @@
 #![cfg(unix)]
 
-use pairfinder_core::{copy_file, CollisionPolicy, CopyOutcome};
+use pairfinder_core::{
+    copy_file, copy_file_with_cancellation, CollisionPolicy, CopyCancelled, CopyOutcome,
+};
 use std::fs;
+
+#[test]
+fn cancelling_during_staging_clears_the_partial_copy() -> std::io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let source = tree.path().join("source");
+    let target = tree.path().join("destination");
+    fs::create_dir(&target)?;
+    let contents = vec![42u8; 4 * 1024 * 1024];
+    fs::write(&source, &contents)?;
+    let destination = target.join("copy");
+
+    let partial_copy_written = || {
+        fs::read_dir(&target)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                fs::read_dir(entry.path()).is_ok_and(|mut staged| {
+                    staged.any(|file| {
+                        file.unwrap().metadata().is_ok_and(|metadata| {
+                            (1..contents.len() as u64).contains(&metadata.len())
+                        })
+                    })
+                })
+            })
+    };
+    let error = copy_file_with_cancellation(
+        &source,
+        &destination,
+        CollisionPolicy::Skip,
+        Some(&partial_copy_written),
+    )
+    .unwrap_err();
+    assert!(error
+        .get_ref()
+        .is_some_and(|error| error.is::<CopyCancelled>()));
+    assert_eq!(fs::read_dir(&target)?.count(), 0);
+    assert_eq!(fs::read(&source)?, contents);
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn cancelling_before_publication_discards_the_pending_undo_record() -> std::io::Result<()> {
+    use pairfinder_core::operation_journal::{OperationJournal, OperationStatus};
+
+    let tree = tempfile::tempdir()?;
+    let root = tree.path().canonicalize()?;
+    let source = root.join("source");
+    let destination = root.join("destination");
+    fs::write(&source, b"original")?;
+    let journal = OperationJournal::open(&root.join("history"))?;
+
+    let pending_record_exists = || !journal.items().unwrap().is_empty();
+    let error = journal
+        .copy_file_with_cancellation(
+            &source,
+            &destination,
+            CollisionPolicy::Skip,
+            Some(&pending_record_exists),
+        )
+        .unwrap_err();
+    assert!(error
+        .get_ref()
+        .is_some_and(|error| error.is::<CopyCancelled>()));
+    assert!(journal.items()?.is_empty());
+    assert_eq!(fs::read_dir(&root)?.count(), 2);
+    assert_eq!(fs::read(&source)?, b"original");
+
+    let already_published = || destination.exists();
+    assert_eq!(
+        journal.copy_file_with_cancellation(
+            &source,
+            &destination,
+            CollisionPolicy::Skip,
+            Some(&already_published),
+        )?,
+        CopyOutcome::Copied(destination.clone())
+    );
+    assert_eq!(fs::read(&destination)?, b"original");
+    assert_eq!(journal.items()?[0].status, OperationStatus::Ready);
+    Ok(())
+}
 
 #[test]
 fn failed_publication_cleans_up_staging() -> std::io::Result<()> {
@@ -146,7 +230,12 @@ fn copy_keeps_native_extended_attributes() -> std::io::Result<()> {
         }
     }
 
-    copy_file(&source, &destination, CollisionPolicy::Skip)?;
+    copy_file_with_cancellation(
+        &source,
+        &destination,
+        CollisionPolicy::Skip,
+        Some(&|| false),
+    )?;
     let copied = fs::File::open(destination)?;
     for (name, expected) in attributes {
         let mut bytes = [0; 256];

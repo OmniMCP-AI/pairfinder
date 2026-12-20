@@ -1,11 +1,95 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
+    os::fd::OwnedFd,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
+    os::unix::net::UnixStream,
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
 };
+
+#[test]
+fn cancelling_at_the_copy_entry_point_preserves_the_original_and_allows_a_retry() -> io::Result<()>
+{
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    fs::write(root.join("draft"), b"source data")?;
+    fs::create_dir(root.join("output"))?;
+    fs::write(root.join("output/report"), b"existing data")?;
+
+    for (mode, journal, write_byte) in [
+        ("--journal", "history", true),
+        ("--protect-journal", "unused", false),
+    ] {
+        let (reader, mut writer) = UnixStream::pair()?;
+        let _writer = if write_byte {
+            writer.write_all(&[1])?;
+            Some(writer)
+        } else {
+            drop(writer);
+            None
+        };
+        let result = Command::new(env!("CARGO_BIN_EXE_pairfinder-fileops"))
+            .current_dir(root)
+            .args([
+                mode,
+                journal,
+                "copy",
+                "--cancel-stdin",
+                "--keep-both",
+                "draft",
+                "output/report",
+            ])
+            .stdin(OwnedFd::from(reader))
+            .output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let outcome: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+        assert_eq!(outcome["status"], "cancelled");
+        assert_eq!(fs::read(root.join("draft"))?, b"source data");
+        assert_eq!(fs::read(root.join("output/report"))?, b"existing data");
+        assert_eq!(fs::read_dir(root.join("output"))?.count(), 1);
+    }
+    let history = journal_command(root, &["history"])?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&history.stdout)?,
+        serde_json::json!([])
+    );
+
+    let mut retried = Command::new(env!("CARGO_BIN_EXE_pairfinder-fileops"))
+        .current_dir(root)
+        .args([
+            "--journal",
+            "history",
+            "copy",
+            "--cancel-stdin",
+            "--keep-both",
+            "draft",
+            "output/report",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // wait_with_output closes Child::stdin, so hold the writer while waiting.
+    let _cancel_pipe = retried.stdin.take();
+    let result = retried.wait_with_output()?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let outcome: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+    assert_eq!(outcome["status"], "copied");
+    assert_eq!(fs::read(root.join("output/report (2)"))?, b"source data");
+    completed_operation_id(root)?;
+    Ok(())
+}
 
 #[test]
 fn move_reports_keep_both_and_discloses_no_undo() -> io::Result<()> {
