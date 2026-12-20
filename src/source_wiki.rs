@@ -1,5 +1,6 @@
 //! Build a topic from caller-selected local text files.
 
+use rustix::fs::{self as at, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,7 +8,7 @@ use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
@@ -83,24 +84,17 @@ pub fn refresh_reviewed(
     }
     let previous = read_note(note)?;
     let page = render(topic, sources, Some((vault, identity)))?;
-    let mut report = String::new();
     let Some(existing) = read_baseline(&previous) else {
         if revision.is_some() {
             return Err(invalid(
                 "This note has no usable PairFinder refresh baseline. Run refresh without --save-as to review the differences.",
             ));
         }
-        report.push_str("This note has no usable PairFinder refresh baseline. Review the differences and merge by hand.\n");
+        let mut report = String::from("This note has no usable PairFinder refresh baseline. Review the differences and merge by hand.\n");
         append_comparison(&mut report, &previous, &page.markdown);
         return Ok(report);
     };
-    append_source_changes(&mut report, &existing.baseline.sources, &page.sources);
-    let current = existing.generated.replace("\r\n", "\n");
-    let conflict = digest(&current) != existing.baseline.generated_digest;
-    if conflict {
-        report.push_str("\nConflict: The generated section has handwritten edits. Review the diff before merging by hand.\n");
-    }
-    let compared = append_comparison(&mut report, &current, &page.markdown);
+    let (mut report, conflict, compared) = compare_baseline(&existing, &page);
     if let Some(revision) = revision {
         if conflict {
             return Err(invalid(
@@ -129,6 +123,64 @@ pub fn refresh_reviewed(
         writeln!(report, "\nCreated {}", revision.display()).unwrap();
     }
     Ok(report)
+}
+
+/// List the exact paths recorded in a published note for the caller to review.
+/// The returned scope fingerprint covers the path list. This reads only the note.
+pub fn refresh_scope(note: &Path) -> io::Result<String> {
+    vault_for(note)?;
+    let previous = read_note(note)?;
+    let existing = read_baseline(&previous).ok_or_else(missing_baseline)?;
+    let sources = &existing.baseline.sources;
+    let mut report = String::from("Recorded source paths\n");
+    for path in sources.keys() {
+        writeln!(report, "- {}", path.escape_debug()).unwrap();
+    }
+    writeln!(report, "\nSource scope: {}", source_scope(sources)?).unwrap();
+    Ok(report)
+}
+
+/// Preview an existing topic using the exact source paths the caller approved
+/// after reviewing `refresh_scope`. Reads are bounded and links are skipped.
+pub fn refresh_saved(topic: &str, note: &Path, expected_scope: &str) -> io::Result<String> {
+    let vault = vault_for(note)?;
+    let previous = read_note(note)?;
+    let existing = read_baseline(&previous).ok_or_else(missing_baseline)?;
+    let sources = &existing.baseline.sources;
+    if source_scope(sources)? != expected_scope {
+        return Err(invalid(
+            "The recorded source scope changed. Run refresh-scope to review the paths before approving them.",
+        ));
+    }
+    let paths = sources.keys().map(PathBuf::from).collect();
+    let page = render_paths(topic, paths, Some(vault), read_recorded_text)?;
+    Ok(compare_baseline(&existing, &page).0)
+}
+
+fn missing_baseline() -> io::Error {
+    invalid("This note has no usable PairFinder refresh baseline. Run refresh with explicitly selected sources.")
+}
+
+fn source_scope(sources: &SourceVersions) -> io::Result<String> {
+    if sources.is_empty() || sources.len() > MAX_SOURCES {
+        return Err(invalid(
+            "The published note needs between 1 and 32 recorded sources.",
+        ));
+    }
+    let paths: Vec<_> = sources.keys().collect();
+    Ok(digest(&serde_json::to_string(&paths)?))
+}
+
+fn compare_baseline(existing: &PublishedNote<'_>, page: &TopicPage) -> (String, bool, bool) {
+    let mut report = String::new();
+    append_source_changes(&mut report, &existing.baseline.sources, &page.sources);
+    let current = existing.generated.replace("\r\n", "\n");
+    let conflict = digest(&current) != existing.baseline.generated_digest;
+    if conflict {
+        report.push_str("\nConflict: The generated section has handwritten edits. Review the diff before merging by hand.\n");
+    }
+    let compared = append_comparison(&mut report, &current, &page.markdown);
+    (report, conflict, compared)
 }
 
 fn vault_for(note: &Path) -> io::Result<(&Path, (u64, u64))> {
@@ -329,10 +381,6 @@ fn render(
     sources: &[PathBuf],
     vault: Option<(&Path, (u64, u64))>,
 ) -> io::Result<TopicPage> {
-    let topic = topic.trim();
-    if topic.is_empty() || topic.chars().count() > 120 || topic.chars().any(char::is_control) {
-        return Err(invalid("Enter a single-line topic of 1 to 120 characters."));
-    }
     if sources.is_empty() || sources.len() > MAX_SOURCES {
         return Err(invalid(
             "Choose between 1 and 32 Markdown or plain-text sources.",
@@ -352,6 +400,21 @@ fn render(
             })
         })
         .collect::<io::Result<_>>()?;
+    render_paths(topic, sources, vault, |source| {
+        crate::text_diff::read_text(source, &AtomicBool::new(false)).map_err(io::Error::other)
+    })
+}
+
+fn render_paths(
+    topic: &str,
+    sources: BTreeSet<PathBuf>,
+    vault: Option<(&Path, (u64, u64))>,
+    read_source: impl Fn(&Path) -> io::Result<String>,
+) -> io::Result<TopicPage> {
+    let topic = topic.trim();
+    if topic.is_empty() || topic.chars().count() > 120 || topic.chars().any(char::is_control) {
+        return Err(invalid("Enter a single-line topic of 1 to 120 characters."));
+    }
     let mut markdown = format!(
         "# {}\n\n## Concepts and source evidence\n\nSource headings are candidate concepts. Excerpts are quoted from the selected files.\n",
         plain(topic)
@@ -382,9 +445,9 @@ fn render(
             continue;
         };
         let result = if is_supported_source(&source) {
-            crate::text_diff::read_text(&source, &AtomicBool::new(false))
+            read_source(&source)
         } else {
-            Err("Expected a .md, .markdown or .txt source.".into())
+            Err(invalid("Expected a .md, .markdown or .txt source."))
         };
         match result {
             Ok(text) => {
@@ -402,7 +465,7 @@ fn render(
             }
             Err(error) => {
                 versions.insert(path.to_owned(), None);
-                writeln!(gaps, "- {} — {}", plain(path), plain(&error)).unwrap();
+                writeln!(gaps, "- {} — {}", plain(path), plain(&error.to_string())).unwrap();
             }
         }
     }
@@ -416,6 +479,44 @@ fn render(
         has_evidence,
         sources: versions,
     })
+}
+
+fn read_recorded_text(source: &Path) -> io::Result<String> {
+    let mut components = source.components();
+    if components.next() != Some(Component::RootDir) {
+        return Err(invalid("Expected an absolute recorded source path."));
+    }
+    let Some(Component::Normal(name)) = components.next_back() else {
+        return Err(invalid("Expected a regular recorded source file."));
+    };
+    let directory = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut parent = at::open("/", directory, Mode::empty())?;
+    for component in components {
+        let Component::Normal(child) = component else {
+            return Err(invalid("Expected a resolved recorded source path."));
+        };
+        parent = at::openat(&parent, child, directory, Mode::empty())?;
+    }
+    let stat = at::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(invalid(
+            "Expected a regular file. Folders, links and special files are skipped.",
+        ));
+    }
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = fs::File::from(at::openat(&parent, name, flags, Mode::empty())?);
+    let opened = at::fstat(&file)?;
+    if (stat.st_dev, stat.st_ino) != (opened.st_dev, opened.st_ino) {
+        return Err(io::Error::other("Source changed before reading."));
+    }
+    let metadata = file.metadata()?;
+    let text = crate::text_diff::read_open_text(file, &metadata, &AtomicBool::new(false))
+        .map_err(io::Error::other)?;
+    let current = at::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if (stat.st_dev, stat.st_ino) != (current.st_dev, current.st_ino) {
+        return Err(io::Error::other("Source changed while reading."));
+    }
+    Ok(text)
 }
 
 fn append_evidence(
