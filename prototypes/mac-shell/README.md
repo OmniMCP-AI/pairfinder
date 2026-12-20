@@ -294,13 +294,20 @@ and the apply window expires after five minutes. PairFinder skips changed
 items, protected paths and occupied destinations. A batch can create a folder
 when the recovery journal and destination are on the same volume.
 
-To edit a proposed move, select its row and choose **Edit Destination…**, or
-select moves in the approval sheet and choose **Edit Selected Destinations…**.
-Enter a destination folder relative to the reviewed folder and a filename.
-**Review Destinations** checks the selected moves and shows the exact paths,
-including unchanged selections and directories the batch needs to create.
-Apply the reviewed moves together, or cancel to leave the originals in place.
-The moves share one history entry and can be undone together.
+Edit the **Proposed** tree while the original stays visible. Drag a proposed
+file onto a folder in the right pane, or select the file and choose
+**Edit Destination…** to enter a relative folder and filename with the keyboard.
+Use **Propose Folder…** to add a destination. An approved move creates its
+required missing folders. **Keep selected file in place** excludes the file's
+proposed changes. **Undo Edit** reverses the last draft edit without touching disk.
+
+Later refinements keep your current edits and exclusions and show differing
+suggestions. Use **Use Suggestion** to discard the manual edit for an item.
+Conflicting destinations or stale originals stay visible and affected operations
+stay out of approval. If the reviewed root is replaced, reset or undo the old
+draft before approving changes. **Review Changes…** and **Review Destinations**
+show the exact selected paths and required folders. Applying creates one history
+entry that supports Undo for completed moves.
 
 Open **Spring Cleaning → History…** to inspect completed, skipped, interrupted
 and unattempted steps. **Undo Completed Steps…** reverses the completed work
