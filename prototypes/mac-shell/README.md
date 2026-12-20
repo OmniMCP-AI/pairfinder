@@ -270,6 +270,10 @@ Open **Spring Cleaning → History…** to inspect completed, skipped, interrupt
 and unattempted steps. **Undo Completed Steps…** reverses the completed work
 after restart where recorded file and folder state still matches. Later edits
 and interrupted steps with uncertain outcomes stay in place for inspection.
+If the original name is occupied, choose **Restore with a Different Name…**
+on the blocked step. Review the exact alternate path in the original folder.
+PairFinder rechecks the moved file and keeps the occupying item. History
+records where the file was restored.
 Undo of a Review tag keeps other tags added later and keeps the Review tag if
 you changed its color. Set `PAIRFINDER_CLEANING` to use a custom review adapter path.
 
