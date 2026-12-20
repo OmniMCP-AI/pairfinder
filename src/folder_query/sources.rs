@@ -13,6 +13,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+mod csv;
 mod docx;
 #[cfg(target_os = "macos")]
 mod pdf;
@@ -34,6 +35,8 @@ pub struct Citation {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ocr: bool,
     pub line: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub csv: Option<csv::RowLocation>,
     pub text: String,
     pub revision: String,
 }
@@ -72,6 +75,10 @@ pub struct Passage {
     pub line: usize,
     pub first_line: usize,
     pub lines: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub csv: Option<csv::RowLocation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub csv_header: Option<String>,
 }
 
 /// Identify an explicitly selected local folder so replacing or remounting it
@@ -97,8 +104,13 @@ pub struct SourceIndex<'a> {
 struct IndexedSource {
     stat: Stat,
     revision: String,
-    sections: Vec<Section>,
+    content: Content,
     issue: Option<String>,
+}
+
+enum Content {
+    Sections(Vec<Section>),
+    Csv(csv::Table),
 }
 
 struct Section {
@@ -261,6 +273,9 @@ fn read_passage(
     }
     let (directory, name, stat) = resolve_source(root, scope, relative)?;
     let format = SourceFormat::from_path(relative).ok_or_else(|| invalid("Unsupported source."))?;
+    if format == SourceFormat::Csv && revision.is_none() {
+        return Err(invalid("Open CSV rows from a current folder answer."));
+    }
     let requires_page = format.requires_page();
     if page.is_some() != requires_page || page == Some(0) {
         return Err(invalid("Choose the original cited location."));
@@ -272,10 +287,9 @@ fn read_passage(
     let file = open_source(&directory, name, &stat).map_err(io::Error::other)?;
     let reread;
     let source = if let Some(source) = cached.filter(|source| {
-        source
-            .sections
+        matches!(&source.content, Content::Sections(sections) if sections
             .iter()
-            .any(|section| section.page == page && section.ocr)
+            .any(|section| section.page == page && section.ocr))
     }) {
         // Reuse precisely the recognized text and line order from this answer only
         // after reopening the authorized file and verifying its bytes and revision.
@@ -293,17 +307,38 @@ fn read_passage(
     if revision.is_some_and(|rev| rev != source.revision) {
         return Err(changed());
     }
-    let Some(section) = source.sections.iter().find(|section| section.page == page) else {
-        return Err(invalid(
-            "The cited page is unavailable. Ask again for current evidence.",
-        ));
-    };
     let first_line = line.saturating_sub(2).max(1);
-    let lines: Vec<_> = section
-        .text
+    let (text, csv, csv_header) = match &source.content {
+        Content::Sections(sections) => {
+            let section = sections
+                .iter()
+                .find(|section| section.page == page)
+                .ok_or_else(|| {
+                    invalid("The cited page is unavailable. Ask again for current evidence.")
+                })?;
+            (section.text.as_str(), None, None)
+        }
+        Content::Csv(table) => {
+            let record = table
+                .records
+                .iter()
+                .find(|record| record.line == line)
+                .ok_or_else(|| {
+                    invalid("The cited CSV row is unavailable. Ask again for current evidence.")
+                })?;
+            let header = table
+                .records
+                .first()
+                .filter(|header| header.line < first_line)
+                .map(|header| table.record_text(header).to_owned());
+            (table.text.as_str(), Some(record.location), header)
+        }
+    };
+    let end_line = csv.map_or(line, |row| row.end_line);
+    let lines: Vec<_> = text
         .lines()
         .skip(first_line - 1)
-        .take(line - first_line + 3)
+        .take(end_line - first_line + 3)
         .map(str::to_owned)
         .collect();
     if lines.len() <= line - first_line {
@@ -318,6 +353,8 @@ fn read_passage(
         line,
         first_line,
         lines,
+        csv,
+        csv_header,
     })
 }
 
@@ -407,6 +444,14 @@ struct Relevance {
 struct Candidate {
     relevance: Relevance,
     citation: Citation,
+}
+
+#[derive(Clone, Copy)]
+struct EvidenceLocation {
+    page: Option<usize>,
+    line: usize,
+    ocr: bool,
+    csv: Option<csv::RowLocation>,
 }
 
 struct FieldValue {
@@ -544,39 +589,58 @@ impl Scanner<'_> {
         }
     }
 
-    fn collect(&mut self, path: &Path, source: &IndexedSource) {
+    fn collect<'a>(&mut self, path: &Path, source: &'a IndexedSource) {
         let mut best = None;
-        let lines = source.sections.iter().flat_map(|section| {
-            section
-                .text
-                .lines()
-                .zip(section.lower.lines())
-                .enumerate()
-                .map(move |(index, (text, lower))| {
-                    ((section.page, index + 1, section.ocr), text, lower)
-                })
-        });
-        for (location, text, lower) in lines {
-            let matched: BTreeSet<_> = words(lower)
-                .filter(|word| self.terms.contains(word))
+        let mut consider = |scanner: &mut Self,
+                            location: EvidenceLocation,
+                            text: &'a str,
+                            lower: &str,
+                            headings: &[&str],
+                            single_record: bool| {
+            let mut matched: BTreeSet<_> = words(lower)
+                .filter(|word| scanner.terms.contains(word))
                 .collect();
-            if matched.is_empty() {
-                continue;
+            let direct_match = !matched.is_empty();
+            matched.extend(headings.iter().copied());
+            // Headings can describe the whole table. If a query also contains
+            // other terms, require some of those terms to occur in the record.
+            if matched.is_empty() || (!direct_match && matched.len() != scanner.terms.len()) {
+                return;
             }
-            self.answer.matching_lines += 1;
-            let field = split_field(lower);
+            scanner.answer.matching_lines += 1;
+            let field = if location.csv.is_none() {
+                split_field(lower)
+            } else {
+                None
+            };
+            let informative = if location.csv.is_some() {
+                // A column title alone cannot select a record from a multi-row table.
+                direct_match || single_record
+            } else {
+                !text.trim_start().starts_with('#')
+            };
             let relevance = Relevance {
                 matched: matched.len(),
-                adds_information: !text.trim_start().starts_with('#')
+                adds_information: informative
                     && words(lower)
-                        .any(|word| !self.terms.contains(word) && !is_question_word(word)),
+                        .any(|word| !scanner.terms.contains(word) && !is_question_word(word)),
                 exact_field: field.is_some_and(|(label, _)| {
-                    words(label.trim_start_matches("the ")).collect::<BTreeSet<_>>() == self.terms
+                    words(label.trim_start_matches("the ")).collect::<BTreeSet<_>>()
+                        == scanner.terms
                 }),
                 has_field: field.is_some(),
             };
-            if relevance.adds_information && relevance.matched == self.terms.len() {
-                self.record_field(path, location, text, lower, &source.revision);
+            if location.csv.is_none()
+                && relevance.adds_information
+                && relevance.matched == scanner.terms.len()
+            {
+                scanner.record_field(
+                    path,
+                    (location.page, location.line, location.ocr),
+                    text,
+                    lower,
+                    &source.revision,
+                );
             }
             if best
                 .as_ref()
@@ -584,8 +648,63 @@ impl Scanner<'_> {
             {
                 best = Some((relevance, location, text));
             }
+        };
+        match &source.content {
+            Content::Sections(sections) => {
+                for section in sections {
+                    for (index, (text, lower)) in
+                        section.text.lines().zip(section.lower.lines()).enumerate()
+                    {
+                        let location = EvidenceLocation {
+                            page: section.page,
+                            line: index + 1,
+                            ocr: section.ocr,
+                            csv: None,
+                        };
+                        consider(self, location, text, lower, &[], false);
+                    }
+                }
+            }
+            Content::Csv(table) => {
+                let heading_matches: Vec<BTreeSet<_>> = table
+                    .headers
+                    .iter()
+                    .map(|heading| {
+                        words(heading)
+                            .filter(|word| self.terms.contains(word))
+                            .collect()
+                    })
+                    .collect();
+                for record in table.records.iter().skip(1) {
+                    let text = table.record_text(record);
+                    let headings: Vec<_> = if record.populated.len() == heading_matches.len() {
+                        heading_matches
+                            .iter()
+                            .zip(&record.populated)
+                            .filter(|(_, populated)| **populated)
+                            .flat_map(|(terms, _)| terms.iter().copied())
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let location = EvidenceLocation {
+                        page: None,
+                        line: record.line,
+                        ocr: false,
+                        csv: Some(record.location),
+                    };
+                    consider(
+                        self,
+                        location,
+                        text,
+                        &text.to_lowercase(),
+                        &headings,
+                        table.records.len() == 2,
+                    );
+                }
+            }
         }
-        let Some((relevance, (page, line, ocr), text)) = best else {
+        let Some((relevance, location, text)) = best else {
             return;
         };
         self.matching_sources.push((path.to_owned(), source.stat));
@@ -602,9 +721,10 @@ impl Scanner<'_> {
                     relevance,
                     citation: Citation {
                         path: path.to_vec(),
-                        page,
-                        ocr,
-                        line,
+                        page: location.page,
+                        ocr: location.ocr,
+                        line: location.line,
+                        csv: location.csv,
                         text: text.to_owned(),
                         revision: source.revision.clone(),
                     },
@@ -642,6 +762,7 @@ impl Scanner<'_> {
             page,
             ocr,
             line,
+            csv: None,
             text: text.to_owned(),
             revision: revision.to_owned(),
         };
@@ -706,8 +827,18 @@ fn read_source(
             IndexedSource {
                 stat,
                 revision: source_revision(&stat),
-                sections: vec![Section::new(None, text)],
+                content: Content::Sections(vec![Section::new(None, text)]),
                 issue: None,
+            }
+        }
+        SourceFormat::Csv => {
+            let bytes = read_snapshot(&file, &stat, format.bytes_limit(), "CSV")?;
+            let (table, issue) = csv::read(&bytes)?;
+            IndexedSource {
+                stat,
+                revision: snapshot_revision(&stat, &bytes),
+                issue,
+                content: Content::Csv(table),
             }
         }
         SourceFormat::Docx => {
@@ -716,7 +847,7 @@ fn read_source(
             IndexedSource {
                 stat,
                 revision: snapshot_revision(&stat, &bytes),
-                sections: vec![Section::new(None, extracted.text)],
+                content: Content::Sections(vec![Section::new(None, extracted.text)]),
                 issue: extracted.issue,
             }
         }
@@ -727,14 +858,16 @@ fn read_source(
             IndexedSource {
                 stat,
                 revision: snapshot_revision(&stat, &bytes),
-                sections: extracted
-                    .pages
-                    .into_iter()
-                    .map(|(page, text, ocr)| Section {
-                        ocr,
-                        ..Section::new(Some(page), text)
-                    })
-                    .collect(),
+                content: Content::Sections(
+                    extracted
+                        .pages
+                        .into_iter()
+                        .map(|(page, text, ocr)| Section {
+                            ocr,
+                            ..Section::new(Some(page), text)
+                        })
+                        .collect(),
+                ),
                 issue: extracted.issue,
             }
         }
@@ -809,6 +942,7 @@ fn path_bytes(path: &Path) -> Vec<u8> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SourceFormat {
     Text,
+    Csv,
     Docx,
     #[cfg(target_os = "macos")]
     Pdf,
@@ -824,6 +958,9 @@ impl SourceFormat {
         if ext.eq_ignore_ascii_case("docx") {
             return Some(Self::Docx);
         }
+        if ext.eq_ignore_ascii_case("csv") {
+            return Some(Self::Csv);
+        }
         ["md", "markdown", "txt"]
             .iter()
             .any(|allowed| ext.eq_ignore_ascii_case(allowed))
@@ -833,6 +970,7 @@ impl SourceFormat {
     fn bytes_limit(self) -> usize {
         match self {
             Self::Text => MAX_FILE_BYTES,
+            Self::Csv => csv::MAX_BYTES,
             Self::Docx => docx::MAX_DOCX_BYTES,
             #[cfg(target_os = "macos")]
             Self::Pdf => pdf::MAX_PDF_BYTES,
@@ -841,7 +979,7 @@ impl SourceFormat {
 
     fn requires_page(self) -> bool {
         match self {
-            Self::Text | Self::Docx => false,
+            Self::Text | Self::Csv | Self::Docx => false,
             #[cfg(target_os = "macos")]
             Self::Pdf => true,
         }
