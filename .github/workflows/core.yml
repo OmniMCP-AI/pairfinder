@@ -62,3 +62,6 @@ jobs:
           swiftc -target "$target" prototypes/mac-shell/Sources/MacShellSpike/SpringCleaningSkill.swift \
             prototypes/mac-shell/Checks/SpringCleaningSkill/main.swift -o "$check_dir/skill-check"
           TMPDIR="$check_dir" "$check_dir/skill-check" "$PWD/target/debug/pairfinder-cleaning"
+          swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/FolderQuestion/main.swift -o "$check_dir/question-check"
+          TMPDIR="$check_dir" "$check_dir/question-check"

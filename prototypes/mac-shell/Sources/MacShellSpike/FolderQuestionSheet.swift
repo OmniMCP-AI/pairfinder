@@ -1,0 +1,166 @@
+import PaneNavigation
+import SwiftUI
+
+struct FolderQuestionRequest: Identifiable {
+    let id = UUID()
+    let root: Data
+    let selection: Data?
+    let pane: PreviewPaneFocus.Pane
+    let generation: Int
+}
+
+struct FolderQuestionSheet: View {
+    let request: FolderQuestionRequest
+    let revealFolder: (Data) -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var worker = ListingWorker()
+    @State private var cleaningWorker = ListingWorker()
+    @State private var cleaning: SpringCleaningRequest?
+    @State private var prompt = ""
+    @State private var searching = false
+    @State private var error: String?
+    @State private var result: SearchResult?
+    @State private var file: Evidence?
+    @State private var dateFilter: DateInterval?
+    @State private var selected: [UInt8]?
+
+    private struct Evidence: Decodable, Identifiable {
+        let path: [UInt8]
+        let logicalBytes: UInt64
+        let allocatedBytes: UInt64
+        let modified: TimeInterval
+        var id: [UInt8] { path }
+    }
+
+    private struct SearchResult: Decodable {
+        let files: [Evidence]
+        let visited: Int
+        let unavailable: Int
+        let skipped: Int
+        let limited: Bool
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Ask PairFinder").font(.headline)
+            Text(display(request.root)).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            Text("Local preview uses filenames and file properties. It sends no data.").foregroundStyle(.secondary)
+            HStack {
+                TextField("Find last month’s invoices", text: $prompt)
+                    .accessibilityLabel("Question about this folder")
+                    .onSubmit(run)
+                Button("Ask", action: run).disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || searching)
+            }
+            if let error { Text(error).textSelection(.enabled) }
+            if searching { ProgressView("Checking local files…") }
+            if let result {
+                Text("Checked \(result.visited) entries · \(result.skipped) skipped · \(result.unavailable) unavailable")
+                    .foregroundStyle(.secondary)
+                if result.limited { Text("Search limit reached. Results are partial.") }
+                if let range = dateFilter {
+                    Text("Matched filenames containing invoice and modification dates from \(range.start.formatted(.dateTime.month().day().year())) up to \(range.end.formatted(.dateTime.month().day().year())).")
+                        .foregroundStyle(.secondary)
+                }
+                if result.files.isEmpty {
+                    Text("No matches in the locations checked.")
+                } else {
+                    List(result.files, selection: $selected) { file in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(display(Data(file.path))).lineLimit(1).truncationMode(.middle)
+                            Text(date(file)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .tag(file.id)
+                    }
+                }
+            }
+            if let file {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(display(Data(file.path))).font(.headline).textSelection(.enabled)
+                    Text("\(size(file.logicalBytes)) file size · \(size(file.allocatedBytes)) allocated")
+                    Text("Modified \(date(file))")
+                    Text("Allocated space comes from the filesystem’s block count. Compression, sparse files and shared blocks can affect space accounting.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+            HStack {
+                Spacer()
+                if let selected {
+                    Button("Show Containing Folder") {
+                        let parts = selected.split(separator: 47, omittingEmptySubsequences: false)
+                        guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && !$0.contains(0) && $0 != [46] && $0 != [46, 46] }) else {
+                            error = "The result has an invalid relative path."
+                            return
+                        }
+                        let parent = selected.lastIndex(of: 47).map { Data(selected.prefix(upTo: $0)) } ?? Data()
+                        if revealFolder(parent) { dismiss() }
+                        else { error = "That pane has moved. Ask again in the folder you want to browse." }
+                    }
+                }
+                Button(searching ? "Cancel Search" : "Close") {
+                    if searching { reset() } else { dismiss() }
+                }
+                .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 610, height: 420)
+        .onChange(of: prompt) { _ in reset() }
+        .onDisappear { worker.cancel(); cleaningWorker.cancel() }
+        .sheet(item: $cleaning) { request in
+            SpringCleaningSheet(request: request, worker: cleaningWorker)
+        }
+    }
+
+    private func run() {
+        guard !searching else { return }
+        reset()
+        guard let question = FolderQuestion(text: prompt) else {
+            error = "Try “Find last month’s invoices”, “Find files named report”, “Explain this file”, or “Organize this folder”."
+            return
+        }
+        if question == .organize {
+            cleaning = SpringCleaningRequest(root: request.root)
+            return
+        }
+        guard let arguments = question.arguments(root: request.root, selectedName: request.selection) else {
+            error = "Select one file in the pane before asking about it."
+            return
+        }
+        let explaining = question == .explainSelection
+        if case .invoices(let interval) = question { dateFilter = interval }
+        searching = true
+        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_QUERY"]
+            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("target/debug/pairfinder-query").path
+        worker.submit(executable: executable, arguments: arguments) { response in
+            searching = false
+            do {
+                let data = try response.get()
+                let decoder = JSONDecoder()
+                decoder.keyDecodingStrategy = .convertFromSnakeCase
+                if explaining { file = try decoder.decode(Evidence.self, from: data) }
+                else { result = try decoder.decode(SearchResult.self, from: data) }
+            } catch let failure { error = failure.localizedDescription }
+        }
+    }
+
+    private func reset() {
+        worker.cancel()
+        searching = false
+        error = nil
+        result = nil
+        file = nil
+        dateFilter = nil
+        selected = nil
+    }
+
+    private func display(_ bytes: Data) -> String {
+        if let text = String(data: bytes, encoding: .utf8),
+           !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) { return text }
+        return "0x" + bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func date(_ file: Evidence) -> String { Date(timeIntervalSince1970: file.modified).formatted() }
+    private func size(_ bytes: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file) }
+}

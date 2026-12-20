@@ -52,6 +52,15 @@ creating storage; the prototype does not yet offer another storage location.
 When the current path is not UTF-8, the path field displays its bytes in
 hexadecimal; type a normal path there to navigate to another location.
 
+Choose **Ask PairFinder…** to ask a local question about the active folder. Try
+“Find last month’s invoices”, “Find files named report”, “Explain this file”, or
+“Organize this folder”. Invoice results use a filename match and modification
+dates in the local calendar. Search uses filenames and metadata on the selected
+volume, reports partial coverage, and can show the containing folder. Select a
+file before asking about its size. Organization opens the Spring Cleaning
+review. Model-backed questions remain on the roadmap. Set `PAIRFINDER_QUERY` to
+use a custom folder-query adapter path.
+
 Choose **Spring Cleaning → Review Folder…** to open a read-only review of the active folder.
 It checks filenames and metadata for up to 1,000 entries and six levels on the
 selected local volume. Set exclusions as relative paths, one per line, then

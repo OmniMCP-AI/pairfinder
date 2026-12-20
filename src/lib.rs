@@ -4,6 +4,8 @@
 pub mod disk_usage;
 pub mod exact_duplicates;
 pub mod folder_purpose;
+#[cfg(unix)]
+pub mod folder_query;
 pub mod free_space;
 #[cfg(feature = "experimental-mcp")]
 pub mod mcp;
