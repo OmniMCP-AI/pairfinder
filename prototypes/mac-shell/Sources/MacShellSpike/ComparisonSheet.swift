@@ -114,6 +114,7 @@ struct ComparisonSheet: View {
     @State private var worker = ListingWorker()
     @State private var overlayOpen = false
     @State private var pdfOverlayOpen = false
+    @State private var jsonFieldsOpen = false
 
     private var currentLeft: Data { openedPair?.left ?? leftPath }
     private var currentRight: Data { openedPair?.right ?? rightPath }
@@ -139,6 +140,9 @@ struct ComparisonSheet: View {
         .sheet(isPresented: $overlayOpen) { ImageOverlaySheet(model: imageOverlay) }
         .sheet(isPresented: $pdfOverlayOpen) {
             if let (left, right) = selectedPair { PDFOverlaySheet(left: left, right: right) }
+        }
+        .sheet(isPresented: $jsonFieldsOpen) {
+            if let (left, right) = selectedPair { JSONFieldsSheet(left: left, right: right) }
         }
         .sheet(isPresented: $showHistory) {
             ManualChangeHistorySheet(recoveryRoot: recoveryFolder, onFileChange: refresh)
@@ -278,7 +282,11 @@ struct ComparisonSheet: View {
                 }
 
                 if let (left, right) = selectedPair, openedPair == nil {
-                    if left.pathExtension.lowercased() == "pdf", right.pathExtension.lowercased() == "pdf" {
+                    let leftType = left.pathExtension.lowercased()
+                    let rightType = right.pathExtension.lowercased()
+                    if leftType == "json" || rightType == "json" {
+                        Button("JSON Fields…") { jsonFieldsOpen = true }.disabled(saving)
+                    } else if leftType == "pdf", rightType == "pdf" {
                         Button("PDF Overlay…") { pdfOverlayOpen = true }.disabled(saving)
                     } else {
                         Button("Image Overlay…") {

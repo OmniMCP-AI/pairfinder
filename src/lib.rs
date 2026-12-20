@@ -15,6 +15,8 @@ pub mod folder_purpose;
 #[cfg(unix)]
 pub mod folder_query;
 pub mod free_space;
+#[cfg(unix)]
+pub mod json_compare;
 #[cfg(target_os = "macos")]
 mod local_volume;
 #[cfg(feature = "experimental-mcp")]
