@@ -768,6 +768,28 @@ and 0.985 seconds and a complete 100,000-entry listing at 2.621, 2.123,
 and 2.152 seconds. SwiftUI still created two browser windows on those launches.
 Two trials met the one-second end-to-end scroll target.
 
+The optimized bundle built with `--release` was measured on the same
+cache-warm APFS fixture. These timings include the external folder-open event
+and the accessibility check.
+
+| Trial | First accessible window | First visible row | Scroll confirmed | All 100,000 rows |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1.590 s | 1.669 s | 1.705 s | 2.048 s |
+| 2 | 1.040 s | 1.196 s | 1.204 s | 1.527 s |
+| 3 | 1.260 s | 1.402 s | 1.415 s | 1.901 s |
+
+### Stalled SMB check
+
+On the same Mac, the left pane browsed a real read-only SMB2 share mounted
+over loopback. The right pane showed 2,048 local fixture files. The probe
+suspended the owned SMB server, refreshed the left pane with metadata caching
+disabled, then waited 150 ms before pressing Tab. It confirmed focus in the
+right pane 235 ms after the refresh request. Moving the right scrollbar showed
+a different local filename after 270 ms. The SMB server was still suspended
+at both checkpoints. The test resumed the server, unmounted the share, and
+removed the owned app and fixture. Reconnect behavior on a production share
+remains to be checked.
+
 ## Exact duplicates benchmark
 
 With Rust 1.98.0 active, use these commands from the repository root to build
