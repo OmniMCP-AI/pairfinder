@@ -145,6 +145,49 @@ func checkLocationSuggestionsRespectManualChoices(at file: URL) throws {
 }
 
 @MainActor
+func checkSavedPurposeGrouping(at file: URL) throws {
+    var tabs = PaneTabs(navigation: PaneNavigation(path: "/archive/manual"))
+    let manual = tabs.activeTabID
+    if let group = tabs.createGroup(name: "Manual", color: .green, tabIDs: [manual]) {
+        tabs.ungroup(group)
+    }
+    var byPath: [String: UUID] = [:]
+    for path in ["/work/open", "/archive/closed", "/archive/pinned", "/photos/raw", "/photos/edited"] {
+        tabs.newTab()
+        tabs.navigation.open(path)
+        byPath[path] = tabs.activeTabID
+    }
+    tabs.togglePinned(byPath["/archive/pinned"]!)
+    let purposes = [
+        "/work/open": "Customer projects", "/archive/closed": "Customer projects",
+        "/archive/manual": "Customer projects", "/archive/pinned": "Customer projects",
+        "/photos/raw": "Family photos", "/photos/edited": "Family photos",
+    ]
+
+    let suggestions = tabs.purposeSuggestions(savedPurposes: purposes)
+    guard let projects = suggestions.first(where: { $0.name == "Customer projects" }),
+          let photos = suggestions.first(where: { $0.name == "Family photos" }) else {
+        throw NSError(domain: "matching saved purposes should suggest groups across folders", code: 1)
+    }
+    try expect(projects.tabIDs == [byPath["/work/open"]!, byPath["/archive/closed"]!] && tabs.groups.isEmpty,
+               "a purpose suggestion should omit pinned and manually ungrouped tabs and wait for acceptance")
+    tabs.dismissPurposeSuggestion(photos.id)
+    let library = WorkspaceLibrary(file: file)
+    try library.save(name: "Purpose choices", leftTabs: tabs, rightTabs: tabs, focus: .left)
+    guard var restored = try library.list().first?.leftTabs else {
+        throw NSError(domain: "could not reopen the purpose grouping choices", code: 1)
+    }
+    try expect(restored.purposeSuggestions(savedPurposes: purposes).map(\.id) == [projects.id] &&
+               restored.locationSuggestions().contains { $0.location == "/photos" },
+               "dismissal should survive restart and affect only the saved purpose")
+    restored.acceptPurposeSuggestion(projects.id, savedPurposes: purposes)
+    try expect(restored.groups.first?.name == "Customer projects" &&
+               Set(restored.tabs.filter { $0.groupID != nil }.map(\.id)) == projects.tabIDs &&
+               restored.tabs.map(\.id) == tabs.tabs.map(\.id),
+               "accepting the purpose should group only matching tabs in their existing pane order")
+}
+
+@MainActor
 func checkWorkspaceRestoresTabsBesideLegacySaves(at file: URL) throws {
     let legacy = Data("""
         [{"name":"Legacy","left":{"paths":["L2JlZm9yZQ==","L2FmdGVy"],"index":1},
@@ -378,6 +421,7 @@ func runChecks() throws {
     try checkReopeningRestoresTabOrderAndHistory()
     try checkGroupsKeepTabsOpenAndRestoreTogether(at: directory.appendingPathComponent("groups.json"))
     try checkLocationSuggestionsRespectManualChoices(at: directory.appendingPathComponent("choices.json"))
+    try checkSavedPurposeGrouping(at: directory.appendingPathComponent("purpose-choices.json"))
     try checkWorkspaceRestoresTabsBesideLegacySaves(at: directory.appendingPathComponent("tabbed.json"))
     try checkNamedWorkspaceRestoresIndependentHistoryAndFocus(at: directory.appendingPathComponent("named.json"))
     try checkRelativeLocationsRestoreFromAnotherWorkingDirectory(in: directory)

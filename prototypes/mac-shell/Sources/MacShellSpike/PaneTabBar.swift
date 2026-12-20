@@ -10,6 +10,7 @@ struct PaneTabBar: View {
     @State private var query = ""
     @FocusState private var searchFocused: Bool
     @State private var groupEditor: GroupEdit?
+    @State private var findingPurposeGroups = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -61,6 +62,7 @@ struct PaneTabBar: View {
                 }
             }
         }
+        .sheet(isPresented: $findingPurposeGroups) { PurposeTabGroups(tabs: $tabs) }
     }
 
     private var activeAnchor: UUID {
@@ -79,6 +81,8 @@ struct PaneTabBar: View {
         let suggestions = tabs.locationSuggestions(excluding: ignoredLocations)
         return Menu {
             Button("New Group from Active Tab…") { groupEditor = GroupEdit(tab: tabs.activeTabID) }
+            Button("Find Groups by Saved Purpose…") { findingPurposeGroups = true }
+                .disabled(tabs.purposeCandidatePaths.count < 2)
             if !suggestions.isEmpty {
                 Section("Group by Location") {
                     ForEach(suggestions) { suggestion in
@@ -95,7 +99,7 @@ struct PaneTabBar: View {
                 }
             }
         } label: { Label("Tab Groups", systemImage: "square.stack").labelStyle(.iconOnly) }
-            .help("Create tab groups or group tabs by location")
+            .help("Create groups or find related tabs by location or saved purpose")
     }
 
     private var ignoredLocations: Set<String> {

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 public struct PaneTabs: Codable {
     public struct Tab: Codable, Identifiable {
@@ -31,6 +32,17 @@ public struct PaneTabs: Codable {
         public var name: String { (location as NSString).lastPathComponent }
     }
 
+    public struct PurposeSuggestion: Identifiable {
+        public let id: String
+        public let purpose: String
+        public let tabIDs: Set<UUID>
+
+        public var name: String {
+            let firstLine = purpose.prefix { !$0.isNewline }
+            return String(firstLine.prefix(80))
+        }
+    }
+
     private struct ClosedTabs {
         let tabs: [(index: Int, tab: Tab)]
         let group: Group?
@@ -40,6 +52,7 @@ public struct PaneTabs: Codable {
     public private(set) var tabs: [Tab]
     public private(set) var groups: [Group] = []
     private var dismissedLocations: Set<String> = []
+    private var dismissedPurposes: Set<String> = []
     private var activeIndex = 0
     private var recentlyClosed: [ClosedTabs] = []
 
@@ -48,7 +61,7 @@ public struct PaneTabs: Codable {
     }
 
     // Workspace snapshots save open tabs. Recently closed tabs belong to the current session.
-    private enum CodingKeys: String, CodingKey { case tabs, activeIndex, groups, dismissedLocations }
+    private enum CodingKeys: String, CodingKey { case tabs, activeIndex, groups, dismissedLocations, dismissedPurposes }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -69,6 +82,7 @@ public struct PaneTabs: Codable {
         self.init(tabs: tabs, activeIndex: activeIndex)
         groups = try container.decodeIfPresent([Group].self, forKey: .groups) ?? []
         dismissedLocations = try container.decodeIfPresent(Set<String>.self, forKey: .dismissedLocations) ?? []
+        dismissedPurposes = try container.decodeIfPresent(Set<String>.self, forKey: .dismissedPurposes) ?? []
         let groupIDs = Set(groups.map(\.id))
         guard groupIDs.count == groups.count, groupIDs == Set(tabs.compactMap(\.groupID)) else {
             throw DecodingError.dataCorruptedError(forKey: .groups, in: container,
@@ -128,12 +142,10 @@ public struct PaneTabs: Codable {
     public func locationSuggestions(excluding ignoredLocations: Set<String> = []) -> [LocationSuggestion] {
         let dismissed = dismissedLocations.union(ignoredLocations)
         var candidates: [String: [(path: String, id: UUID)]] = [:]
-        for tab in tabs {
-            guard tab.groupID == nil, !tab.isPinned, tab.manuallyGrouped != true,
-                  let path = String(data: tab.navigation.rawPath, encoding: .utf8), path.hasPrefix("/") else { continue }
+        for (path, id) in suggestionCandidates {
             let location = URL(fileURLWithPath: path, isDirectory: true).deletingLastPathComponent().path
             guard !location.isEmpty, location != path, !dismissed.contains(location) else { continue }
-            candidates[location, default: []].append((path, tab.id))
+            candidates[location, default: []].append((path, id))
         }
         return candidates.keys.sorted().compactMap { location in
             guard let entries = candidates[location], Set(entries.map(\.path)).count > 1 else { return nil }
@@ -148,6 +160,42 @@ public struct PaneTabs: Codable {
 
     public mutating func dismissLocationSuggestion(_ location: String) {
         dismissedLocations.insert(location)
+    }
+
+    public var purposeCandidatePaths: Set<String> { Set(suggestionCandidates.map(\.path)) }
+
+    private var suggestionCandidates: [(path: String, id: UUID)] {
+        tabs.compactMap { tab in
+            guard tab.groupID == nil, !tab.isPinned, tab.manuallyGrouped != true,
+                  let path = String(data: tab.navigation.rawPath, encoding: .utf8), path.hasPrefix("/") else { return nil }
+            return (path, tab.id)
+        }
+    }
+
+    public func purposeSuggestions(savedPurposes: [String: String], excluding ignored: Set<String> = []) -> [PurposeSuggestion] {
+        let dismissed = dismissedPurposes.union(ignored)
+        var candidates: [String: [(path: String, id: UUID)]] = [:]
+        for (path, id) in suggestionCandidates {
+            guard let purpose = savedPurposes[path]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                .precomposedStringWithCanonicalMapping, !purpose.isEmpty else { continue }
+            candidates[purpose, default: []].append((path, id))
+        }
+        return candidates.keys.sorted().compactMap { purpose in
+            guard let entries = candidates[purpose], Set(entries.map(\.path)).count > 1 else { return nil }
+            // Keep the restart preference small without copying purpose notes into it.
+            let id = Data(SHA256.hash(data: Data(purpose.utf8))).base64EncodedString()
+            guard !dismissed.contains(id) else { return nil }
+            return PurposeSuggestion(id: id, purpose: purpose, tabIDs: Set(entries.map(\.id)))
+        }
+    }
+
+    public mutating func acceptPurposeSuggestion(_ id: String, savedPurposes: [String: String], excluding ignored: Set<String> = []) {
+        guard let match = purposeSuggestions(savedPurposes: savedPurposes, excluding: ignored).first(where: { $0.id == id }) else { return }
+        createGroup(name: match.name, color: .blue, tabIDs: match.tabIDs)
+    }
+
+    public mutating func dismissPurposeSuggestion(_ id: String) {
+        dismissedPurposes.insert(id)
     }
 
     @discardableResult

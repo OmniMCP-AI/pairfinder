@@ -91,8 +91,7 @@ struct PurposeSheet: View {
         let folder = folder
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
-                let data = try preparePurposeStorage(folder: URL(fileURLWithPath: folder), storage: base.appendingPathComponent("PairFinder", isDirectory: true), create: action != .load)
+                let data = try preparePurposeStorage(folder: URL(fileURLWithPath: folder), storage: purposeStorageDirectory(), create: action != .load)
                 if action == .load && !FileManager.default.fileExists(atPath: data.path) {
                     DispatchQueue.main.async {
                         busy = false
