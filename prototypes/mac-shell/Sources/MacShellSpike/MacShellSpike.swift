@@ -204,6 +204,7 @@ private struct ShellView: View {
     @State private var lastActive = PreviewPaneFocus()
     @State private var previewWorker = PreviewWorker()
     @State private var purposeFolder: String?
+    @State private var questionRequest: FolderQuestionRequest?
     @State private var cleaningRequest: SpringCleaningRequest?
     @State private var cleaningWorker = ListingWorker()
     @State private var cleaningHistoryOpen = false
@@ -272,6 +273,13 @@ private struct ShellView: View {
                 Button("History…") { cleaningHistoryOpen = true }
             }
             .help("Review the active folder using local filenames and metadata")
+            Button("Ask PairFinder…") {
+                let model = activeModel
+                let item = model.selection.count == 1 ? model.selectedItem : nil
+                let leaf = item.flatMap { $0.directory ? nil : $0.rawName }
+                questionRequest = FolderQuestionRequest(root: model.navigation.rawPath, selection: leaf,
+                                                        pane: lastActive.active, generation: model.generation)
+            }
             Button("Compare") { compareOpen = true }
             Button("SSH…") { sshBrowserOpen = true }
             Button("SMB…") {
@@ -312,6 +320,20 @@ private struct ShellView: View {
                 left.reload()
                 right.reload()
                 space.sample()
+            }
+        }
+        .sheet(item: $questionRequest) { request in
+            FolderQuestionSheet(request: request) { parent in
+                let model = request.pane == .left ? left : right
+                guard model.generation == request.generation else { return false }
+                if !parent.isEmpty {
+                    var path = request.root
+                    if path.last != 47 { path.append(47) }
+                    path.append(parent)
+                    model.open(rawPath: path)
+                }
+                focus = request.pane
+                return true
             }
         }
         .sheet(item: $textDiffRequest) { request in
