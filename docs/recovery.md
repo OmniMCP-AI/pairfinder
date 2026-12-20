@@ -1,14 +1,14 @@
 # Safe Delete and Recovery
 
-The Unix recovery API moves individual regular files into a dedicated, existing,
+The Unix recovery API moves regular files and folders into a dedicated, existing,
 user-selected owner-only directory on the same volume. It records the original
 absolute path before moving and can enumerate and restore items after restart.
 Restore takes an explicit destination and refuses existing entries, including
-symlinks. Same-volume moves keep using disk space for the recovered file.
-The CLI exposes single-file moves, listing and restore. In the
-[macOS prototype](../prototypes/mac-shell/README.md), select several regular files
+symlinks. Same-volume moves keep using disk space for the recovered items.
+The CLI exposes single-item moves, listing and restore. In the
+[macOS prototype](../prototypes/mac-shell/README.md), select files or folders
 to move them or several records to restore their original locations. The app
-shows per-file results and can stop after the active file. Restore a conflicted
+shows per-item results and can stop after the active item. Restore a conflicted
 record individually to choose a different destination.
 
 ## CLI on macOS and Linux
@@ -43,6 +43,13 @@ Inspect those locations before retrying. Other errors exit with status 1.
 
 ## Filesystem requirements
 
+Folders move as one directory entry, without walking or copying their contents.
+Before a folder move or restore, PairFinder checks the OS mount table for a
+mount at or below the source. It also refuses paths that overlap Recovery or
+the app's protected storage. Keep mount configuration stable while operating.
+[macOS mount table](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/getfsstat.2.html)
+[Linux mount table](https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html)
+
 The caller must authorize paths and protect path ancestors and the recovery area
 against concurrent renames or modification. On macOS, choose a directory without
 an extended ACL. Recovery checks the owner and mode and rejects directories with
@@ -68,7 +75,8 @@ Local tests confirmed source preservation when using a missing or unprotected
 Recovery directory and when a journal write fails. A disposable disk-image
 check also exercised a different-volume Recovery directory before and after
 detaching the volume. A separate test filled a disposable HFS+ image and verified
-that Recovery reported the full destination and left the source intact.
+that Recovery reported the full destination and left the source intact. A mounted
+image inside a selected folder blocked Safe Delete until the image was detached.
 
 Enumeration uses the open recovery directory and reports damaged records
 individually alongside healthy records. Names outside the recovery ID pattern

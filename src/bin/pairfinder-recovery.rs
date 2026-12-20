@@ -6,6 +6,10 @@ use serde_json::{json, Value};
 use std::io::{self, Write};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::path::Path;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod local_destination;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const USAGE: &str = "Usage:
@@ -14,7 +18,8 @@ const USAGE: &str = "Usage:
   pairfinder-recovery ROOT restore ID DESTINATION
 
 ROOT, SOURCE and DESTINATION must be absolute paths.
-Choose an existing private ROOT on the same volume as the file.";
+Choose an existing private ROOT on the same volume as the item.
+Pass --protect PATH before ROOT to exclude protected locations.";
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn main() {
@@ -33,13 +38,40 @@ fn main() {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
+fn run(mut args: &[std::ffi::OsString]) -> io::Result<()> {
+    use pairfinder_core::operation_journal::protect_journal_path;
+    let mut protected = Vec::new();
+    while let [flag, path, rest @ ..] = args {
+        if flag != "--protect" {
+            break;
+        }
+        protected.push(std::path::absolute(path)?);
+        args = rest;
+    }
+    let validate = |requested: &std::ffi::OsStr| {
+        let path = Path::new(requested);
+        if !path.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "path must be absolute",
+            ));
+        }
+        let physical = local_destination::mutable_path(path)?;
+        for location in &protected {
+            protect_journal_path(location, path)?;
+            protect_journal_path(location, &physical)?;
+        }
+        Ok(())
+    };
     let result = match args {
         [root, action, source] if action == "move" => {
-            let id = Recovery::open(root)?.move_file(source)?;
+            validate(root)?;
+            validate(source)?;
+            let id = Recovery::open(root)?.move_item(source)?;
             json!({ "id": id })
         }
         [root, action] if action == "list" => {
+            validate(root)?;
             let mut items = Recovery::open(root)?.items()?;
             items.sort_unstable_by(|a, b| a.id.cmp(&b.id));
             let entries: Vec<Value> = items
@@ -67,6 +99,8 @@ fn run(args: &[std::ffi::OsString]) -> io::Result<()> {
             json!(entries)
         }
         [root, action, id, destination] if action == "restore" => {
+            validate(root)?;
+            validate(destination)?;
             let id = id.to_str().ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid recovery id")
             })?;

@@ -21,7 +21,7 @@ private struct RecoveryReceipt: Decodable {
 }
 
 struct RecoverySheet: View {
-    let selectedFiles: [Data]
+    let selectedItems: [Data]
     @Binding var root: Data?
     let onFileChange: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -42,7 +42,7 @@ struct RecoverySheet: View {
 
     private var sources: [Data] {
         let currentDirectory = FileManager.default.currentDirectoryPath
-        return selectedFiles.map { $0.first == 47 ? $0 : Data((currentDirectory + "/").utf8) + $0 }
+        return selectedItems.map { $0.first == 47 ? $0 : Data((currentDirectory + "/").utf8) + $0 }
             .filter { !moved.contains($0) }
     }
 
@@ -65,15 +65,15 @@ struct RecoverySheet: View {
             if let root {
                 Text(display(root)).textSelection(.enabled)
             } else {
-                Text("Choose an existing private folder on the file’s volume.")
+                Text("Choose an existing private folder on the same volume as the items.")
                     .foregroundStyle(.secondary)
             }
             if !sources.isEmpty {
                 HStack {
-                    Text(sources.count == 1 ? display(sources[0]) : "\(sources.count) selected files")
+                    Text(sources.count == 1 ? display(sources[0]) : "\(sources.count) selected items")
                         .lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Button(sources.count == 1 ? "Move File to Recovery…" : "Move Selected Files to Recovery…") { confirmMove = true }
+                    Button(sources.count == 1 ? "Move Item to Recovery…" : "Move Selected Items to Recovery…") { confirmMove = true }
                         .disabled(records == nil || progress != nil)
                 }
                 if sources.count > 1 {
@@ -173,14 +173,14 @@ struct RecoverySheet: View {
             if !mutating { worker.cancel() }
         }
         .onChange(of: selectedIDs) { _ in alternate = "" }
-        .alert(sources.count == 1 ? "Move this file to Recovery?" : "Move \(sources.count) files to Recovery?", isPresented: $confirmMove) {
+        .alert(sources.count == 1 ? "Move this item to Recovery?" : "Move \(sources.count) items to Recovery?", isPresented: $confirmMove) {
             Button("Cancel", role: .cancel) {}
             Button("Move to Recovery") {
                 change("move", steps: sources.map { RecoveryStep(path: $0, arguments: [$0]) })
             }
         } message: {
             if let root {
-                Text("PairFinder will move the selected files to \(display(root)). The files will remain on this volume.")
+                Text("PairFinder will move the selected items and any folder contents to \(display(root)). They will remain on this volume.")
             }
         }
     }
@@ -217,7 +217,13 @@ struct RecoverySheet: View {
         let executable = ProcessInfo.processInfo.environment["PAIRFINDER_RECOVERY"]
             ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
                 .appendingPathComponent("target/debug/pairfinder-recovery").path
-        worker.submit(executable: executable, arguments: [root] + arguments, completion: completion)
+        do {
+            let journal = try FileOperations.journalURL()
+            let storage = journal.deletingLastPathComponent().appendingPathComponent("PairFinder", isDirectory: true)
+            let protected = [Data("--protect".utf8), Data(journal.path.utf8),
+                             Data("--protect".utf8), Data(storage.path.utf8)]
+            worker.submit(executable: executable, arguments: protected + [root] + arguments, completion: completion)
+        } catch { completion(.failure(error)) }
     }
 
     private func load() {
@@ -260,7 +266,7 @@ struct RecoverySheet: View {
         guard !stopRequested, index < steps.count else {
             mutating = false
             let remaining = steps.count - index
-            if remaining > 0 { notice = "Stopped. \(remaining) files were not processed." }
+            if remaining > 0 { notice = "Stopped. \(remaining) items were not processed." }
             onFileChange()
             load()
             return

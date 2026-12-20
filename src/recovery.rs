@@ -1,4 +1,4 @@
-//! Same-volume recovery for regular files.
+//! Same-volume recovery for regular files and directories.
 //!
 //! Callers must authorize the paths and keep the recovery directory and path
 //! ancestors protected from concurrent renames. Another process with the same
@@ -17,11 +17,50 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "recovery_mounts.rs"]
+mod mounts;
+
 #[derive(Serialize, Deserialize)]
 struct Record {
     original: Vec<u8>,
     device: u64,
     inode: u64,
+    #[serde(default)]
+    kind: ItemKind,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ItemKind {
+    #[default]
+    File,
+    Directory,
+}
+
+impl ItemKind {
+    fn from_metadata(metadata: &Metadata) -> io::Result<Self> {
+        if metadata.is_file() {
+            Ok(Self::File)
+        } else if metadata.is_dir() {
+            Ok(Self::Directory)
+        } else {
+            Err(invalid("Recovery accepts regular files and folders"))
+        }
+    }
+
+    fn check_mounts(self, path: &Path) -> io::Result<()> {
+        if self == Self::Directory {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            mounts::reject_mounts_in(path)?;
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "mount inspection is unavailable",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -155,7 +194,7 @@ fn split(path: &Path) -> io::Result<(&Path, &OsStr)> {
         .rsplit(|byte| *byte == b'/')
         .next();
     if matches!(leaf, Some(b"" | b"." | b"..")) {
-        return Err(invalid("path must end in a file name"));
+        return Err(invalid("path must end in an item name"));
     }
     Ok((
         path.parent().ok_or_else(|| invalid("missing parent"))?,
@@ -319,18 +358,50 @@ impl Recovery {
     /// Move a regular file on the same volume. Errors after a rename may leave
     /// an item in recovery; inspect records before retrying.
     pub fn move_file(&self, source: impl AsRef<Path>) -> io::Result<String> {
+        self.move_entry(source.as_ref(), false)
+    }
+
+    /// Move a regular file or a folder on the same volume into Recovery.
+    /// Folders are moved as entries without traversing the contents.
+    pub fn move_item(&self, source: impl AsRef<Path>) -> io::Result<String> {
+        self.move_entry(source.as_ref(), true)
+    }
+
+    fn checked_location(
+        &self,
+        parent: &Path,
+        identity: &Metadata,
+        name: &OsStr,
+    ) -> io::Result<PathBuf> {
+        let physical = std::fs::canonicalize(parent)?;
+        let current = open_dir(&physical)?.metadata()?;
+        if (current.dev(), current.ino()) != (identity.dev(), identity.ino()) {
+            return Err(io::Error::other("the item’s parent folder moved"));
+        }
+        let physical = physical.join(name);
+        let recovery = std::fs::canonicalize(&self.root)?;
+        if recovery.starts_with(&physical) || physical.starts_with(recovery) {
+            return Err(invalid("an item cannot overlap the Recovery directory"));
+        }
+        Ok(physical)
+    }
+
+    fn move_entry(&self, source: &Path, allow_directory: bool) -> io::Result<String> {
         self.check_root()?;
-        let source = source.as_ref();
-        let (parent, name) = split(source)?;
-        let parent = open_dir(parent)?;
+        let (parent_path, name) = split(source)?;
+        let parent = open_dir(parent_path)?;
+        let parent_meta = parent.metadata()?;
         let file = open_at(&parent, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)?;
         let meta = file.metadata()?;
-        if !meta.is_file() {
+        let kind = ItemKind::from_metadata(&meta)?;
+        if kind == ItemKind::Directory && !allow_directory {
             return Err(invalid("source is not a regular file"));
         }
         if meta.dev() != self.dir.metadata()?.dev() {
             return Err(invalid("recovery must be on the same volume"));
         }
+        let physical = self.checked_location(parent_path, &parent_meta, name)?;
+        kind.check_mounts(&physical)?;
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| invalid("clock before epoch"))?
@@ -365,6 +436,7 @@ impl Recovery {
             original: source.as_os_str().as_bytes().to_vec(),
             device: meta.dev(),
             inode: meta.ino(),
+            kind,
         };
         let mut journal = open_at(
             &entry,
@@ -378,6 +450,12 @@ impl Recovery {
         entry.sync_all()?;
         self.dir.sync_all()?;
         self.check_root()?;
+        let current = open_at(&parent, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)?.metadata()?;
+        if (current.dev(), current.ino()) != (meta.dev(), meta.ino()) {
+            return Err(io::Error::other("source changed before the move"));
+        }
+        let physical = self.checked_location(parent_path, &parent_meta, name)?;
+        kind.check_mounts(&physical)?;
         rename_exclusive(&parent, name, &entry, OsStr::new("item"))?;
         #[cfg(test)]
         if let Some(after_rename) = &self.after_rename {
@@ -469,7 +547,9 @@ impl Recovery {
                     Err(error) => return Err(error),
                 };
                 let meta = file.metadata()?;
-                if !meta.is_file() || (meta.dev(), meta.ino()) != (record.device, record.inode) {
+                if ItemKind::from_metadata(&meta)? != record.kind
+                    || (meta.dev(), meta.ino()) != (record.device, record.inode)
+                {
                     return Err(io::Error::other("recovery item identity changed"));
                 }
                 Ok(Some(RecoveryStatus::Ready {
@@ -503,15 +583,22 @@ impl Recovery {
             0,
         )?;
         let meta = file.metadata()?;
-        if !meta.is_file() || (meta.dev(), meta.ino()) != (record.device, record.inode) {
+        if ItemKind::from_metadata(&meta)? != record.kind
+            || (meta.dev(), meta.ino()) != (record.device, record.inode)
+        {
             return Err(io::Error::other(
                 "recovery item changed; inspect it manually",
             ));
         }
         let destination = destination.as_ref();
-        let (parent, name) = split(destination)?;
-        let parent = open_dir(parent)?;
+        let (parent_path, name) = split(destination)?;
+        let parent = open_dir(parent_path)?;
+        self.checked_location(parent_path, &parent.metadata()?, name)?;
         self.check_root()?;
+        if record.kind == ItemKind::Directory {
+            let item = std::fs::canonicalize(&self.root)?.join(id).join("item");
+            record.kind.check_mounts(&item)?;
+        }
         rename_exclusive(&entry, OsStr::new("item"), &parent, name)?;
         #[cfg(test)]
         if let Some(after_rename) = &self.after_rename {

@@ -15,6 +15,92 @@ fn recovery_command(root: &Path) -> Command {
     command
 }
 
+#[test]
+fn recover_folder_after_restart_and_preserve_a_conflicting_folder() {
+    let fixture = tempfile::tempdir().unwrap();
+    let recovery = fixture.path().join("Recovery");
+    fs::create_dir(&recovery).unwrap();
+    fs::set_permissions(&recovery, fs::Permissions::from_mode(0o700)).unwrap();
+    let folder = fixture.path().join("Client Files");
+    let nested = folder.join("Drafts");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("draft.txt"), b"previous draft").unwrap();
+    let outside = fixture.path().join("outside.txt");
+    fs::write(&outside, b"outside").unwrap();
+    std::os::unix::fs::symlink(&outside, folder.join("shortcut")).unwrap();
+
+    let moved = json_output(
+        recovery_command(&recovery)
+            .arg("move")
+            .arg(&folder)
+            .output()
+            .unwrap(),
+    );
+    assert!(!folder.exists());
+    let id = moved["id"].as_str().unwrap();
+    let records = json_output(recovery_command(&recovery).arg("list").output().unwrap());
+    assert_eq!(records[0]["status"], "ready");
+    assert_eq!(records[0]["id"], id);
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("new.txt"), b"new contents").unwrap();
+    let collision = recovery_command(&recovery)
+        .args(["restore", id])
+        .arg(&folder)
+        .output()
+        .unwrap();
+    assert!(!collision.status.success());
+    let alternate = fixture.path().join("Restored Client Files");
+    json_output(
+        recovery_command(&recovery)
+            .args(["restore", id])
+            .arg(&alternate)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fs::read(folder.join("new.txt")).unwrap(), b"new contents");
+    assert_eq!(
+        fs::read(alternate.join("Drafts/draft.txt")).unwrap(),
+        b"previous draft"
+    );
+    assert_eq!(fs::read_link(alternate.join("shortcut")).unwrap(), outside);
+    assert_eq!(fs::read(outside).unwrap(), b"outside");
+}
+
+#[test]
+fn recovery_keeps_storage_ancestors_intact() {
+    let fixture = tempfile::tempdir().unwrap();
+    let containing_recovery = fixture.path().join("With Recovery");
+    let recovery = containing_recovery.join("Recovery");
+    fs::create_dir_all(&recovery).unwrap();
+    fs::set_permissions(&recovery, fs::Permissions::from_mode(0o700)).unwrap();
+    let source = fixture.path().join("With History");
+    let protected = source.join("history");
+    fs::create_dir_all(&protected).unwrap();
+    fs::write(protected.join("preserve.txt"), b"history").unwrap();
+
+    let overlapping = recovery_command(&recovery)
+        .arg("move")
+        .arg(&containing_recovery)
+        .output()
+        .unwrap();
+    assert!(!overlapping.status.success());
+    let protected_overlap = Command::new(env!("CARGO_BIN_EXE_pairfinder-recovery"))
+        .arg("--protect")
+        .arg(&protected)
+        .arg(&recovery)
+        .arg("move")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!protected_overlap.status.success());
+    assert!(recovery.exists());
+    assert_eq!(
+        fs::read(protected.join("preserve.txt")).unwrap(),
+        b"history"
+    );
+    assert_eq!(fs::read_dir(recovery).unwrap().count(), 0);
+}
+
 fn json_output(output: Output) -> Value {
     assert!(
         output.status.success(),

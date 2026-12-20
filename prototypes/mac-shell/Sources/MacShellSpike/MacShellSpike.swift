@@ -25,7 +25,7 @@ private struct Item: Identifiable, Hashable, Sendable {
 
 private struct RecoveryRequest: Identifiable {
     let id = UUID()
-    let selectedFiles: [Data]
+    let selectedItems: [Data]
 }
 
 private final class PaneModel: ObservableObject {
@@ -288,7 +288,7 @@ private struct ShellView: View {
             }
             .help("Find byte-identical files in the active folder and its subfolders")
             Button("Recovery") {
-                recoveryRequest = RecoveryRequest(selectedFiles: activeModel.selectedItems.filter { !$0.directory }.map(\.path))
+                recoveryRequest = RecoveryRequest(selectedItems: activeModel.selectedItems.map(\.path))
             }
             Button("New File") {
                 fileAction = FileAction(kind: .create, source: nil,
@@ -375,7 +375,7 @@ private struct ShellView: View {
             VideoInspectionSheet(file: item.fileURL)
         }
         .sheet(item: $recoveryRequest) { request in
-            RecoverySheet(selectedFiles: request.selectedFiles, root: $recoveryFolder) {
+            RecoverySheet(selectedItems: request.selectedItems, root: $recoveryFolder) {
                 left.reload()
                 right.reload()
                 space.sample()
