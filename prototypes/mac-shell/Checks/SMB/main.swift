@@ -34,4 +34,17 @@ precondition(SMBMountOutcome(status: 0, paths: []) == .browseVolumes)
 precondition(SMBMountOutcome(status: 0, paths: ["relative"]) == .browseVolumes)
 precondition(SMBMountOutcome(status: 0, paths: ["/Volumes/One", "/Volumes/Two"]) == .browseVolumes)
 
-print("SMB address and mount outcome checks passed")
+var connection = SMBPaneConnection(address: share!, mountPath: "/Volumes/Project Files")
+let folder = Data("/Volumes/Project Files/Subfolder".utf8)
+precondition(connection.contains(folder))
+precondition(!connection.contains(Data("/Volumes/Project Files Archive".utf8)))
+precondition(!connection.matchesMount(at: "/Volumes/Another Share"))
+precondition(!connection.matchesMount(at: "/Volumes/Project Files/Subfolder"))
+precondition(connection.matchesMount(at: "/Volumes/Project Files/"))
+precondition(connection.address.url.absoluteString == "smb://nas.example.test/Project%20Files")
+
+connection = SMBPaneConnection(address: connection.address, mountPath: "/Volumes/Project Files-1")
+precondition(!connection.contains(folder))
+precondition(connection.contains(Data("/Volumes/Project Files-1".utf8)))
+
+print("SMB address, mount outcome, and reconnect checks passed")

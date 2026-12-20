@@ -43,7 +43,7 @@ private final class PaneModel: ObservableObject {
     private var publication: DispatchWorkItem?
     private var sorting: Task<Void, Never>?
     private let worker = ListingWorker()
-    @Published private var smbMount: (root: Data, host: String)?
+    @Published private var smbConnection: SMBPaneConnection?
 
     var navigation: PaneNavigation { tabState.navigation }
     var filenameFilter: String {
@@ -66,20 +66,25 @@ private final class PaneModel: ObservableObject {
     var selectedItems: [Item] {
         selection.isEmpty ? [] : items.filter { selection.contains($0.id) }
     }
-    var smbHost: String? {
-        guard let smbMount else { return nil }
-        let path = navigation.rawPath
-        return path == smbMount.root || path.starts(with: smbMount.root + Data([47])) ? smbMount.host : nil
+    var smbShare: SMBShareAddress? {
+        guard let smbConnection, smbConnection.contains(navigation.rawPath) else { return nil }
+        return smbConnection.address
     }
 
     init(path: Data) { tabState = PaneTabs(navigation: PaneNavigation(rawPath: path)); reload() }
     func open(_ path: String) { tabState.navigation.open(path); reload() }
-    func openSMBMount(_ path: String, host: String) {
-        smbMount = (Data(path.utf8), host)
+    func openSMBMount(_ path: String, address: SMBShareAddress) {
+        smbConnection = SMBPaneConnection(address: address, mountPath: path)
         open(path)
     }
-    func clearSMBMount(_ url: URL) {
-        if smbMount?.root == Data(url.path.utf8) { smbMount = nil }
+    func smbMountDidUnmount(_ url: URL) {
+        guard let smbConnection, smbConnection.matchesMount(at: url.path),
+              smbConnection.contains(navigation.rawPath) else { return }
+        resetListing()
+        worker.cancel()
+        waiting = false
+        loading = false
+        listingError = "The SMB share on \(smbConnection.address.host) was unmounted."
     }
     func open(rawPath: Data) { tabState.navigation.open(rawPath: rawPath); reload() }
     func restore(_ tabs: PaneTabs) { tabState = tabs; reload() }
@@ -128,20 +133,24 @@ private final class PaneModel: ObservableObject {
         worker.cancel()
     }
 
-    func reload() {
+    private func resetListing() {
         generation += 1
-        let request = generation
         sorting?.cancel()
         publication?.cancel()
         publication = nil
         unpublishedItems.removeAll()
-        loading = true
         error = nil
         listingError = nil
         rowOrder += 1
         items = []
         partialRecord = Data()
         selection = []
+    }
+
+    func reload() {
+        resetListing()
+        let request = generation
+        loading = true
         let executable = AdapterLocator.executable("pairfinder-list", override: "PAIRFINDER_LIST")
         waiting = worker.submit(executable: executable, rawPath: navigation.rawPath, onStart: { [weak self] in
             guard let self, self.generation == request else { return }
@@ -306,6 +315,7 @@ private struct ShellView: View {
         let id = UUID()
         let pane: Pane
         let generation: Int
+        let reconnecting: SMBShareAddress?
     }
     private struct SkillInspection: Identifiable {
         let review: SkillReview
@@ -488,7 +498,7 @@ private struct ShellView: View {
             Button("Google Drive…") { cloudBrowserOpen = true }
             Button("SSH…") { sshBrowserOpen = true }
             Button("SMB…") {
-                smbConnectRequest = SMBConnectRequest(pane: lastActive.active, generation: activeModel.generation)
+                smbConnectRequest = SMBConnectRequest(pane: lastActive.active, generation: activeModel.generation, reconnecting: nil)
             }
             Button("Exact Duplicates…") {
                 duplicateRequest = ExactDuplicatesRequest(root: activeModel.navigation.rawPath)
@@ -649,10 +659,10 @@ private struct ShellView: View {
             }))
         }
         .sheet(item: $smbConnectRequest) { request in
-            SMBConnectSheet(target: request.pane == .left ? "left" : "right") { path, host in
+            SMBConnectSheet(target: request.pane == .left ? "left" : "right", reconnecting: request.reconnecting) { path, address in
                 let model = request.pane == .left ? left : right
                 guard smbConnectRequest?.id == request.id, model.generation == request.generation else { return false }
-                if let host { model.openSMBMount(path, host: host) }
+                if let address { model.openSMBMount(path, address: address) }
                 else { model.open(path) }
                 return true
             }
@@ -742,8 +752,8 @@ private struct ShellView: View {
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)
             .receive(on: DispatchQueue.main)) { notification in
             guard let url = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
-            left.clearSMBMount(url)
-            right.clearSMBMount(url)
+            left.smbMountDidUnmount(url)
+            right.smbMountDidUnmount(url)
         }
         .onAppear {
             restoreTabSession()
@@ -1023,8 +1033,13 @@ private struct ShellView: View {
                 .accessibilityLabel("Filter \(title) pane by name")
                 .focused($filterFocus, equals: pane)
                 .padding(.horizontal, 8)
-            if let host = model.smbHost {
-                Label(host, systemImage: "network").font(.caption).padding(.horizontal, 8)
+            if let share = model.smbShare {
+                HStack {
+                    Label(share.host, systemImage: "network").font(.caption)
+                    Button("Reconnect…") {
+                        smbConnectRequest = SMBConnectRequest(pane: pane, generation: model.generation, reconnecting: share)
+                    }
+                }.padding(.horizontal, 8)
             }
             if model.loading { ProgressView(model.waiting ? "Waiting for previous listing to stop or finish…" : "Listing incomplete — loading…").padding(8) }
             if let error = model.error { Text(error).foregroundColor(.red).textSelection(.enabled).padding(8) }
@@ -1084,7 +1099,7 @@ private struct ShellView: View {
                 }
             }
         }
-        if selected.count > 1, !selected.contains(where: \.directory), model.smbHost == nil {
+        if selected.count > 1, !selected.contains(where: \.directory), model.smbShare == nil {
             menu.addAction("Review Photo Variants…", enabled: selected.count <= PhotoVariantReview.maximumFiles) {
                 photoVariantReview = PhotoVariantReviewRequest(files: selected.map(\.fileURL))
             }
