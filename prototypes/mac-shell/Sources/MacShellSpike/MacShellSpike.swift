@@ -9,6 +9,13 @@ private struct Item: Identifiable, Hashable {
     let path: Data
     let directory: Bool
     let name: String
+
+    var fileURL: URL {
+        let bytes = path.map { CChar(bitPattern: $0) } + [0]
+        return bytes.withUnsafeBufferPointer { buffer in
+            URL(fileURLWithFileSystemRepresentation: buffer.baseAddress!, isDirectory: directory, relativeTo: nil)
+        }
+    }
 }
 
 private final class PaneModel: ObservableObject {
@@ -34,12 +41,16 @@ private final class PaneModel: ObservableObject {
     }
     func activate() {
         guard let item = items.first(where: { $0.id == selection }) else { return }
+        activate(item)
+    }
+
+    func activate(_ item: Item) {
         if item.directory { open(rawPath: item.path) }
         else {
-            var bytes = item.path.map { CChar(bitPattern: $0) } + [0]
-            bytes.withUnsafeMutableBufferPointer { buffer in
-                guard let address = buffer.baseAddress else { return }
-                NSWorkspace.shared.open(URL(fileURLWithFileSystemRepresentation: address, isDirectory: false, relativeTo: nil))
+            NSWorkspace.shared.open(item.fileURL, configuration: .init()) { [weak self] _, failure in
+                if let failure {
+                    DispatchQueue.main.async { self?.error = failure.localizedDescription }
+                }
             }
         }
     }
@@ -96,6 +107,9 @@ private struct ShellView: View {
     @State private var previewOpen = false
     @State private var lastActive = PreviewPaneFocus()
     @State private var previewWorker = PreviewWorker()
+    @State private var purposeFolder: String?
+    @State private var compareOpen = false
+    @State private var openWithItem: Item?
 
     private var previewPath: Data? {
         let model = lastActive.active == .right ? right : left
@@ -114,6 +128,16 @@ private struct ShellView: View {
             }
         }
         .background(WindowReader { window = $0 })
+        .toolbar { Button("Compare") { compareOpen = true } }
+        .sheet(isPresented: $compareOpen) {
+            ComparisonSheet(leftPath: left.navigation.rawPath, rightPath: right.navigation.rawPath)
+        }
+        .sheet(item: $openWithItem) { item in
+            OpenWithSheet(file: item.fileURL, name: item.name)
+        }
+        .sheet(item: Binding(get: { purposeFolder.map(PurposeFolder.init) }, set: { purposeFolder = $0?.path })) { folder in
+            PurposeSheet(folder: folder.path)
+        }
         .onChange(of: focus) { lastActive.record($0) }
         .onAppear {
             focus = .left
@@ -171,6 +195,8 @@ private struct ShellView: View {
                 Button("Up") { model.up() }
                 Button("Volumes") { model.open("/Volumes") }
                 Button("Refresh") { model.reload() }
+                Button("Purpose") { purposeFolder = String(data: model.navigation.rawPath, encoding: .utf8) }
+                    .disabled(String(data: model.navigation.rawPath, encoding: .utf8) == nil)
             }.padding(.horizontal, 8)
             PathField(path: model.navigation.path, editablePath: String(data: model.navigation.rawPath, encoding: .utf8), onOpen: model.open).padding(.horizontal, 8)
             if model.loading { ProgressView(model.waiting ? "Waiting for previous listing to stop or finish…" : "Loading…").padding(8) }
@@ -183,6 +209,14 @@ private struct ShellView: View {
                 .tag(item.id)
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) { model.selection = item.id; model.activate() }
+                .contextMenu {
+                    Button("Open") { model.activate(item) }
+                    if !item.directory {
+                        Button("Open With…") { openWithItem = item }
+                    }
+                    Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.fileURL]) }
+                    ShareLink(item: item.fileURL)
+                }
             }
             .focused($focus, equals: pane)
             .accessibilityLabel("\(title) pane\(focus == pane ? ", active" : "")")

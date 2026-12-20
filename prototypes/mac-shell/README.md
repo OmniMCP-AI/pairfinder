@@ -5,7 +5,8 @@ the Rust listing core. It is not yet a release-ready application. From the
 repository root, build the adapter and run the shell:
 
 ```sh
-cargo build --bin pairfinder-list
+cargo build --bin pairfinder-list --bin pairfinder-purpose --bin pairfinder-compare
+cargo build --bin pairfinder-purpose
 swift run --package-path prototypes/mac-shell MacShellSpike
 ```
 
@@ -18,8 +19,29 @@ refresh the active pane. Double-click also opens a selection. Directory reads
 run outside the UI process; failures appear in the affected pane. A newer request
 supersedes a slower result. Filenames that cannot be represented as UTF-8 are
 shown in hexadecimal; their original bytes are retained for opening and history.
+
+Each pane's Purpose button opens the current folder's locally stored purpose.
+Save explicitly approves the text; Reset removes this folder's override and
+Forget removes assignments for this folder and its descendants. Purposes are
+stored in Application Support/PairFinder, outside the managed tree. The purpose
+adapter can be located with `PAIRFINDER_PURPOSE`. Purpose editing currently
+requires a UTF-8 folder path. This prototype does not connect purposes to a model
+or grant access to any folder.
+Forgetting the tree requires confirmation. If the selected folder contains the
+Application Support storage location, the shell rejects the choice before
+creating storage; the prototype does not yet offer another storage location.
 When the current path is not UTF-8, the path field displays its bytes in
 hexadecimal; type a normal path there to navigate to another location.
+
+Right-click a row to open it, choose a compatible macOS application for a file,
+reveal the item in Finder, or open the system share menu. The app chooser
+queries Launch Services and leaves the system default unchanged.
+
+Choose **Compare** in the window toolbar to compare the two open folders. The
+sheet shows metadata differences and any unavailable paths. Enable **Include
+subfolders** to recurse, and enter a timestamp tolerance in seconds if needed.
+File contents are unverified. Closing or cancelling the sheet cancels its
+comparison worker. Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 
 Space in a file pane toggles the preview beside the two panes. It follows the
 active pane's selection, shows file size and modification time, and uses the
