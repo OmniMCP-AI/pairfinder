@@ -35,21 +35,42 @@ struct FileAction: Identifiable {
     let source: Data?
     let destinationFolder: Data
     let initialName: Data
+    var sourceIdentity: FinderTransfer.FileIdentity? = nil
+
+    static func isValidName(_ leaf: Data) -> Bool {
+        !leaf.isEmpty && !leaf.contains(0) && !leaf.contains(47)
+            && leaf != Data(".".utf8) && leaf != Data("..".utf8)
+    }
+
+    static func display(_ path: Data) -> String {
+        String(data: path, encoding: .utf8)
+            ?? "[non-UTF-8: \(path.map { String(format: "%02x", $0) }.joined())]"
+    }
 
     func submit(
-        name: Data, keepBoth: Bool, recordUndo: Bool = false, on worker: ListingWorker,
+        name: Data, keepBoth: Bool, recordUndo: Bool = false, journal: URL? = nil, on worker: ListingWorker,
         completion: @escaping (Result<FileActionResult, Error>) -> Void
     ) {
         var arguments = [Data(kind.rawValue.utf8), Data((keepBoth ? "--keep-both" : "--skip").utf8)]
         if let source { arguments.append(source) }
         arguments.append(destination(named: name))
-        do {
-            try FileOperations.submit(worker: worker, arguments: arguments, withHistory: recordUndo) { result in
-                completion(Result { try JSONDecoder().decode(FileActionResult.self, from: result.get()) })
+        let perform = { [arguments] in
+            do {
+                if let sourceIdentity, let source,
+                   FinderTransfer.regularFileIdentity(at: source) != sourceIdentity {
+                    throw CocoaError(.fileReadNoSuchFile, userInfo: [
+                        NSLocalizedDescriptionKey: "The source is missing or was replaced since this batch opened."
+                    ])
+                }
+                try FileOperations.submit(worker: worker, arguments: arguments, withHistory: recordUndo, journal: journal) { result in
+                    completion(Result { try JSONDecoder().decode(FileActionResult.self, from: result.get()) })
+                }
+            } catch {
+                DispatchQueue.main.async { completion(.failure(error)) }
             }
-        } catch {
-            completion(.failure(error))
         }
+        if sourceIdentity == nil { perform() }
+        else { DispatchQueue.global(qos: .userInitiated).async { perform() } }
     }
 
     func destination(named name: Data) -> Data {
@@ -62,12 +83,12 @@ struct FileAction: Identifiable {
 
 enum FileOperations {
     static func submit(
-        worker: ListingWorker, arguments: [Data], withHistory: Bool = true,
+        worker: ListingWorker, arguments: [Data], withHistory: Bool = true, journal: URL? = nil,
         completion: @escaping (Result<Data, Error>) -> Void
     ) throws {
         let manager = FileManager.default
         let executable = AdapterLocator.executable("pairfinder-fileops", override: "PAIRFINDER_FILEOPS")
-        let journal = try journalURL()
+        let journal = try journal ?? journalURL()
         if withHistory {
             try manager.createDirectory(at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
         }
@@ -88,6 +109,9 @@ enum FileOperations {
 struct FileActionResult: Decodable {
     let status: String
     let path: String
+    let pathBytes: [UInt8]?
+
+    var displayPath: String { pathBytes.map { FileAction.display(Data($0)) } ?? path }
 }
 
 private struct ReplacementReview: Decodable {
@@ -125,21 +149,18 @@ struct FileActionSheet: View {
         name.map { Data($0.utf8) } ?? action.initialName
     }
 
-    private var validName: Bool {
-        !leaf.isEmpty && !leaf.contains(0) && !leaf.contains(47)
-            && leaf != Data(".".utf8) && leaf != Data("..".utf8)
-    }
+    private var validName: Bool { FileAction.isValidName(leaf) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(action.kind.title).font(.headline)
             if let source = action.source {
-                Text(display(source)).lineLimit(1).truncationMode(.middle)
+                Text(FileAction.display(source)).lineLimit(1).truncationMode(.middle)
             }
             Text("Destination folder").font(.caption)
-            Text(display(action.destinationFolder)).lineLimit(1).truncationMode(.middle)
+            Text(FileAction.display(action.destinationFolder)).lineLimit(1).truncationMode(.middle)
             TextField("Name", text: Binding(
-                get: { name ?? display(action.initialName) },
+                get: { name ?? FileAction.display(action.initialName) },
                 set: { name = $0 }
             ))
             .disabled(running || succeeded)
@@ -187,18 +208,13 @@ struct FileActionSheet: View {
             Button("Replace File", role: .destructive) { replace(preview) }
         } message: { preview in
             Text("""
-                Copy from \(display(Data(preview.sourceBytes)))
-                Replace \(display(Data(preview.destinationBytes)))
-                Save the original in \(display(Data(preview.recoveryBytes)))
+                Copy from \(FileAction.display(Data(preview.sourceBytes)))
+                Replace \(FileAction.display(Data(preview.destinationBytes)))
+                Save the original in \(FileAction.display(Data(preview.recoveryBytes)))
 
                 Recovery stays on this volume. Undo requires the original and an unchanged copy.
                 """)
         }
-    }
-
-    private func display(_ path: Data) -> String {
-        String(data: path, encoding: .utf8)
-            ?? "[non-UTF-8: \(path.map { String(format: "%02x", $0) }.joined())]"
     }
 
     private func reviewReplacement() {
@@ -247,7 +263,7 @@ struct FileActionSheet: View {
         refresh()
         do {
             let response = try result.get()
-            message = "\(response.status.capitalized) \(response.path)"
+            message = "\(response.status.capitalized) \(response.displayPath)"
             succeeded = response.status != "skipped"
         } catch {
             message = error.localizedDescription

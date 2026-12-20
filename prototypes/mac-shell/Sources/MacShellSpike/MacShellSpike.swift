@@ -293,6 +293,7 @@ private struct ShellView: View {
     @State private var recoveryRequest: RecoveryRequest?
     @State private var recoveryFolder: Data?
     @State private var fileAction: FileAction?
+    @State private var fileNameBatch: FileNameBatch?
     @State private var fileTransfer: FileTransfer?
     @State private var incomingTransfer: UUID?
     @State private var workspacesOpen = false
@@ -373,15 +374,24 @@ private struct ShellView: View {
             Button("Recovery") {
                 recoveryRequest = RecoveryRequest(selectedItems: activeModel.selectedItems.map(\.path))
             }
-            Button("New File") {
-                fileAction = FileAction(kind: .create, source: nil,
-                                        destinationFolder: activeModel.navigation.rawPath,
-                                        initialName: Data("Untitled".utf8))
-            }
-            Button("New Folder") {
-                fileAction = FileAction(kind: .createFolder, source: nil,
-                                        destinationFolder: activeModel.navigation.rawPath,
-                                        initialName: Data("Untitled Folder".utf8))
+            Menu("New") {
+                Button("New File…") {
+                    fileAction = FileAction(kind: .create, source: nil,
+                                            destinationFolder: activeModel.navigation.rawPath,
+                                            initialName: Data("Untitled".utf8))
+                }
+                Button("New Folder…") {
+                    fileAction = FileAction(kind: .createFolder, source: nil,
+                                            destinationFolder: activeModel.navigation.rawPath,
+                                            initialName: Data("Untitled Folder".utf8))
+                }
+                Divider()
+                Button("New Files…") {
+                    fileNameBatch = FileNameBatch(kind: .create, destination: activeModel.navigation.rawPath)
+                }
+                Button("New Folders…") {
+                    fileNameBatch = FileNameBatch(kind: .createFolder, destination: activeModel.navigation.rawPath)
+                }
             }
             Button("Paste Files") { paste(into: activeModel) }
             Button("Cold Storage…") {
@@ -515,6 +525,13 @@ private struct ShellView: View {
         }
         .sheet(item: $fileAction) { action in
             FileActionSheet(action: action, recoveryRoot: recoveryFolder) {
+                left.reload()
+                right.reload()
+                space.sample()
+            }
+        }
+        .sheet(item: $fileNameBatch) { request in
+            FileNameBatchSheet(request: request) {
                 left.reload()
                 right.reload()
                 space.sample()
@@ -783,12 +800,11 @@ private struct ShellView: View {
                         copy(selected, from: model)
                     }
                     Divider()
-                    Button("Rename…") {
-                        fileAction = FileAction(kind: .rename, source: item.path,
-                                                destinationFolder: model.navigation.rawPath,
-                                                initialName: item.rawName)
-                    }
                     if selected.count > 1 {
+                        Button("Rename \(selected.count) Files…") {
+                            renameFiles(selected, in: model)
+                        }
+                        .disabled(selected.contains { $0.directory })
                         Button("Copy \(selected.count) Items to Other Pane…") {
                             transfer(selected, to: destination, kind: .copy)
                         }
@@ -798,6 +814,11 @@ private struct ShellView: View {
                         }
                         .disabled(model.navigation.rawPath == destination)
                     } else {
+                        Button("Rename…") {
+                            fileAction = FileAction(kind: .rename, source: item.path,
+                                                    destinationFolder: model.navigation.rawPath,
+                                                    initialName: item.rawName)
+                        }
                         if !item.directory {
                             Button("Copy to Other Pane…") {
                                 fileAction = FileAction(kind: .copy, source: item.path,
@@ -824,6 +845,23 @@ private struct ShellView: View {
         .padding(.vertical, 8)
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(isFocused ? Color.accentColor : Color.clear, lineWidth: 3))
         .frame(minWidth: 250, maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func renameFiles(_ items: [Item], in model: PaneModel) {
+        let generation = model.generation
+        let destination = model.navigation.rawPath
+        let files = items.map { FinderTransfer.File(path: $0.path, name: $0.rawName) }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let request = FileNameBatch(kind: .rename, destination: destination, files: files)
+            DispatchQueue.main.async {
+                guard model.generation == generation, window?.attachedSheet == nil, fileNameBatch == nil else { return }
+                guard request.hasRegularSources else {
+                    model.error = "Batch rename requires accessible regular files."
+                    return
+                }
+                fileNameBatch = request
+            }
+        }
     }
 
     private func transfer(_ items: [Item], to destination: Data, kind: FileTransfer.Kind) {

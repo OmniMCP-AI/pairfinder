@@ -15,50 +15,78 @@ struct FileTransfer: Identifiable {
         self.kind = kind
     }
 
-    static func display(_ path: Data) -> String {
-        String(data: path, encoding: .utf8)
-            ?? "[non-UTF-8: \(path.map { String(format: "%02x", $0) }.joined())]"
+    var actions: [FileAction] {
+        files.map {
+            FileAction(kind: kind == .copy ? .copy : .move, source: $0.path,
+                       destinationFolder: destination, initialName: $0.name)
+        }
     }
 }
 
 @MainActor
-final class FileTransferBatch: ObservableObject {
+final class FileActionBatch: ObservableObject {
     enum Phase { case ready, running, stopping, finished }
 
     @Published private(set) var phase = Phase.ready
     @Published private(set) var messages: [String] = []
     private let worker = ListingWorker()
+    private let journal: URL?
 
-    func start(_ request: FileTransfer, keepBoth: Bool, recordUndo: Bool, onFinished: @escaping () -> Void) {
-        guard phase == .ready, !request.files.isEmpty else { return }
+    init(journal: URL? = nil) {
+        self.journal = journal
+    }
+
+    var isRunning: Bool { phase == .running || phase == .stopping }
+
+    func start(_ actions: [FileAction], keepBoth: Bool, recordUndo: Bool, onFinished: @escaping () -> Void) {
+        guard phase == .ready, !actions.isEmpty else { return }
         phase = .running
-        transfer(request, keepBoth: keepBoth, recordUndo: recordUndo, onFinished: onFinished)
+        process(actions, keepBoth: keepBoth, recordUndo: recordUndo, onFinished: onFinished)
     }
 
     func stopAfterCurrent() {
         if phase == .running { phase = .stopping }
     }
 
-    private func transfer(_ request: FileTransfer, keepBoth: Bool, recordUndo: Bool, onFinished: @escaping () -> Void) {
-        guard phase == .running, messages.count < request.files.count else {
+    private func process(_ actions: [FileAction], keepBoth: Bool, recordUndo: Bool, onFinished: @escaping () -> Void) {
+        guard phase == .running, messages.count < actions.count else {
             phase = .finished
             onFinished()
             return
         }
-        let file = request.files[messages.count]
-        let action = FileAction(kind: request.kind == .copy ? .copy : .move, source: file.path,
-                                destinationFolder: request.destination, initialName: file.name)
-        action.submit(name: file.name, keepBoth: keepBoth, recordUndo: recordUndo, on: worker) { result in
-            let name = FileTransfer.display(file.path)
+        let action = actions[messages.count]
+        action.submit(name: action.initialName, keepBoth: keepBoth, recordUndo: recordUndo, journal: journal, on: worker) { result in
+            let requested = FileAction.display(action.initialName)
+            let name = action.source.map { FileAction.display($0) } ?? requested
             switch result {
             case .success(let response):
-                self.messages.append("\(response.status.capitalized) \(name) → \(response.path)")
+                let status = action.kind == .rename && response.status == "moved" ? "Renamed" : response.status.capitalized
+                let item = action.source == nil ? response.displayPath : "\(name) → \(response.displayPath)"
+                self.messages.append("\(status) \(item)")
             case .failure(let error):
-                self.messages.append("\(name): \(error.localizedDescription)")
+                let item = action.kind == .rename ? "\(name) → \(requested)" : name
+                self.messages.append("\(item): \(error.localizedDescription)")
             }
             DispatchQueue.main.async {
-                self.transfer(request, keepBoth: keepBoth, recordUndo: recordUndo, onFinished: onFinished)
+                self.process(actions, keepBoth: keepBoth, recordUndo: recordUndo, onFinished: onFinished)
             }
+        }
+    }
+}
+
+struct FileActionBatchProgress: View {
+    @ObservedObject var batch: FileActionBatch
+    let total: Int
+
+    var body: some View {
+        if batch.isRunning {
+            ProgressView(value: Double(batch.messages.count), total: Double(total)) {
+                let current = min(total, batch.messages.count + 1)
+                Text(batch.phase == .stopping ? "Stopping after the current item…" : "Processing item \(current) of \(total)…")
+            }
+        } else if batch.phase == .finished {
+            let remaining = total - batch.messages.count
+            Text(remaining > 0 ? "Stopped. \(remaining) items were not processed." : "Processed all \(total) items. See results above.")
         }
     }
 }
@@ -69,9 +97,7 @@ struct FileTransferSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var keepBoth = false
     @State private var recordUndo = true
-    @StateObject private var batch = FileTransferBatch()
-
-    private var running: Bool { batch.phase == .running || batch.phase == .stopping }
+    @StateObject private var batch = FileActionBatch()
 
     private var undoDetail: String {
         guard recordUndo else { return "PairFinder cannot undo these changes." }
@@ -85,11 +111,11 @@ struct FileTransferSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("\(request.kind.rawValue) \(request.files.count) \(request.files.count == 1 ? "item" : "items")").font(.headline)
             Text("Destination folder").font(.caption)
-            Text(FileTransfer.display(request.destination)).textSelection(.enabled)
+            Text(FileAction.display(request.destination)).textSelection(.enabled)
             List {
                 if batch.messages.isEmpty {
                     ForEach(request.files.indices, id: \.self) { index in
-                        Text(FileTransfer.display(request.files[index].path))
+                        Text(FileAction.display(request.files[index].path))
                     }
                 } else {
                     ForEach(batch.messages.indices, id: \.self) { index in
@@ -106,17 +132,10 @@ struct FileTransferSheet: View {
             Toggle("Record undo for regular files", isOn: $recordUndo)
                 .disabled(batch.phase != .ready)
             Text(undoDetail).foregroundStyle(.secondary)
-            if running {
-                ProgressView(value: Double(batch.messages.count), total: Double(request.files.count)) {
-                    Text(batch.phase == .stopping ? "Stopping after the current item…" : "Processing item \(batch.messages.count + 1) of \(request.files.count)…")
-                }
-            } else if batch.phase == .finished {
-                let remaining = request.files.count - batch.messages.count
-                Text(remaining > 0 ? "Stopped. \(remaining) items were not processed." : "Processed all \(request.files.count) items. See results above.")
-            }
+            FileActionBatchProgress(batch: batch, total: request.files.count)
             HStack {
                 Spacer()
-                if running {
+                if batch.isRunning {
                     Button("Stop After Current", action: batch.stopAfterCurrent)
                         .keyboardShortcut(.cancelAction)
                         .disabled(batch.phase == .stopping)
@@ -126,7 +145,7 @@ struct FileTransferSheet: View {
                 }
                 if batch.phase == .ready {
                     Button(request.kind.rawValue) {
-                        batch.start(request, keepBoth: keepBoth, recordUndo: recordUndo, onFinished: refresh)
+                        batch.start(request.actions, keepBoth: keepBoth, recordUndo: recordUndo, onFinished: refresh)
                     }
                     .keyboardShortcut(.defaultAction)
                 }
@@ -134,7 +153,7 @@ struct FileTransferSheet: View {
         }
         .padding(16)
         .frame(width: 500)
-        .interactiveDismissDisabled(running)
+        .interactiveDismissDisabled(batch.isRunning)
         .onDisappear(perform: batch.stopAfterCurrent)
     }
 }

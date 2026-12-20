@@ -51,7 +51,7 @@ jobs:
           TMPDIR="$check_dir" "$check_dir/video-check"
           swiftc -target "$target" -parse-as-library -I "$check_dir" -L "$check_dir" -lPaneNavigation \
             -Xlinker -rpath -Xlinker "$check_dir" \
-            prototypes/mac-shell/Sources/MacShellSpike/{FileActionSheet,FileTransferSheet,FinderTransfer,PaneServicesResponder}.swift \
+            prototypes/mac-shell/Sources/MacShellSpike/{FileActionSheet,FileNameBatchSheet,FileTransferSheet,FinderTransfer,PaneServicesResponder}.swift \
             prototypes/mac-shell/Checks/Finder/main.swift -o "$check_dir/finder-check"
           TMPDIR="$check_dir" "$check_dir/finder-check"
           swiftc -target "$target" -parse-as-library -I "$check_dir" -L "$check_dir" -lPaneNavigation \
