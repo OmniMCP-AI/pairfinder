@@ -104,8 +104,11 @@ struct AlignedImageOverlay: View {
         .clipped()
         .accessibilityLabel("Centered overlay of the selected images")
         Slider(value: $opacity, in: 0...1) { Text("Right image opacity") }
+            .accessibilityLabel("Right image opacity")
         Slider(value: $horizontalOffset, in: -120...120) { Text("Horizontal alignment") }
+            .accessibilityLabel("Horizontal alignment")
         Slider(value: $verticalOffset, in: -120...120) { Text("Vertical alignment") }
+            .accessibilityLabel("Vertical alignment")
         Button("Reset Alignment") {
             horizontalOffset = 0
             verticalOffset = 0
