@@ -27,7 +27,7 @@ private struct RecoveryRequest: Identifiable {
 private final class PaneModel: ObservableObject {
     @Published var navigation: PaneNavigation
     @Published var items: [Item] = []
-    @Published var selection: String?
+    @Published var selection: Set<String> = []
     @Published var error: String?
     @Published var loading = false
     @Published var waiting = false
@@ -35,6 +35,9 @@ private final class PaneModel: ObservableObject {
     private var partialRecord = Data()
     private var sorting: Task<Void, Never>?
     private let worker = ListingWorker()
+
+    var selectedItem: Item? { items.first { selection.contains($0.id) } }
+    var selectedItems: [Item] { items.filter { selection.contains($0.id) } }
 
     init(path: String) { navigation = PaneNavigation(path: path); reload() }
     func open(_ path: String) { navigation.open(path); reload() }
@@ -48,7 +51,7 @@ private final class PaneModel: ObservableObject {
         open(rawPath: Data(path.prefix(max(1, slash))))
     }
     func activate() {
-        guard let item = items.first(where: { $0.id == selection }) else { return }
+        guard selection.count == 1, let item = selectedItem else { return }
         activate(item)
     }
 
@@ -77,7 +80,7 @@ private final class PaneModel: ObservableObject {
         error = nil
         items = []
         partialRecord = Data()
-        selection = nil
+        selection = []
         let executable = ProcessInfo.processInfo.environment["PAIRFINDER_LIST"]
             ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
                 .appendingPathComponent("target/debug/pairfinder-list").path
@@ -153,16 +156,16 @@ private struct ShellView: View {
     @State private var openWithItem: Item?
     @State private var recoveryRequest: RecoveryRequest?
     @State private var fileAction: FileAction?
+    @State private var finderCopy: FinderCopy?
+    @State private var incomingTransfer = UUID()
 
-    private var previewPath: Data? {
-        let model = lastActive.active == .right ? right : left
-        return model.items.first(where: { $0.id == model.selection })?.path
-    }
+    private var activeModel: PaneModel { lastActive.active == .right ? right : left }
+    private var previewPath: Data? { activeModel.selectedItem?.path }
 
     private var selectedFiles: (left: Item, right: Item)? {
-        guard let leftID = left.selection, let rightID = right.selection,
-              let leftFile = left.items.first(where: { $0.id == leftID && !$0.directory }),
-              let rightFile = right.items.first(where: { $0.id == rightID && !$0.directory })
+        guard left.selection.count == 1, right.selection.count == 1,
+              let leftFile = left.selectedItem, !leftFile.directory,
+              let rightFile = right.selectedItem, !rightFile.directory
         else { return nil }
         return (leftFile, rightFile)
     }
@@ -182,16 +185,15 @@ private struct ShellView: View {
         .toolbar {
             Button("Compare") { compareOpen = true }
             Button("Recovery") {
-                let active = lastActive.active == .right ? right : left
-                let path = active.items.first { $0.id == active.selection && !$0.directory }?.path
-                recoveryRequest = RecoveryRequest(selectedFile: path)
+                let item = activeModel.selection.count == 1 ? activeModel.selectedItem : nil
+                recoveryRequest = RecoveryRequest(selectedFile: item.flatMap { $0.directory ? nil : $0.path })
             }
             Button("New File") {
-                let active = lastActive.active == .right ? right : left
                 fileAction = FileAction(kind: .create, source: nil,
-                                        destinationFolder: active.navigation.rawPath,
+                                        destinationFolder: activeModel.navigation.rawPath,
                                         initialName: Data("Untitled".utf8))
             }
+            Button("Paste Files") { paste(into: activeModel) }
             Button("Text Diff…") {
                 guard let files = selectedFiles else { return }
                 textDiffRequest = TextDiffRequest(
@@ -228,6 +230,12 @@ private struct ShellView: View {
                 right.reload()
             }
         }
+        .sheet(item: $finderCopy) { request in
+            FinderCopySheet(request: request) {
+                left.reload()
+                right.reload()
+            }
+        }
         .sheet(item: Binding(get: { purposeFolder.map(PurposeFolder.init) }, set: { purposeFolder = $0?.path })) { folder in
             PurposeSheet(folder: folder.path)
         }
@@ -248,6 +256,11 @@ private struct ShellView: View {
                 }
                 if event.keyCode == 36 { model.activate(); return nil }
                 if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
+                    switch event.charactersIgnoringModifiers?.lowercased() {
+                    case "c": copy(model.selectedItems, from: model); return nil
+                    case "v": paste(into: model); return nil
+                    default: break
+                    }
                     switch event.keyCode {
                     case 123: model.back(); return nil
                     case 124: model.forward(); return nil
@@ -263,11 +276,57 @@ private struct ShellView: View {
         .onDisappear {
             if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
             keyMonitor = nil
+            incomingTransfer = UUID()
             left.stop()
             right.stop()
             previewWorker.cancel()
             textDiffWorker.cancel()
         }
+    }
+
+    private func copy(_ items: [Item], from model: PaneModel) {
+        guard !items.isEmpty else { return }
+        if !FinderTransfer.write(items.map(\.fileURL), to: .general) {
+            model.error = "Unable to copy the selected files to the clipboard."
+        }
+    }
+
+    private func paste(into model: PaneModel) {
+        receive(into: model, openFolder: false) { completion in
+            completion(FinderTransfer.read(from: .general))
+        }
+    }
+
+    @discardableResult
+    private func receive(
+        into model: PaneModel, openFolder: Bool,
+        read: (@escaping ([URL]) -> Void) -> Void
+    ) -> Bool {
+        guard window?.attachedSheet == nil, finderCopy == nil else { return false }
+        let token = UUID()
+        incomingTransfer = token
+        let destination = model.navigation.rawPath
+        read { urls in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let input = Result { try FinderTransfer.prepare(urls, openFolder: openFolder) }
+                DispatchQueue.main.async {
+                    guard incomingTransfer == token, model.navigation.rawPath == destination,
+                          window?.attachedSheet == nil, finderCopy == nil else { return }
+                    switch input {
+                    case .success(.folder(let path)):
+                        let target: Pane = model === left ? .left : .right
+                        lastActive.record(target)
+                        focus = target
+                        model.open(rawPath: path)
+                    case .success(.files(let files)):
+                        finderCopy = FinderCopy(files: files, destination: destination)
+                    case .failure(let error):
+                        model.error = error.localizedDescription
+                    }
+                }
+            }
+        }
+        return true
     }
 
     private static func isPaneResponder(_ responder: NSResponder?) -> Bool {
@@ -302,7 +361,8 @@ private struct ShellView: View {
                 }
                 .tag(item.id)
                 .contentShape(Rectangle())
-                .onTapGesture(count: 2) { model.selection = item.id; model.activate() }
+                .onTapGesture(count: 2) { model.selection = [item.id]; model.activate(item) }
+                .onDrag { FinderTransfer.dragProvider(for: item.fileURL) }
                 .contextMenu {
                     Button("Open") { model.activate(item) }
                     if !item.directory {
@@ -310,6 +370,9 @@ private struct ShellView: View {
                     }
                     Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.fileURL]) }
                     ShareLink(item: item.fileURL)
+                    Button("Copy") {
+                        copy(model.selection.contains(item.id) ? model.selectedItems : [item], from: model)
+                    }
                     Divider()
                     Button("Rename…") {
                         fileAction = FileAction(kind: .rename, source: item.path,
@@ -332,12 +395,29 @@ private struct ShellView: View {
                     }
                 }
             }
+            .onDrop(of: [.fileURL], delegate: FinderDropTarget { providers in
+                receive(into: model, openFolder: true) { completion in
+                    FinderTransfer.readDrop(providers, completion: completion)
+                }
+            })
             .focused($focus, equals: pane)
             .accessibilityLabel("\(title) pane\(focus == pane ? ", active" : "")")
         }
         .padding(.vertical, 8)
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(focus == pane ? Color.accentColor : Color.clear, lineWidth: 3))
         .frame(minWidth: 250, maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct FinderDropTarget: DropDelegate {
+    let receive: ([NSItemProvider]) -> Bool
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .copy) }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let providers = info.itemProviders(for: [.fileURL])
+        guard !providers.isEmpty else { return false }
+        return receive(providers)
     }
 }
 

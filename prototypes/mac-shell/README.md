@@ -43,6 +43,18 @@ at a time, and these actions have no journal or undo. Copies support regular
 files, and moves and renames require a filesystem with exclusive rename.
 Set `PAIRFINDER_FILEOPS` to use a custom adapter path.
 
+Use Command-C in a file pane or **Copy** from the row menu to put native file URLs
+on the clipboard. Shift-click or Command-click to select several rows for copying.
+Drag a row out of the pane to provide its file URL to the receiving app.
+
+Use Command-V or **Paste Files** with the receiving pane active. Dropping regular
+files on a pane opens the same review sheet, with the sources and receiving folder.
+Choose **Skip** or **Keep both** for conflicts, then **Copy** to start or **Cancel**
+to close the review. A drop with a single folder opens it in the receiving pane.
+PairFinder's incoming transfers support copies of regular files, with no replacement
+or undo available in this prototype. A batch with a folder or unavailable item is
+rejected before copying.
+
 Choose **Compare** in the window toolbar to compare the two open folders. The
 sheet shows metadata differences and any unavailable paths. Enable **Include
 subfolders** to recurse, and enter a timestamp tolerance in seconds if needed.
@@ -106,8 +118,7 @@ subprocess. When superseded or the window closes, it receives SIGKILL
 and the worker waits to reap it. If the operating system cannot terminate a
 process stuck in filesystem I/O, that pane waits for it before starting the most
 recent request; the other pane remains usable.
-The shell still needs batch operations, undo, Finder Services, and clipboard and
-drag-and-drop integration.
+The shell still needs undo, Finder Services, folder copies and incoming drag moves.
 
 After the direct listing process exits, the worker drains currently available
 output without waiting for descendants to close inherited pipes. It stops after
@@ -161,8 +172,11 @@ cannot be met. Their licensing and distribution implications would need review.
   navigation; check rapid selection, focus moving into preview, restoring pane
   widths, unsupported formats and a disconnected share. Investigate the AppKit
   warnings. Exercise input methods.
-- Implement and test real Finder clipboard and drag-and-drop in both directions,
-  including modifiers and drop conflicts; test dragging a file into an attachment field.
+- Test Finder clipboard and drag-and-drop in both directions in a live macOS session.
+  Exercise selection, modifiers, drop conflicts, cancelling the review and dragging
+  a file into an attachment field. The `Checks/Finder` fixture uses a private native
+  pasteboard and AppKit drag providers and verifies the file-operations adapter's
+  Skip and Keep Both results. Undo and move-modifier support remain open.
 - Test Open With and document any missing native capability. Record actual
   findings and tradeoffs before a human accepts the shell decision.
 
