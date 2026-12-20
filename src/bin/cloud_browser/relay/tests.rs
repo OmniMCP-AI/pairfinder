@@ -70,7 +70,7 @@ backend:query)
     esac
     row=$(printf '{{"id":"%s","name":"{NAME}","mimeType":"text/plain","parents":["%s"],"size":"5","sha256Checksum":"%s","properties":{{"pairfinder-relay-id":"%s"}}}}' "$object_id" "$parent" "$digest" "$marker")
     if [ "$mode" = duplicate ]; then
-        printf '[%s,%s]' "$row" "$row"
+        printf '[%s,{{"id":"concurrent-id","name":"{NAME}","mimeType":"text/plain","parents":["reports-id"]}}]' "$row"
     else
         printf '[%s]' "$row"
     fi
@@ -88,6 +88,10 @@ copyto:*)
     collision|native-document|revoked) touch invalid-write; exit 1 ;;
     interrupted) exit 1 ;;
     waiting)
+        if [ -f upload-pid ]; then
+            touch concurrent-write
+            exit 1
+        fi
         printf '%s' "$2" > staged-path
         printf '%s' "$$" > upload-pid
         exec /bin/sleep 15
@@ -189,6 +193,7 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
         let error = fixture.bridge.request(&upload).await.unwrap_err();
         match mode {
             "collision" => assert!(error.contains("already exists")),
+            "duplicate" => assert!(error.contains("more than one match"), "{error}"),
             "revoked" => assert!(error.contains("access")),
             _ => assert!(error.contains("could not be confirmed")),
         }
@@ -200,12 +205,21 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
 
     fixture.prepare("waiting");
     let pid_file = fixture.directory.path().join("upload-pid");
+    let mut second = Bridge {
+        executable: fixture.bridge.executable.clone(),
+        source_fixture: fixture.bridge.source_fixture.clone(),
+        terminate: signal(SignalKind::terminate()).unwrap(),
+        interrupt: signal(SignalKind::interrupt()).unwrap(),
+    };
     let send_cancellation = async {
         loop {
             if let Some(pid) = fs::read_to_string(&pid_file)
                 .ok()
                 .and_then(|pid| pid.parse::<i32>().ok())
             {
+                let error = second.request(&upload).await.unwrap_err();
+                assert!(error.contains("already being sent"), "{error}");
+                assert!(!fixture.directory.path().join("concurrent-write").exists());
                 assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
                 break pid;
             }
@@ -222,4 +236,10 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     let staged = fs::read_to_string(fixture.directory.path().join("staged-path")).unwrap();
     assert!(!Path::new(&staged).parent().unwrap().exists());
     assert_eq!(fs::read(&fixture.source).unwrap(), b"hello");
+
+    fixture.prepare("");
+    assert_eq!(
+        fixture.bridge.request(&upload).await.unwrap(),
+        json!({"uploaded": NAME})
+    );
 }
