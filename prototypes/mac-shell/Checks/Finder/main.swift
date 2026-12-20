@@ -1,6 +1,5 @@
 import AppKit
 import PaneNavigation
-import UniformTypeIdentifiers
 
 @main
 struct FinderChecks {
@@ -37,14 +36,17 @@ struct FinderChecks {
         pasteboard.setString(file.path, forType: .string)
         precondition(FinderTransfer.read(from: pasteboard).isEmpty)
 
-        let provider = FinderTransfer.dragProvider(for: file)
-        precondition(provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier))
-        let urls = await readDrop([provider, FinderTransfer.dragProvider(for: second)])
+        pasteboard.clearContents()
+        precondition(pasteboard.writeObjects([file as NSURL, second as NSURL]))
+        let urls = FinderTransfer.readDrop(from: pasteboard)
         precondition(urls.map(\.lastPathComponent) == [file, second].map(\.lastPathComponent))
-        let malformedDrop = await readDrop([provider, NSItemProvider(object: "text" as NSString)])
-        precondition(malformedDrop.isEmpty)
+        pasteboard.clearContents()
+        precondition(pasteboard.writeObjects([file as NSURL, "text" as NSString]))
+        precondition(FinderTransfer.readDrop(from: pasteboard).isEmpty)
 
-        let folderDrop = await readDrop([FinderTransfer.dragProvider(for: destination)])
+        pasteboard.clearContents()
+        precondition(pasteboard.writeObjects([destination as NSURL]))
+        let folderDrop = FinderTransfer.readDrop(from: pasteboard)
         guard case .folder(let opened) = try FinderTransfer.prepare(folderDrop, openFolder: true) else {
             preconditionFailure("A single folder drop should navigate")
         }
@@ -117,12 +119,6 @@ struct FinderChecks {
     private static func path(_ url: URL) -> Data {
         url.withUnsafeFileSystemRepresentation { bytes in
             Data(bytes: bytes!, count: strlen(bytes!))
-        }
-    }
-
-    private static func readDrop(_ providers: [NSItemProvider]) async -> [URL] {
-        await withCheckedContinuation { continuation in
-            FinderTransfer.readDrop(providers) { continuation.resume(returning: $0) }
         }
     }
 

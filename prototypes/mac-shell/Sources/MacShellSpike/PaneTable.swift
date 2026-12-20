@@ -185,7 +185,7 @@ struct PaneTable: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
                        dropOperation: NSTableView.DropOperation) -> Bool {
-            let urls = FinderTransfer.read(from: info.draggingPasteboard)
+            let urls = FinderTransfer.readDrop(from: info.draggingPasteboard)
             return !urls.isEmpty && view.onDrop(urls)
         }
     }

@@ -757,7 +757,7 @@ cannot be met. Their licensing and distribution implications would need review.
 - Test Finder clipboard and drag-and-drop in both directions in a live macOS session.
   Exercise selection, modifiers, drop conflicts, cancelling the review and dragging
   a file into an attachment field. The `Checks/Finder` fixture uses a private native
-  pasteboard and AppKit drag providers and verifies the file-operations adapter's
+  pasteboard and native AppKit drag URL representations and verifies the file-operations adapter's
   Skip and Keep Both results. Undo and move-modifier support remain open.
 - Test Open With and document any missing native capability. Record actual
   findings and tradeoffs before a human accepts the shell decision.

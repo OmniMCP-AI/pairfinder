@@ -1,5 +1,4 @@
 import AppKit
-import UniformTypeIdentifiers
 
 enum FinderTransfer {
     struct File: Sendable {
@@ -42,30 +41,10 @@ enum FinderTransfer {
         return urls as? [URL] ?? []
     }
 
-    static func dragProvider(for url: URL) -> NSItemProvider {
-        NSItemProvider(object: url as NSURL)
-    }
-
-    static func readDrop(_ providers: [NSItemProvider], completion: @escaping ([URL]) -> Void) {
-        let group = DispatchGroup()
-        let delivery = DispatchQueue(label: "pairfinder.drop")
-        var urls = [URL?](repeating: nil, count: providers.count)
-        for (index, provider) in providers.enumerated() {
-            group.enter()
-            provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
-                let url = data.flatMap { String(data: $0, encoding: .utf8) }.flatMap { URL(string: $0) }
-                delivery.async {
-                    urls[index] = url
-                    group.leave()
-                }
-            }
-        }
-        group.notify(queue: delivery) {
-            let received = urls.compactMap { $0 }
-            DispatchQueue.main.async {
-                completion(received.count == providers.count ? received : [])
-            }
-        }
+    static func readDrop(from pasteboard: NSPasteboard) -> [URL] {
+        guard let items = pasteboard.pasteboardItems, items.allSatisfy({ $0.types.contains(.fileURL) }) else { return [] }
+        let urls = read(from: pasteboard)
+        return urls.count == items.count ? urls : []
     }
 
     static func prepare(_ urls: [URL], openFolder: Bool) throws -> Input {
