@@ -90,10 +90,10 @@ async fn openssh_uses_configured_identity_and_requires_a_known_host() {
         ),
     )
     .unwrap();
-    let command = ssh_command("pairfinder-fixture").unwrap();
+    let command = ssh_command("pairfinder-fixture", None).unwrap();
     let output = Command::new(command.as_std().get_program())
         .args(["-G", "-F"])
-        .arg(config)
+        .arg(&config)
         .args(command.as_std().get_args())
         .output()
         .await
@@ -130,8 +130,25 @@ async fn openssh_uses_configured_identity_and_requires_a_known_host() {
         );
     }
     assert!(!effective.contains("remotecommand pwd"));
-    assert!(ssh_command("-oProxyCommand=anything").is_err());
-    assert!(ssh_command("other@host").is_err());
+    assert!(ssh_command("-oProxyCommand=anything", None).is_err());
+    assert!(ssh_command("other@host", None).is_err());
+    let command = ssh_command("pairfinder-fixture", Some("reviewed-account")).unwrap();
+    let output = Command::new(command.as_std().get_program())
+        .args(["-G", "-F"])
+        .arg(&config)
+        .args(command.as_std().get_args())
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "OpenSSH rejected the explicit account"
+    );
+    assert!(String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .any(|line| line == "user reviewed-account"));
+    assert!(ssh_command("pairfinder-fixture", Some("-invalid")).is_err());
 }
 
 #[cfg(target_os = "macos")]

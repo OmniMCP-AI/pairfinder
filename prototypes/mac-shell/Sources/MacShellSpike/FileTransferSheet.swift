@@ -8,11 +8,13 @@ struct FileTransfer: Identifiable {
     let files: [FinderTransfer.File]
     let destination: Data
     let kind: Kind
+    let reviewDirection: String?
 
-    init(files: [FinderTransfer.File], destination: Data, kind: Kind = .copy) {
+    init(files: [FinderTransfer.File], destination: Data, kind: Kind = .copy, reviewDirection: String? = nil) {
         self.files = files
         self.destination = destination
         self.kind = kind
+        self.reviewDirection = reviewDirection
     }
 
     var actions: [FileAction] {
@@ -110,7 +112,11 @@ struct FileTransferSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("\(request.kind.rawValue) \(request.files.count) \(request.files.count == 1 ? "item" : "items")").font(.headline)
-            Text("Destination folder").font(.caption)
+            if let direction = request.reviewDirection {
+                Text(direction).font(.caption)
+            } else {
+                Text("Destination folder").font(.caption)
+            }
             Text(FileAction.display(request.destination)).textSelection(.enabled)
             List {
                 if batch.messages.isEmpty {

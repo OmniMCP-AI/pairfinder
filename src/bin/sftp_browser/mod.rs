@@ -88,33 +88,49 @@ struct DownloadRequest {
 
 #[tokio::main(flavor = "current_thread")]
 pub(super) async fn run() {
-    let mut args = std::env::args_os().skip(1);
-    let alias = args.next();
-    let result = match alias.as_deref().and_then(OsStr::to_str) {
-        Some(alias) if args.next().is_none() => match ssh_command(alias) {
-            Ok(command) => run_session(command).await,
-            Err(error) => Err(error),
-        },
-        _ => Err("Enter one OpenSSH host alias."),
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let result = match args.as_slice() {
+        [alias] => run_for_login(alias, None).await,
+        [alias, account] => run_for_login(alias, Some(account)).await,
+        _ => Err("Enter one OpenSSH host alias and an optional account."),
     };
     if let Err(message) = result {
         let _ = send(Reply::Error(message));
     }
 }
 
-fn ssh_command(alias: &str) -> Result<Command, &'static str> {
-    if alias.is_empty()
-        || alias.len() > 255
-        || alias.starts_with('-')
-        || !alias
+async fn run_for_login(alias: &OsStr, account: Option<&OsStr>) -> Result<(), &'static str> {
+    let alias = alias.to_str().ok_or("The OpenSSH host alias is invalid.")?;
+    let account = account
+        .map(|value| value.to_str().ok_or("The OpenSSH account is invalid."))
+        .transpose()?;
+    run_session(ssh_command(alias, account)?).await
+}
+
+fn valid_login_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.starts_with('-')
+        && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-    {
+}
+
+fn ssh_command(alias: &str, account: Option<&str>) -> Result<Command, &'static str> {
+    if !valid_login_name(alias) {
         return Err(
             "Use an OpenSSH host alias containing letters, numbers, dots, underscores or hyphens.",
         );
     }
+    if account.is_some_and(|name| !valid_login_name(name)) {
+        return Err(
+            "Use an OpenSSH account containing letters, numbers, dots, underscores or hyphens.",
+        );
+    }
     let mut command = Command::new("/usr/bin/ssh");
+    if let Some(account) = account {
+        command.args(["-l", account]);
+    }
     command.args([
         "-T",
         "-s",

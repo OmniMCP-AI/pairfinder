@@ -14,7 +14,7 @@ struct DesktopFolderRequest: Codable, Hashable, Sendable {
         right = folders.count == 2 ? folders[1] : nil
     }
 
-    private static func folderPath(_ url: URL) throws -> Data {
+    static func folderPath(_ url: URL) throws -> Data {
         guard url.isFileURL, [nil, "", "localhost"].contains(url.host),
               url.user == nil, url.password == nil, url.port == nil, url.query == nil, url.fragment == nil,
               !url.path.utf8.contains(0), !url.absoluteString.contains("%00"),

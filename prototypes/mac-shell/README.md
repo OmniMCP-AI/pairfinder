@@ -350,6 +350,22 @@ scan date on this Mac. **Clear Scan History** removes the saved baselines.
 Set `PAIRFINDER_DISK_USAGE` to use a custom adapter path. The adapter reads
 one tree per request and streams results.
 
+In a file pane, choose **Send To → Manage Destinations…** to save a local
+folder or an SSH folder. SSH destinations use an OpenSSH host alias, a remote
+account and an absolute remote folder. Choose a saved destination from a
+selection’s **Send To** menu. Local copies use the standard transfer review.
+For SSH, explicitly connect, then review and confirm each file. PairFinder uses
+the configured trusted host and stages each upload before it publishes the file.
+It skips conflicts and follows the remote filesystem’s access and capacity
+limits. Canceling the connection stops the current upload and leaves source
+files in place.
+
+The terminal button in a file pane opens macOS Terminal at that pane’s folder.
+A mounted SMB folder opens in a local shell on this Mac. For an external
+folder-open request, use `open -a /path/to/PairFinder.app /path/to/folder` or
+pass two folders to compare. PairFinder accepts local folder URLs through the
+macOS open event.
+
 Choose **SSH…**, enter an existing OpenSSH host alias and choose **Connect**.
 The browser starts in the remote login directory. Select a folder to open it, or
 use **Up** and **Refresh**. OpenSSH uses the configured account, identity, agent

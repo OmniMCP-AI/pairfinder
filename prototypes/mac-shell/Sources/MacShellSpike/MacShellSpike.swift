@@ -281,6 +281,9 @@ private struct ShellView: View {
     @State private var cleaningHistoryOpen = false
     @State private var compareOpen = false
     @State private var sshBrowserOpen = false
+    @State private var sshSendRequest: SSHSendRequest?
+    @State private var sendToDestinationsOpen = false
+    @AppStorage("PairFinder.sendToDestinations") private var storedSendToDestinations = Data()
     @State private var smbConnectRequest: SMBConnectRequest?
     @State private var duplicateRequest: ExactDuplicatesRequest?
     @State private var archiveRequest: ColdStorageRequest?
@@ -310,6 +313,9 @@ private struct ShellView: View {
 
     private var activeModel: PaneModel { lastActive.active == .right ? right : left }
     private var previewPath: Data? { activeModel.selectedItem?.path }
+    private var sendToDestinations: [SendToDestination] {
+        (try? JSONDecoder().decode([SendToDestination].self, from: storedSendToDestinations)) ?? []
+    }
 
     private var selectedFiles: (left: Item, right: Item)? {
         guard left.selection.count == 1, right.selection.count == 1,
@@ -485,6 +491,14 @@ private struct ShellView: View {
                 right.reload()
                 space.sample()
             }
+        }
+        .sheet(item: $sshSendRequest) { request in
+            SSHBrowserSheet(localFolder: request.localFolder, recoveryFolder: recoveryFolder, sendRequest: request) {}
+        }
+        .sheet(isPresented: $sendToDestinationsOpen) {
+            SendToDestinationsSheet(destinations: Binding(get: { sendToDestinations }, set: {
+                if let encoded = try? JSONEncoder().encode($0) { storedSendToDestinations = encoded }
+            }))
         }
         .sheet(item: $smbConnectRequest) { request in
             SMBConnectSheet(target: request.pane == .left ? "left" : "right") { path, host in
@@ -745,6 +759,13 @@ private struct ShellView: View {
                 Button("Forward") { model.forward() }.disabled(!model.navigation.canGoForward)
                 Button("Up") { model.up() }
                 Button("Volumes") { model.open("/Volumes") }
+                Button {
+                    openTerminal(in: model)
+                } label: {
+                    Image(systemName: "terminal")
+                }
+                .accessibilityLabel("Open Local Terminal in \(title) Pane")
+                .help("Open Terminal on this Mac at this pane’s folder")
                 Button("Refresh") { model.reload() }
                 Button("Purpose") { purposeFolder = String(data: model.navigation.rawPath, encoding: .utf8) }
                     .disabled(String(data: model.navigation.rawPath, encoding: .utf8) == nil)
@@ -814,11 +835,22 @@ private struct ShellView: View {
         menu.addAction("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting(selected.map(\.fileURL)) }
         menu.addAction("Share…") { share(selected.map(\.fileURL)) }
         menu.addAction("Copy") { copy(selected, from: model) }
+        let regularFiles = !selected.contains(where: \.directory)
+        menu.addSubmenu("Send To") { submenu in
+            for destination in sendToDestinations {
+                let enabled: Bool
+                switch destination {
+                case .local: enabled = true
+                case .ssh: enabled = regularFiles
+                }
+                submenu.addAction(destination.menuTitle, enabled: enabled) { send(selected, from: model, to: destination) }
+            }
+            submenu.addAction("Manage Destinations…") { sendToDestinationsOpen = true }
+        }
         menu.addItem(.separator())
         if selected.count > 1 {
-            let regularFiles = !selected.contains { $0.directory }
             menu.addAction("Rename \(selected.count) Files…", enabled: regularFiles) { renameFiles(selected, in: model) }
-            menu.addAction("Copy \(selected.count) Items to Other Pane…", enabled: regularFiles) {
+            menu.addAction("Copy \(selected.count) Items to Other Pane…") {
                 transfer(selected, to: destination, kind: .copy)
             }
             menu.addAction("Move \(selected.count) Items to Other Pane…", enabled: model.navigation.rawPath != destination) {
@@ -830,8 +862,10 @@ private struct ShellView: View {
             fileAction = FileAction(kind: .rename, source: item.path,
                                     destinationFolder: model.navigation.rawPath, initialName: item.rawName)
         }
-        if !item.directory {
-            menu.addAction("Copy to Other Pane…") {
+        menu.addAction("Copy to Other Pane…") {
+            if item.directory {
+                transfer(selected, to: destination, kind: .copy)
+            } else {
                 fileAction = FileAction(kind: .copy, source: item.path,
                                         destinationFolder: destination, initialName: item.rawName)
             }
@@ -839,6 +873,26 @@ private struct ShellView: View {
         menu.addAction("Move to Other Pane…") {
             fileAction = FileAction(kind: .move, source: item.path,
                                     destinationFolder: destination, initialName: item.rawName)
+        }
+    }
+
+    private func openTerminal(in model: PaneModel) {
+        let path = model.navigation.rawPath
+        Task {
+            do { try await ContextualTerminal.open(at: path) }
+            catch { NSApp.presentError(error) }
+        }
+    }
+
+    private func send(_ items: [Item], from model: PaneModel, to destination: SendToDestination) {
+        guard !items.isEmpty else { return }
+        let files = items.map { FinderTransfer.File(path: $0.path, name: $0.rawName) }
+        switch destination {
+        case .local(let path, _):
+            fileTransfer = FileTransfer(files: files, destination: path, reviewDirection: "Local filesystem → Local filesystem")
+        case .ssh(let target):
+            guard !items.contains(where: \.directory) else { return }
+            sshSendRequest = SSHSendRequest(destination: target, files: files, localFolder: model.navigation.rawPath)
         }
     }
 

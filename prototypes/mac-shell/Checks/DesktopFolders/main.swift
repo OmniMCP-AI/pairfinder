@@ -25,11 +25,22 @@ struct DesktopFolderChecks {
         let nulpadded = URL(string: left.absoluteString + "%00suffix")!
         let parameters = URL(string: left.absoluteString + "?name=folder")!
         let missing = root.appendingPathComponent("Missing", isDirectory: true)
+        let commandLinks = [
+            URL(string: "pairfinder://send-to?folder=/tmp&target=backup")!,
+            URL(string: "pairfinder://terminal?folder=/tmp")!,
+            URL(string: left.absoluteString + "#copy")!,
+            URL(string: "file://user@localhost/tmp")!
+        ]
         for rejected in [[], [regular], [package], [missing], [left, right, left],
                          [URL(string: "file://remote.example/Volumes/Share")!],
                          [URL(string: "https://example.test/folder")!], [nulpadded], [parameters]] {
             try require((try? DesktopFolderRequest(urls: rejected)) == nil)
         }
+        for link in commandLinks {
+            try require((try? DesktopFolderRequest(urls: [link])) == nil)
+        }
+        try require(manager.contentsOfDirectory(atPath: left.path).isEmpty)
+        try require(manager.contentsOfDirectory(atPath: right.path).isEmpty)
         try require(Data(contentsOf: regular) == Data("unchanged".utf8))
         print("Desktop folder and comparison request checks passed")
     }

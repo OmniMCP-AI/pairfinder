@@ -87,8 +87,10 @@ private final class SSHBrowserModel: ObservableObject {
     @Published private(set) var downloadStage: String?
     @Published private(set) var uploadStage: String?
     @Published private(set) var uploadPreview: UploadPreview?
+    @Published private(set) var completedUploads = 0
     var transferStage: String? { uploadStage ?? downloadStage }
     private var uploadStagePath: [UInt8]?
+    private var initialDirectory: [UInt8]?
     var downloaded: (() -> Void)?
     private var input: FileHandle?
     private var process: Process?
@@ -96,7 +98,7 @@ private final class SSHBrowserModel: ObservableObject {
 
     deinit { try? input?.close() }
 
-    func connect(alias: String) {
+    func connect(alias: String, account: String? = nil, directory: [UInt8]? = nil) {
         guard process == nil else { return }
         let worker = Process()
         let inputPipe = Pipe()
@@ -108,7 +110,7 @@ private final class SSHBrowserModel: ObservableObject {
         }
         let executable = AdapterLocator.executable("pairfinder-sftp", override: "PAIRFINDER_SFTP")
         worker.executableURL = URL(fileURLWithPath: executable)
-        worker.arguments = [alias]
+        worker.arguments = [alias] + (account.map { [$0] } ?? [])
         worker.standardInput = inputPipe
         worker.standardOutput = outputPipe
         worker.standardError = FileHandle.nullDevice
@@ -120,6 +122,7 @@ private final class SSHBrowserModel: ObservableObject {
         process = worker
         input = writer
         host = alias
+        initialDirectory = directory
         loading = true
         error = nil
         notice = nil
@@ -194,6 +197,7 @@ private final class SSHBrowserModel: ObservableObject {
     func disconnect() {
         guard let input else { return }
         disconnecting = true
+        initialDirectory = nil
         uploadPreview = nil
         loading = false
         listing = nil
@@ -221,6 +225,7 @@ private final class SSHBrowserModel: ObservableObject {
             downloadStage = nil
             uploadStage = nil
             uploadStagePath = nil
+            initialDirectory = nil
             uploadPreview = nil
             try? input?.close()
             input = nil
@@ -243,7 +248,16 @@ private final class SSHBrowserModel: ObservableObject {
             defer { output.removeSubrange(...newline) }
             do {
                 let reply = try JSONDecoder().decode(Reply.self, from: output.prefix(upTo: newline))
-                if let listing = reply.listing { self.listing = listing }
+                if let listing = reply.listing {
+                    let directory = initialDirectory
+                    initialDirectory = nil
+                    if let directory, directory != listing.path {
+                        loading = false
+                        open(directory)
+                        continue
+                    }
+                    self.listing = listing
+                }
                 if let preview = reply.uploadPreview { uploadPreview = preview }
                 if let stage = reply.uploading {
                     uploadStage = "Uploading to the SSH directory…"
@@ -281,9 +295,11 @@ private final class SSHBrowserModel: ObservableObject {
     private func receiveUpload(_ result: UploadResult) {
         switch result.transfer {
         case "uploaded":
-            notice = "Upload complete. Refresh to see the file."
+            notice = "Upload complete."
+            completedUploads += 1
         case "skipped":
             notice = "Skipped. An item already exists at the SSH destination."
+            completedUploads += 1
         default:
             error = result.error
         }
@@ -297,6 +313,13 @@ private final class SSHBrowserModel: ObservableObject {
     }
 }
 
+struct SSHSendRequest: Identifiable {
+    let id = UUID()
+    let destination: SendToDestination.SSH
+    let files: [FinderTransfer.File]
+    let localFolder: Data
+}
+
 struct SSHBrowserSheet: View {
     private struct DownloadSelection {
         let host: String
@@ -307,23 +330,43 @@ struct SSHBrowserSheet: View {
 
     let localFolder: Data
     let recoveryFolder: Data?
+    let sendRequest: SSHSendRequest?
     let onFileChange: () -> Void
     @Environment(\.dismiss) private var dismiss
     @StateObject private var browser = SSHBrowserModel()
     @State private var alias = ""
     @State private var pendingDownload: DownloadSelection?
+    @State private var nextFile = 0
+
+    init(localFolder: Data, recoveryFolder: Data?, sendRequest: SSHSendRequest? = nil, onFileChange: @escaping () -> Void) {
+        self.localFolder = localFolder
+        self.recoveryFolder = recoveryFolder
+        self.sendRequest = sendRequest
+        self.onFileChange = onFileChange
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("SSH Browser").font(.headline)
+            Text(sendRequest == nil ? "SSH Browser" : "Send To SSH Folder").font(.headline)
+            if let target = sendRequest?.destination {
+                Text("This Mac → \(target.login)").font(.subheadline)
+                Text(target.directory).textSelection(.enabled)
+            }
             if let host = browser.host {
-                Label(host, systemImage: "network")
-                    .accessibilityLabel("SSH host \(host)")
+                if sendRequest == nil {
+                    Label(host, systemImage: "network")
+                        .accessibilityLabel("SSH host \(host)")
+                }
                 if browser.disconnecting {
                     ProgressView(browser.uploadStage != nil ? "Canceling upload…" :
                         (browser.downloadStage != nil ? "Canceling download…" : "Disconnecting…"))
                 } else if browser.loading {
                     ProgressView(browser.transferStage ?? (browser.listing == nil ? "Connecting to \(host)…" : "Reading directory…"))
+                }
+            } else if let destination = sendRequest?.destination {
+                Button("Connect to \(destination.alias)") {
+                    browser.connect(alias: destination.alias, account: destination.account,
+                                    directory: Array(destination.directory.utf8))
                 }
             } else {
                 HStack {
@@ -360,7 +403,7 @@ struct SSHBrowserSheet: View {
                     Text("Upload this file?").font(.headline)
                     Text("From this Mac")
                     Text(displaySSHPath(preview.source)).textSelection(.enabled)
-                    Text("To \(host) · OpenSSH account configured for this host")
+                    Text("To \(sendRequest?.destination.login ?? "\(host) · OpenSSH account configured for this host")")
                     Text(displaySSHPath(preview.destination)).textSelection(.enabled)
                     Text("PairFinder skips the upload if the destination already exists.")
                         .foregroundStyle(.secondary)
@@ -370,7 +413,10 @@ struct SSHBrowserSheet: View {
                     }
                 }
             }
-            if let listing = browser.listing {
+            if let request = sendRequest {
+                savedTransfer(request)
+                Spacer()
+            } else if let listing = browser.listing {
                 HStack {
                     Text(displaySSHPath(listing.path)).lineLimit(1).truncationMode(.middle)
                         .textSelection(.enabled)
@@ -432,7 +478,28 @@ struct SSHBrowserSheet: View {
         .interactiveDismissDisabled(browser.uploadStage != nil)
         .onAppear { browser.downloaded = onFileChange }
         .onChange(of: browser.host) { _ in pendingDownload = nil }
+        .onChange(of: browser.completedUploads) { _ in
+            if sendRequest != nil { nextFile += 1 }
+        }
         .onDisappear(perform: browser.disconnect)
+    }
+
+    @ViewBuilder
+    private func savedTransfer(_ request: SSHSendRequest) -> some View {
+        if nextFile == request.files.count {
+            Text("Reviewed all \(request.files.count) selected files.")
+        } else if browser.uploadPreview == nil, browser.transferStage == nil {
+            let source = request.files[nextFile].path
+            Text("File \(nextFile + 1) of \(request.files.count)")
+            Text(displaySSHPath(Array(source))).textSelection(.enabled)
+            if let listing = browser.listing {
+                HStack {
+                    Button("Review Upload…") { browser.prepareUpload(directory: listing.path, source: Array(source)) }
+                    Button("Skip File") { nextFile += 1 }
+                }
+                .disabled(browser.loading)
+            }
+        }
     }
 
     private var disconnectTitle: String {
