@@ -93,24 +93,8 @@ final class DiskUsageHistoryTests: XCTestCase {
         }
     }
 
-    private func withDefaults(_ body: (UserDefaults) throws -> Void) throws {
-        let suite = "PairFinder.DiskUsageHistoryTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-            // macOS can retain an empty plist after clearing a test-only suite.
-            _ = defaults.synchronize()
-            let file = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Preferences/\(suite).plist")
-            do {
-                try FileManager.default.removeItem(at: file)
-            } catch CocoaError.fileNoSuchFile {
-                // The preferences service already removed it.
-            } catch {
-                XCTFail("Could not remove temporary test preferences at \(file.path): \(error)")
-            }
-        }
-        try body(defaults)
+    private func withDefaults(_ body: (UserDefaults) throws -> Void) rethrows {
+        try body(MemoryDefaults())
     }
 
     private func summary(status: String = "complete", logical: UInt64 = 100, allocated: UInt64 = 80,
@@ -124,5 +108,21 @@ final class DiskUsageHistoryTests: XCTestCase {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return try decoder.decode(DiskUsageSummary.self, from: JSONSerialization.data(withJSONObject: payload))
+    }
+}
+
+private final class MemoryDefaults: UserDefaults {
+    private var values: [String: Any] = [:]
+
+    override func data(forKey defaultName: String) -> Data? {
+        values[defaultName] as? Data
+    }
+
+    override func set(_ value: Any?, forKey defaultName: String) {
+        values[defaultName] = value
+    }
+
+    override func removeObject(forKey defaultName: String) {
+        values.removeValue(forKey: defaultName)
     }
 }
