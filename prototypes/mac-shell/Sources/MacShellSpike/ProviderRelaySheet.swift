@@ -32,7 +32,7 @@ struct ProviderRelaySheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Review SMB Copy to Google Drive").font(.headline)
             LabeledContent("Source") { Text(verbatim: request.source).textSelection(.enabled) }
-            LabeledContent("Account") { Text(verbatim: request.destination.remote).textSelection(.enabled) }
+            LabeledContent("rclone account") { Text(verbatim: request.destination.remote).textSelection(.enabled) }
             LabeledContent("Destination folder") {
                 Text(verbatim: request.destination.folder).textSelection(.enabled)
             }
@@ -43,6 +43,7 @@ struct ProviderRelaySheet: View {
                 LabeledContent("Time limit") { Text("5 minutes each for staging and upload") }
                 Text("Route: SMB share → private temporary storage on this Mac → Google Drive over rclone.")
                 Text("The copy uses up to the file size in temporary local storage and counts toward applicable network and Drive quotas. Provider and data-plan charges may apply.")
+                Text("PairFinder checks the folder and copy name before uploading. A concurrent Drive change can move the folder or create a same-named file between checks. A same-named file created during that time could be updated.")
                 Text("The original stays on the SMB share. Interrupted copies can’t be resumed or undone in PairFinder. Check the reviewed name in Drive after a failure or cancellation. Your Drive permissions govern manual cleanup.")
             }
             if let message = browser.message { Text(message).textSelection(.enabled) }
@@ -94,7 +95,7 @@ struct ProviderRelaySheet: View {
                     activity: "Copying and verifying…",
                     interrupted: "The upload could not be confirmed. Check Google Drive for the reviewed copy name.") { reply in
             if reply.uploaded == approval.name {
-                result = "Verified the copy in Google Drive."
+                result = "Verified the file contents at the reviewed Google Drive path."
             } else {
                 result = "The upload could not be confirmed. Check Google Drive for the reviewed copy name."
             }

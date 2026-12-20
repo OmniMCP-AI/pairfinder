@@ -19,6 +19,10 @@ impl Fixture {
             r#"#!/bin/sh
 case "$1:$2" in
 listremotes:--json)
+    if [ "${RCLONE_CONFIG_EPHEMERAL_TYPE:-}" = drive ]; then
+        printf '%s' '[{"name":"Ephemeral","type":"drive"}]'
+        exit 0
+    fi
     printf '%s' '[{"name":"Personal","type":"drive"},{"name":"Team Work","type":"drive"},{"name":"工作+user@team","type":"drive"},{"name":"Backups","type":"s3","description":"Example\nFake: drive"}]'
     ;;
 lsjson:'Personal:'|lsjson:'工作+user@team:')
@@ -204,6 +208,34 @@ fn relay_destination_is_saved_by_provider_folder_id() {
         "shortcut-dir",
     );
     assert!(shortcut["error"].is_string());
+}
+
+#[test]
+fn relay_discovery_and_destination_use_the_same_config_file_remotes() {
+    let fixture = Fixture::new();
+    for (args, expected) in [
+        (&["accounts"][..], json!({"accounts": ["Ephemeral"]})),
+        (
+            &["relay-accounts"][..],
+            json!({"accounts": ["Personal", "Team Work", "工作+user@team"]}),
+        ),
+        (
+            &["relay-destination", "Team Work", "Reports"][..],
+            json!({"destinationID": "reports-id"}),
+        ),
+        (
+            &["relay-destination", "Ephemeral", "Reports"][..],
+            json!({"error": "The selected Google Drive remote is no longer configured in rclone."}),
+        ),
+    ] {
+        let output = fixture
+            .command(args, "")
+            .env("RCLONE_CONFIG_EPHEMERAL_TYPE", "drive")
+            .output()
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply, expected, "{args:?}");
+    }
 }
 
 #[test]

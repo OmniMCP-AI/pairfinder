@@ -77,10 +77,10 @@ final class CloudBrowser: ObservableObject {
         }
     }
 
-    func discover() {
+    func discover(relay: Bool) {
         reset()
         accounts = []
-        run(["accounts"], activity: "Finding configured Google Drive remotes…") { [weak self] reply in
+        run([relay ? "relay-accounts" : "accounts"], activity: "Finding configured Google Drive remotes…") { [weak self] reply in
             self?.accounts = reply.accounts ?? []
             if reply.accounts?.isEmpty == true {
                 self?.message = "Configure a Google Drive remote in rclone, then reload accounts."
@@ -88,9 +88,9 @@ final class CloudBrowser: ObservableObject {
         }
     }
 
-    func browse(remote: String, folder: String) {
+    func browse(remote: String, folder: String, relay: Bool) {
         reset()
-        run(["list", remote, folder], activity: "Loading Google Drive folder…") { [weak self] reply in
+        run([relay ? "relay-list" : "list", remote, folder], activity: "Loading Google Drive folder…") { [weak self] reply in
             if reply.remote == remote && reply.folder == folder { self?.listing = reply }
         }
     }
@@ -230,7 +230,7 @@ struct CloudBrowserSheet: View {
                     remote = ""
                     prefix = ""
                     clearSelection()
-                    browser.discover()
+                    browser.discover(relay: onSaveDestination != nil)
                 }
             }
             HStack {
@@ -327,7 +327,7 @@ struct CloudBrowserSheet: View {
         }
         .padding(18)
         .frame(minWidth: 560, idealWidth: 620)
-        .onAppear { browser.discover() }
+        .onAppear { browser.discover(relay: onSaveDestination != nil) }
         .onDisappear { browser.cancel() }
     }
 
@@ -343,7 +343,7 @@ struct CloudBrowserSheet: View {
 
     private func browse(_ folder: String) {
         clearSelection()
-        browser.browse(remote: remote, folder: folder)
+        browser.browse(remote: remote, folder: folder, relay: onSaveDestination != nil)
     }
 
     private func chooseDestination(for entry: DriveEntry, folder: String) {

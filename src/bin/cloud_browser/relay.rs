@@ -132,6 +132,7 @@ impl Bridge {
         }
         let digest = format!("{:x}", content.digest.finalize());
         drop(file);
+        self.check_account(remote, true).await?;
         if self.relay_destination(remote, folder).await? != id {
             return Err(DESTINATION);
         }
@@ -244,7 +245,7 @@ impl Bridge {
         Ok(rows)
     }
 
-    fn relay_command(&self, args: &[&str]) -> Command {
+    pub(super) fn relay_command(&self, args: &[&str]) -> Command {
         let mut command = self.rclone_command(args);
         // Inherited filters, dry-run, metadata and transforms must not change the
         // reviewed operation. rclone still loads the user's selected config file.

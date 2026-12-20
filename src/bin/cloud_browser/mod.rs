@@ -129,7 +129,10 @@ impl Bridge {
 
     async fn request(&mut self, args: &[OsString]) -> Result<Value, &'static str> {
         if args == ["accounts"] {
-            return Ok(json!({"accounts": self.accounts().await?}));
+            return Ok(json!({"accounts": self.accounts(false).await?}));
+        }
+        if args == ["relay-accounts"] {
+            return Ok(json!({"accounts": self.accounts(true).await?}));
         }
         let [operation, remote, folder, extra @ ..] = args else {
             return Err("Choose a Google Drive account and folder.");
@@ -142,13 +145,16 @@ impl Bridge {
             .to_str()
             .filter(|path| valid_folder(path))
             .ok_or("Enter a relative Google Drive folder path.")?;
-        if !self.accounts().await?.contains(remote) {
-            return Err("The selected Google Drive remote is no longer configured in rclone.");
-        }
+        let operation = operation.to_str();
+        let relay = matches!(
+            operation,
+            Some("relay-list" | "relay-destination" | "relay-review" | "relay-upload")
+        );
+        self.check_account(remote, relay).await?;
         let target = format!("{remote}:{folder}");
-        match (operation.to_str(), extra) {
-            (Some("list"), []) => {
-                let entries = self.list(&target).await?;
+        match (operation, extra) {
+            (Some("list" | "relay-list"), []) => {
+                let entries = self.list(&target, relay).await?;
                 Ok(json!({"entries": entries, "remote": remote, "folder": folder}))
             }
             (Some("preview"), [name, id, sha256]) => {
@@ -193,23 +199,30 @@ impl Bridge {
         }
     }
 
-    async fn accounts(&mut self) -> Result<BTreeSet<String>, &'static str> {
+    async fn check_account(&mut self, remote: &str, relay: bool) -> Result<(), &'static str> {
+        if !self.accounts(relay).await?.contains(remote) {
+            return Err("The selected Google Drive remote is no longer configured in rclone.");
+        }
+        Ok(())
+    }
+
+    async fn accounts(&mut self, relay: bool) -> Result<BTreeSet<String>, &'static str> {
         let mut bytes = Vec::new();
-        self.read(
-            &["listremotes", "--json"],
-            None,
-            MAX_METADATA,
-            &mut bytes,
-            Duration::from_secs(8),
-        )
-        .await
-        .map_err(|error| {
-            if error == ACCESS {
-                "Can’t read configured remotes. Check your rclone setup and update rclone if needed."
-            } else {
-                error
-            }
-        })?;
+        let args = &["listremotes", "--json"];
+        let command = if relay {
+            self.relay_command(args)
+        } else {
+            self.rclone_command(args)
+        };
+        self.read_command(command, None, MAX_METADATA, &mut bytes, Duration::from_secs(8))
+            .await
+            .map_err(|error| {
+                if error == ACCESS {
+                    "Can’t read configured remotes. Check your rclone setup and update rclone if needed."
+                } else {
+                    error
+                }
+            })?;
         let remotes: Vec<ConfiguredRemote> =
             serde_json::from_slice(&bytes).map_err(|_| INVALID_RESPONSE)?;
         Ok(remotes
@@ -219,21 +232,27 @@ impl Bridge {
             .collect())
     }
 
-    async fn list(&mut self, target: &str) -> Result<Vec<Entry>, &'static str> {
+    async fn list(&mut self, target: &str, relay: bool) -> Result<Vec<Entry>, &'static str> {
         let mut bytes = Vec::new();
-        self.read(
-            &[
-                "lsjson",
-                target,
-                "--max-depth",
-                "1",
-                "--recursive=false",
-                "--hash-type",
-                "sha256",
-                "--drive-skip-shortcuts",
-                "--drive-skip-gdocs",
-                "--fast-list=false",
-            ],
+        let args = &[
+            "lsjson",
+            target,
+            "--max-depth",
+            "1",
+            "--recursive=false",
+            "--hash-type",
+            "sha256",
+            "--drive-skip-shortcuts",
+            "--drive-skip-gdocs",
+            "--fast-list=false",
+        ];
+        let command = if relay {
+            self.relay_command(args)
+        } else {
+            self.rclone_command(args)
+        };
+        self.read_command(
+            command,
             None,
             MAX_METADATA,
             &mut bytes,
@@ -276,7 +295,7 @@ impl Bridge {
     }
 
     async fn reviewed_entry(&mut self, selection: &Selection<'_>) -> Result<Entry, &'static str> {
-        self.list(selection.folder)
+        self.list(selection.folder, false)
             .await?
             .into_iter()
             .find(|entry| {
