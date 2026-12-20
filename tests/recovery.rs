@@ -93,6 +93,44 @@ fn permissions_are_checked_again_after_opening_recovery() {
     assert_eq!(fs::read(root.join(id).join("item")).unwrap(), b"first");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn rejects_extended_acl_on_owner_only_recovery() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("recovery");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let recovery = Recovery::open(&root).unwrap();
+    let first = fixture.path().join("first");
+    let second = fixture.path().join("second");
+    fs::write(&first, b"first").unwrap();
+    fs::write(&second, b"second").unwrap();
+    let id = recovery.move_file(&first).unwrap();
+
+    let status = std::process::Command::new("/bin/chmod")
+        .args([
+            "+a",
+            "everyone allow list,search,read,file_inherit,directory_inherit",
+        ])
+        .arg(&root)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+
+    let denied = std::io::ErrorKind::PermissionDenied;
+    assert_eq!(Recovery::open(&root).err().unwrap().kind(), denied);
+    assert_eq!(recovery.items().unwrap_err().kind(), denied);
+    assert_eq!(recovery.move_file(&second).unwrap_err().kind(), denied);
+    assert_eq!(recovery.restore(&id, &first).unwrap_err().kind(), denied);
+    assert_eq!(fs::read(&second).unwrap(), b"second");
+    assert_eq!(fs::read(root.join(id).join("item")).unwrap(), b"first");
+    assert!(!first.exists());
+}
+
 #[test]
 fn file_operands_with_directory_only_suffixes_are_rejected() {
     let fixture = tempfile::tempdir().unwrap();

@@ -5,8 +5,8 @@ user-selected owner-only directory on the same volume. It records the original
 absolute path before moving and can enumerate and restore items after restart.
 Restore takes an explicit destination and refuses existing entries, including
 symlinks. Same-volume moves keep using disk space for the recovered file.
-The CLI and core expose single-file moves, listing and restore. The desktop UI
-and batch operations are outside this slice.
+The CLI and [macOS prototype](../prototypes/mac-shell/README.md) expose
+single-file moves, listing and restore. Batch operations are pending.
 
 ## CLI on macOS and Linux
 
@@ -40,9 +40,10 @@ Inspect those locations before retrying. Other errors exit with status 1.
 
 ## Filesystem requirements
 
-The caller must authorize paths, protect path ancestors and the recovery area
-against concurrent renames or modification, and ensure platform ACLs also keep
-the area private. Mode and owner checks do not establish ACL privacy. File and
+The caller must authorize paths and protect path ancestors and the recovery area
+against concurrent renames or modification. On macOS, choose a directory without
+an extended ACL. Recovery checks the owner and mode and rejects directories with
+an extended ACL because it can grant access independently of mode bits. File and
 directory descriptors and exclusive rename prevent destination replacement, but
 cannot make an inode check and rename of the source name one atomic operation.
 If another process swaps an entry during a move or restore, the wrong entry may

@@ -227,24 +227,55 @@ fn directory_names(_: &File) -> io::Result<Vec<String>> {
     ))
 }
 
-fn check_privacy(metadata: &Metadata) -> io::Result<()> {
+fn private_directory_metadata(dir: &File) -> io::Result<Metadata> {
+    let metadata = dir.metadata()?;
     if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "recovery directory must be owned by the user and private",
         ));
     }
-    Ok(())
+    // Linux POSIX ACLs reflect the effective group-class mask in the mode bits.
+    #[cfg(target_os = "macos")]
+    reject_extended_acl(dir)?;
+    Ok(metadata)
+}
+
+#[cfg(target_os = "macos")]
+fn reject_extended_acl(dir: &File) -> io::Result<()> {
+    extern "C" {
+        fn acl_get_fd(fd: libc::c_int) -> *mut libc::c_void;
+        fn acl_free(acl: *mut libc::c_void) -> libc::c_int;
+    }
+
+    // On macOS acl_get_fd reads the extended ACL, which can grant access
+    // independently of the mode bits. Libc reports ENOENT when no ACL exists.
+    let acl = unsafe { acl_get_fd(dir.as_raw_fd()) };
+    if acl.is_null() {
+        let error = io::Error::last_os_error();
+        return if error.raw_os_error() == Some(libc::ENOENT) {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                error.kind(),
+                format!("cannot verify recovery directory ACL: {error}"),
+            ))
+        };
+    }
+
+    unsafe { acl_free(acl) };
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "choose a private recovery directory without an extended ACL",
+    ))
 }
 
 impl Recovery {
     fn check_root(&self) -> io::Result<()> {
         let current = open_dir(&self.root).and_then(|dir| dir.metadata());
-        let pinned = self.dir.metadata()?;
+        let pinned = private_directory_metadata(&self.dir)?;
         match current {
-            Ok(current) if (current.dev(), current.ino()) == (pinned.dev(), pinned.ino()) => {
-                check_privacy(&current)
-            }
+            Ok(current) if (current.dev(), current.ino()) == (pinned.dev(), pinned.ino()) => Ok(()),
             _ => Err(io::Error::other(format!(
                 "recovery directory at {} is unavailable or has been relocated",
                 self.root.display()
@@ -275,7 +306,7 @@ impl Recovery {
             return Err(invalid("recovery path must be absolute"));
         }
         let dir = open_dir(root)?;
-        check_privacy(&dir.metadata()?)?;
+        private_directory_metadata(&dir)?;
         Ok(Self {
             root: root.to_path_buf(),
             dir,
@@ -328,6 +359,7 @@ impl Recovery {
             libc::O_RDONLY | libc::O_DIRECTORY,
             0,
         )?;
+        private_directory_metadata(&entry)?;
         let record = Record {
             original: source.as_os_str().as_bytes().to_vec(),
             device: meta.dev(),
