@@ -20,6 +20,14 @@ func reviewEntries(_ arguments: [Data]) throws -> [[String: Any]] {
     return report?["entries"] as? [[String: Any]] ?? []
 }
 
+func checkMCPExport(_ document: Data, grouping: String) throws {
+    guard CommandLine.arguments.count > 2 else { return }
+    let fixture = URL(fileURLWithPath: CommandLine.arguments[2])
+        .appendingPathComponent(grouping)
+        .appendingPathComponent("SKILL.md")
+    try check(document == Data(contentsOf: fixture), "The Swift export differs from the MCP interoperability fixture.")
+}
+
 func runFixture() throws {
     let files = FileManager.default
     let fixture = files.temporaryDirectory.appendingPathComponent("spring-cleaning-skill-\(UUID().uuidString)")
@@ -34,6 +42,7 @@ func runFixture() throws {
     try portable.export(to: package)
     let document = package.appendingPathComponent("SKILL.md")
     let exported = try String(contentsOf: document, encoding: .utf8)
+    try checkMCPExport(Data(contentsOf: document), grouping: "customer")
     try check(exported.contains("name: \"customer-draft-review\""), "The export needs the chosen skill name.")
     try check(exported.contains("pairfinder-cleaning"), "The export needs a tools section.")
     try check(exported.contains("Example signed.pdf"), "The export needs a generic sample input.")
@@ -129,6 +138,7 @@ func runFixture() throws {
     let updatedPackage = secondExport.appendingPathComponent(updatedSkill.name)
     try updatedSkill.export(to: updatedPackage)
     let updatedDefinition = try Data(contentsOf: updatedPackage.appendingPathComponent("SKILL.md"))
+    try checkMCPExport(updatedDefinition, grouping: "together")
     try updatedDefinition.write(to: document, options: .atomic)
     let portableUpdate = try SkillImport.inspect(from: document)
     try portableLibrary.enable(portableUpdate, replacing: added)

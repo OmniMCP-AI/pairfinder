@@ -136,9 +136,16 @@ pub fn review_folder(root: &Path, options: ReviewOptions) -> io::Result<Review> 
 }
 
 #[cfg(feature = "experimental-mcp")]
-pub(crate) fn review_saved_v1(fd: &OwnedFd, scope: ScanScope<'_>) -> io::Result<Review> {
+pub(crate) fn review_saved_v1(
+    fd: &OwnedFd,
+    scope: ScanScope<'_>,
+    drafts_with_customers: bool,
+) -> io::Result<Review> {
     check_local_root(fd)?;
-    let options = ReviewOptions::default();
+    let options = ReviewOptions {
+        drafts_with_customers,
+        ..ReviewOptions::default()
+    };
     review_pinned(fd, options, scope)
 }
 

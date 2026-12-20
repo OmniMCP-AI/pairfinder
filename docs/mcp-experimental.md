@@ -26,16 +26,35 @@ based on filenames and metadata. It visits at most 1,000 entries across six
 levels and reports up to 100 entries within a 16 KiB path budget. Review results
 identify scan limits and omitted details.
 
+To publish a portable skill, export it from the app with **Export Skill…** and
+review its `SKILL.md`. In the configuration for one trusted stdio client, pass
+the file path, its reviewed name, and its reviewed grouping
+(`customer` or `together`). Use a disposable fixture for evaluation.
+
+```sh
+pairfinder-mcp --root /absolute/path/to/work \
+  --allow-spring-cleaning-skill-v1 /absolute/path/to/customer-draft-review/SKILL.md customer-draft-review customer
+```
+
+The file must match the exact version 1 app export for that name and grouping.
+Discovery labels the review tool with the exported name. The root comes from
+the local client configuration. The grant keeps the approved recipe for that
+connection. If the export changes, revoke the connection's grant and review the
+new export before launching a new connection. A launch with a mismatched export
+and approval fails before publishing any tools.
+
 For an embedded connection, create a `SpringCleaningV1Grant` with the explicitly
-approved folder and attach it to that client's `Server` using
+approved folder. Use `approve_export` for an app export or `approve` for the
+built-in recipe. Attach the grant to that client's `Server` using
 `with_spring_cleaning_v1`. `SpringCleaningV1Grant::revoke` hides this capability
 and invalidates its calls. `SIGUSR1` revokes both grants on the stdio host. The
 approval is specific to this version and workflow. A later version or new
 capability requires its own explicit approval.
 
 On macOS, add `--allow-spring-cleaning-move-v1 JOURNAL` to grant the same
-client permission to request one draft move at a time. This flag also enables
-the v1 review. Use an absolute journal path outside the granted tree. To see
+client permission to request one draft move at a time. This flag uses the
+approved export when supplied and otherwise enables the built-in recipe.
+Use an absolute journal path outside the granted tree. To see
 the batches in the app's **Spring Cleaning History**, use
 `$HOME/Library/Application Support/PairFinder Spring Cleaning`. Folder creation
 requires the journal on the same volume as the granted tree.
@@ -46,8 +65,9 @@ shows the exact source, destination and folders to create in a native macOS
 dialog. This works in a logged-in desktop session with MCP over stdio,
 including clients launched without a terminal. The dialog defaults to
 **Decline** and expires after two minutes. Only selecting **Approve Move**
-permits the checked move. The tool can propose moving a draft to
-`Drafts/<customer>/<original filename>`.
+permits the checked move. The tool proposes a destination from the approved
+recipe, either `Drafts/<customer>/<original filename>` or
+`<customer>/Drafts/<original filename>`.
 
 Declining, cancelling, revoking the grant, or closing stdio input while approval
 is pending leaves the reviewed tree and journal untouched. Changed files or

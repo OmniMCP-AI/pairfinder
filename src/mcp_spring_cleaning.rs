@@ -36,7 +36,7 @@ impl SpringCleaningMoveAccess {
                 "The Spring Cleaning journal requires an absolute path.",
             ));
         }
-        crate::operation_journal::protect_journal_path(&journal, &grant.0.root)?;
+        crate::operation_journal::protect_journal_path(&journal, &grant.scope.root)?;
         Ok(Self {
             grant,
             journal,
@@ -66,14 +66,16 @@ impl SpringCleaningMoveAccess {
             io::Error::other("Another Spring Cleaning move is awaiting a local decision.")
         })?;
         let read = self.grant.authorize()?;
-        let review = read.saved_review(cancelled)?;
+        let drafts_with_customers = self.grant.drafts_with_customers();
+        let review = read.saved_review(drafts_with_customers, cancelled)?;
         if !review.entries.iter().any(|entry| {
             entry.path == source
                 && entry.status == spring_cleaning::Status::ArchiveCandidate
                 && matches!(
                     entry.proposed.as_deref(),
-                    Some([folder, _customer, file])
-                        if folder == "Drafts" && source.last() == Some(file)
+                    Some(path @ [_, _, file])
+                        if path[usize::from(drafts_with_customers)] == "Drafts"
+                            && source.last() == Some(file)
                 )
         }) {
             return Err(io::Error::other(
@@ -88,7 +90,7 @@ impl SpringCleaningMoveAccess {
             }
             Ok(())
         };
-        let plan = Plan::for_move_review(&self.grant.0.root, &review, &self.journal);
+        let plan = Plan::for_move_review(&self.grant.scope.root, &review, &self.journal);
         let batch = plan.apply_reviewed_move(
             source,
             &self.journal,

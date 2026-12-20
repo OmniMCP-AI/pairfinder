@@ -275,11 +275,14 @@ impl Server {
         let Some(grant) = &self.spring_cleaning_v1 else {
             return render(Err("Spring Cleaning v1 is not enabled".into()));
         };
+        let drafts_with_customers = grant.drafts_with_customers();
         self.read(
             ReadTarget::SpringCleaningV1(grant.clone()),
             ctx,
-            |request, cancelled| match request {
-                ReadRequest::Granted(grant) => grant.spring_cleaning_review_v1(cancelled),
+            move |request, cancelled| match request {
+                ReadRequest::Granted(grant) => {
+                    grant.spring_cleaning_review_v1(drafts_with_customers, cancelled)
+                }
                 ReadRequest::Trusted(..) => Err(io::ErrorKind::Unsupported.into()),
             },
         )
@@ -413,6 +416,20 @@ impl ServerHandler for Server {
                 "find_duplicates" => duplicates,
                 _ => true,
             });
+        }
+        if let Some(name) = self
+            .spring_cleaning_v1
+            .as_ref()
+            .and_then(SpringCleaningV1Grant::export_name)
+        {
+            for tool in &mut tools {
+                let action = match tool.name.as_ref() {
+                    "spring_cleaning_review_v1" => "review",
+                    "spring_cleaning_propose_move_v1" => "move proposal",
+                    _ => continue,
+                };
+                tool.title = Some(format!("Spring Cleaning {action} ({name})"));
+            }
         }
         let mut result = ListToolsResult::with_all_items(tools);
         if context

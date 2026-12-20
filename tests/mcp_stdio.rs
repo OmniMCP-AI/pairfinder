@@ -284,3 +284,137 @@ async fn explicitly_granted_spring_cleaning_v1_can_be_reviewed_and_revoked_over_
     drop(child);
     assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
 }
+
+#[tokio::test]
+async fn a_portable_skill_grant_stays_bound_to_the_reviewed_export() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("work");
+    std::fs::create_dir(&root).unwrap();
+    let document = fixture.path().join("SKILL.md");
+    let customer = include_bytes!("fixtures/spring-cleaning-skill/customer/SKILL.md");
+    let together = include_bytes!("fixtures/spring-cleaning-skill/together/SKILL.md");
+    for name in ["Example signed.pdf", "Example draft.docx"] {
+        std::fs::write(root.join(name), "private contents").unwrap();
+    }
+
+    for (grouping, export, destination) in [
+        (
+            "customer",
+            customer.as_slice(),
+            ["Example", "Drafts", "Example draft.docx"],
+        ),
+        (
+            "together",
+            together.as_slice(),
+            ["Drafts", "Example", "Example draft.docx"],
+        ),
+    ] {
+        std::fs::write(&document, export).unwrap();
+        let launch = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_pairfinder-mcp"));
+            command
+                .arg("--root")
+                .arg(&root)
+                .arg("--allow-spring-cleaning-skill-v1")
+                .arg(&document)
+                .args(["customer-draft-review", grouping]);
+            command
+        };
+        let mut child = ChildGuard(
+            launch()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let pid = child.0.id();
+        let stdout = tokio::process::ChildStdout::from_std(child.0.stdout.take().unwrap()).unwrap();
+        let stdin = tokio::process::ChildStdin::from_std(child.0.stdin.take().unwrap()).unwrap();
+        let client = ().serve((stdout, stdin)).await.unwrap();
+        let name = "spring_cleaning_review_v1";
+        let tools = client.list_all_tools().await.unwrap();
+        let review_tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        assert_eq!(
+            review_tool.title.as_deref(),
+            Some("Spring Cleaning review (customer-draft-review)")
+        );
+        assert_eq!(
+            review_tool.annotations.as_ref().unwrap().read_only_hint,
+            Some(true)
+        );
+        assert!(!tools
+            .iter()
+            .any(|tool| tool.name == "spring_cleaning_propose_move_v1"));
+        assert!(client
+            .call_tool(CallToolRequestParams::new(
+                "spring_cleaning_propose_move_v1"
+            ))
+            .await
+            .is_err());
+
+        let assert_review = || async {
+            let response = client
+                .call_tool(CallToolRequestParams::new(name))
+                .await
+                .unwrap();
+            assert_ne!(response.is_error, Some(true));
+            let payload = &response.content[0].as_text().unwrap().text;
+            assert!(!payload.contains("private contents"));
+            let preview: serde_json::Value = serde_json::from_str(payload).unwrap();
+            let draft = preview["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["path"] == serde_json::json!(["Example draft.docx"]))
+                .unwrap();
+            assert_eq!(draft["proposed"], serde_json::json!(destination));
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        };
+        assert_review().await;
+        let update = if grouping == "customer" {
+            together.as_slice()
+        } else {
+            customer.as_slice()
+        };
+        std::fs::write(&document, update).unwrap();
+        assert_review().await;
+        let reject_restart = || {
+            let restarted = launch().stdin(Stdio::null()).output().unwrap();
+            assert!(!restarted.status.success());
+            assert!(restarted.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&restarted.stderr).contains("does not match"));
+        };
+        reject_restart();
+
+        let approved = std::str::from_utf8(export).unwrap();
+        for changed in [
+            approved.replace("pairfinder-format: \"1\"", "pairfinder-format: \"2\""),
+            approved.replace("(pairfinder-cleaning)", "(arbitrary-tool)"),
+        ] {
+            std::fs::write(&document, changed).unwrap();
+            reject_restart();
+        }
+
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGUSR1) }, 0);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while client
+                .list_all_tools()
+                .await
+                .unwrap()
+                .iter()
+                .any(|tool| tool.name == name)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(client
+            .call_tool(CallToolRequestParams::new(name))
+            .await
+            .is_err());
+        client.cancel().await.unwrap();
+        drop(child);
+        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
+    }
+}

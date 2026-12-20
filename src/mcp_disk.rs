@@ -170,9 +170,10 @@ impl AuthorizedRead {
 
     pub(crate) fn spring_cleaning_review_v1(
         &self,
+        drafts_with_customers: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> io::Result<SpringCleaningReview> {
-        let review = self.saved_review(cancelled)?;
+        let review = self.saved_review(drafts_with_customers, cancelled)?;
         let mut details = DetailBudget::new(MAX_RESULTS);
         let mut entries = Vec::new();
         for entry in review.entries {
@@ -202,10 +203,11 @@ impl AuthorizedRead {
 
     pub(super) fn saved_review(
         &self,
+        drafts_with_customers: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> io::Result<spring_cleaning::Review> {
         self.scan(cancelled, |directory, scope| {
-            spring_cleaning::review_saved_v1(&directory, scope)
+            spring_cleaning::review_saved_v1(&directory, scope, drafts_with_customers)
         })
     }
 }
