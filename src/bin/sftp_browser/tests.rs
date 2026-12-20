@@ -82,6 +82,9 @@ async fn openssh_uses_configured_identity_and_requires_a_known_host() {
             "    HostName unused.invalid\n",
             "    User fixture-user\n",
             "    StrictHostKeyChecking no\n",
+            "    NoHostAuthenticationForLocalhost yes\n",
+            "    VerifyHostKeyDNS yes\n",
+            "    UpdateHostKeys yes\n",
             "    ForwardAgent yes\n",
             "    RemoteCommand pwd\n",
         ),
@@ -113,6 +116,19 @@ async fn openssh_uses_configured_identity_and_requires_a_known_host() {
         line,
         "stricthostkeychecking true" | "stricthostkeychecking yes"
     )));
+    for option in [
+        "nohostauthenticationforlocalhost",
+        "verifyhostkeydns",
+        "updatehostkeys",
+    ] {
+        assert!(
+            effective.lines().any(|line| {
+                line.split_once(' ')
+                    .is_some_and(|(name, value)| name == option && matches!(value, "false" | "no"))
+            }),
+            "OpenSSH did not disable {option}"
+        );
+    }
     assert!(!effective.contains("remotecommand pwd"));
     assert!(ssh_command("-oProxyCommand=anything").is_err());
     assert!(ssh_command("other@host").is_err());
