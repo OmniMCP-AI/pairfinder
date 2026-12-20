@@ -305,19 +305,21 @@ Grouping Preferences…** to see, edit or forget local choices, or turn off
 offers. Remembered grouping only affects proposals. Applying moves still
 requires approval.
 
-Choose **Review Changes…** to check the exact source, destination and required
-folders for the selected moves. For eligible draft files, you can select
-**Add “Review”** to add an uncolored Finder tag. A tag starts unchecked.
-Selecting a tag keeps its file in place for this batch. **Apply Selected Changes**
-approves one batch of up to 100 moves and tag additions. Changes to the review require fresh approval,
-and the apply window expires after five minutes. PairFinder skips changed
-items, protected paths and occupied destinations. A batch can create a folder
-when the recovery journal and destination are on the same volume.
+Choose **Review Changes…** to check the exact sources, destinations and planned
+folders. For eligible draft files, **Add “Review”** adds an uncolored Finder
+tag. A tag starts unchecked and keeps its file in place for this batch. Approve
+up to 100 changes at a time. Changes to the review require fresh approval, and
+the apply window expires after five minutes. PairFinder skips changed items,
+protected paths and occupied destinations. A batch can create a folder when
+the recovery journal and destination are on the same volume.
 
 Edit the **Proposed** tree while the original stays visible. Drag a proposed
 file onto a folder in the right pane, or select the file and choose
 **Edit Destination…** to enter a relative folder and filename with the keyboard.
-Use **Propose Folder…** to add a destination. An approved move creates its
+Use **Propose Folder…** to add one folder or a nested path. Select it under
+**Proposed folders** in the review to create it even when no files will move
+there. **Validate Selected Changes** lists all new folders, including missing
+parents, before **Apply Reviewed Changes**. An approved move also creates its
 required missing folders. **Keep selected file in place** excludes the file's
 proposed changes. **Undo Edit** reverses the last draft edit without touching disk.
 
@@ -327,7 +329,8 @@ Conflicting destinations or stale originals stay visible and affected operations
 stay out of approval. If the reviewed root is replaced, reset or undo the old
 draft before approving changes. **Review Changes…** and **Review Destinations**
 show the exact selected paths and required folders. Applying creates one history
-entry that supports Undo for completed moves.
+entry that supports Undo for completed moves and created folders. Undo leaves a
+created folder in place if its contents or identity changed afterward.
 
 Open **Spring Cleaning → History…** to inspect completed, skipped, interrupted
 and unattempted steps. **Undo Completed Steps…** reverses the completed work
