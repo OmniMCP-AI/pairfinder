@@ -268,6 +268,11 @@ The imported review uses the currently selected folder's filenames and
 metadata to infer purpose, with no saved-purpose lookup. PairFinder accepts its
 own version 1 definitions and uses the built-in review adapter for playback.
 
+To add a portable skill to the menu, choose **Spring Cleaning → Add Skill to
+Menu…** and open its `SKILL.md`. Try it on the generated sample, then choose
+**Enable Menu Item**. Exporting creates the shareable definition on disk.
+Enabling saves a local copy for the menu.
+
 Open a third-party `SKILL.md` from the same menu to inspect its declarations and
 source text. PairFinder displays declared origin, revision, license, tools,
 dependencies and effects when it finds them in simple frontmatter. Host metadata
@@ -309,6 +314,8 @@ then try the sample and enable the update while PairFinder is running. The
 saved revision stays available through a failed reload. Use **Restore Previous
 Revision** to reopen the last saved definition even if the source file is
 missing. **Disable Menu Item** hides the run action and keeps the saved revision.
+**Remove from Library** removes the saved menu item and its revision history.
+The original `SKILL.md` stays on disk.
 
 Right-click a row to open it, choose a compatible macOS application for a file,
 reveal the item in Finder, or open the system share menu. The app chooser

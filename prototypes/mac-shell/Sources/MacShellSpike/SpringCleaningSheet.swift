@@ -73,7 +73,7 @@ struct SpringCleaningSheet: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .textSelection(.enabled)
-            Text(request.reviewedImport
+            Text(request.skill != nil
                  ? "Scans local names and metadata up to 1,000 entries and 6 levels."
                  : "Scans local names and metadata up to 1,000 entries and 6 levels. Space previews the selected original.")
                 .foregroundStyle(.secondary)
@@ -145,7 +145,7 @@ struct SpringCleaningSheet: View {
                         .disabled(batchRunning || loading || adviceReport == nil)
                 }
                 Spacer()
-                if !request.reviewedImport {
+                if request.skill == nil {
                     Button(previewOpen ? "Hide Preview" : "Preview") {
                         previewedEntry = previewOpen ? nil : selected
                     }
@@ -157,7 +157,7 @@ struct SpringCleaningSheet: View {
                     Button("Stop") { stopBatch() }
                 } else {
                     Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-                    if !request.reviewedImport {
+                    if request.skill == nil {
                         Button("Review Changes…", action: reviewChanges)
                             .disabled(approvalPipe == nil || !hasProposedChanges)
                     }
@@ -498,7 +498,7 @@ struct SpringCleaningSheet: View {
         } else { pipe = nil }
         output = Data()
         approvalPipe = pipe
-        let executable = request.reviewedImport ? CleaningCommands.builtInExecutable : CleaningCommands.executable
+        let executable = request.skill != nil ? CleaningCommands.builtInExecutable : CleaningCommands.executable
         worker.submit(executable: executable, arguments: arguments, input: pipe, onData: { data in
             guard id == reviewID else { return }
             output.append(data)
