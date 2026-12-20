@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 public final class ListingWorker {
-    private typealias Request = (Int, String, Data, () -> Void, (Result<Data, Error>) -> Void)
+    private typealias Request = (Int, String, [Data], () -> Void, (Result<Data, Error>) -> Void)
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "pairfinder.listing", qos: .userInitiated)
     private var pending: Request?
@@ -19,9 +19,14 @@ public final class ListingWorker {
 
     @discardableResult
     public func submit(executable: String, rawPath: Data, onStart: @escaping () -> Void = {}, completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
+        submit(executable: executable, arguments: [rawPath], onStart: onStart, completion: completion)
+    }
+
+    @discardableResult
+    public func submit(executable: String, arguments: [Data], onStart: @escaping () -> Void = {}, completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
         lock.lock()
         generation += 1
-        pending = (generation, executable, rawPath, onStart, completion)
+        pending = (generation, executable, arguments, onStart, completion)
         let waiting = running
         if !running {
             running = true
@@ -61,7 +66,7 @@ public final class ListingWorker {
     }
 
     private func execute(_ request: Request) throws -> Data {
-        guard !request.2.contains(0) else { throw posixError(EINVAL) }
+        guard !request.2.contains(where: { $0.contains(0) }) else { throw posixError(EINVAL) }
         var out: [Int32] = [0, 0]
         var err: [Int32] = [0, 0]
         guard pipe(&out) == 0 else { throw posixError(errno) }
@@ -87,12 +92,15 @@ public final class ListingWorker {
             code = posix_spawn_file_actions_addclose(&actions, fd)
         }
         let executable = strdup(request.1)!
-        let argument = UnsafeMutablePointer<CChar>.allocate(capacity: request.2.count + 1)
-        for (index, byte) in request.2.enumerated() { argument[index] = CChar(bitPattern: byte) }
-        argument[request.2.count] = 0
+        let arguments = request.2.map { bytes in
+            let pointer = UnsafeMutablePointer<CChar>.allocate(capacity: bytes.count + 1)
+            for (index, byte) in bytes.enumerated() { pointer[index] = CChar(bitPattern: byte) }
+            pointer[bytes.count] = 0
+            return pointer
+        }
         let environment = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)")! }
-        defer { free(executable); argument.deallocate(); environment.forEach { free($0) } }
-        var argv: [UnsafeMutablePointer<CChar>?] = [executable, argument, nil]
+        defer { free(executable); arguments.forEach { $0.deallocate() }; environment.forEach { free($0) } }
+        var argv: [UnsafeMutablePointer<CChar>?] = [executable] + arguments.map(Optional.some) + [nil]
         var envp: [UnsafeMutablePointer<CChar>?] = environment.map { $0 } + [nil]
         var pid: pid_t = 0
         var attributes: posix_spawnattr_t?

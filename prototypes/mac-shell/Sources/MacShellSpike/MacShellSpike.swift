@@ -97,6 +97,7 @@ private struct ShellView: View {
     @State private var lastActive = PreviewPaneFocus()
     @State private var previewWorker = PreviewWorker()
     @State private var purposeFolder: String?
+    @State private var compareOpen = false
 
     private var previewPath: Data? {
         let model = lastActive.active == .right ? right : left
@@ -115,6 +116,10 @@ private struct ShellView: View {
             }
         }
         .background(WindowReader { window = $0 })
+        .toolbar { Button("Compare") { compareOpen = true } }
+        .sheet(isPresented: $compareOpen) {
+            ComparisonSheet(leftPath: left.navigation.rawPath, rightPath: right.navigation.rawPath)
+        }
         .sheet(item: Binding(get: { purposeFolder.map(PurposeFolder.init) }, set: { purposeFolder = $0?.path })) { folder in
             PurposeSheet(folder: folder.path)
         }

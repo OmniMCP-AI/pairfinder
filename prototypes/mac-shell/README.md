@@ -5,7 +5,7 @@ the Rust listing core. It is not yet a release-ready application. From the
 repository root, build the adapter and run the shell:
 
 ```sh
-cargo build --bin pairfinder-list
+cargo build --bin pairfinder-list --bin pairfinder-purpose --bin pairfinder-compare
 cargo build --bin pairfinder-purpose
 swift run --package-path prototypes/mac-shell MacShellSpike
 ```
@@ -32,6 +32,12 @@ Application Support storage location, the shell rejects the choice before
 creating storage; the prototype does not yet offer another storage location.
 When the current path is not UTF-8, the path field displays its bytes in
 hexadecimal; type a normal path there to navigate to another location.
+
+Choose **Compare** in the window toolbar to compare the two open folders. The
+sheet shows metadata differences and any unavailable paths. Enable **Include
+subfolders** to recurse, and enter a timestamp tolerance in seconds if needed.
+File contents are unverified. Closing or cancelling the sheet cancels its
+comparison worker. Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 
 Space in a file pane toggles the preview beside the two panes. It follows the
 active pane's selection, shows file size and modification time, and uses the
