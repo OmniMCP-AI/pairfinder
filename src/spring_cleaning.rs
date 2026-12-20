@@ -13,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 pub const MAX_ENTRIES: usize = 1_000;
 pub const MAX_DEPTH: usize = 6;
 const HANDOFF_PURPOSE: &str = "Prepare client handoffs by keeping signed records and editable sources together, with drafts set aside for review.";
-const DIR_FLAGS: OFlags = OFlags::RDONLY
+pub(crate) const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
@@ -52,6 +52,8 @@ pub struct ReviewEntry {
     pub size: Option<u64>,
     pub reason: &'static str,
     pub proposed: Option<Vec<String>>,
+    #[serde(skip)]
+    pub(crate) checked: Option<fs::Stat>,
 }
 
 #[derive(Default, Serialize)]
@@ -62,6 +64,8 @@ pub struct Review {
     pub suggested_purpose: Option<&'static str>,
     pub purpose_evidence: Vec<Vec<String>>,
     pub purpose_error: Option<String>,
+    #[serde(skip)]
+    pub(crate) root_stat: Option<fs::Stat>,
 }
 
 /// Inspect one user-selected directory on one filesystem. Opens only directories.
@@ -78,6 +82,23 @@ pub fn review_folder(root: &Path, options: ReviewOptions) -> io::Result<Review> 
             "Exclusions must be relative paths inside the review folder.",
         ));
     }
+    let fd = open_local_root(root)?;
+    let stat = fs::fstat(&fd)?;
+    let mut report = Review {
+        root_stat: Some(stat),
+        ..Review::default()
+    };
+    scan(&fd, &stat, &[], &options.exclusions, &mut report)?;
+    report.entries.sort_by(|a, b| a.path.cmp(&b.path));
+    make_plan(&mut report, &options);
+    report.saved_purpose = options.purpose.map(|record| SavedPurpose {
+        source: record.source.to_string_lossy().into_owned(),
+        purpose: record.purpose,
+    });
+    Ok(report)
+}
+
+pub(crate) fn open_local_root(root: &Path) -> io::Result<OwnedFd> {
     let fd = fs::open(root, DIR_FLAGS, Mode::empty())?;
     #[cfg(target_os = "macos")]
     {
@@ -93,16 +114,7 @@ pub fn review_folder(root: &Path, options: ReviewOptions) -> io::Result<Review> 
             ));
         }
     }
-    let stat = fs::fstat(&fd)?;
-    let mut report = Review::default();
-    scan(&fd, &stat, &[], &options.exclusions, &mut report)?;
-    report.entries.sort_by(|a, b| a.path.cmp(&b.path));
-    make_plan(&mut report, &options);
-    report.saved_purpose = options.purpose.map(|record| SavedPurpose {
-        source: record.source.to_string_lossy().into_owned(),
-        purpose: record.purpose,
-    });
-    Ok(report)
+    Ok(fd)
 }
 
 fn scan(
@@ -137,6 +149,7 @@ fn scan(
             size: None,
             reason: "The filename cannot be represented as UTF-8.",
             proposed: None,
+            checked: None,
         };
         if is_excluded(&relative, exclusions) {
             entry.status = Status::Excluded;
@@ -144,6 +157,7 @@ fn scan(
         } else if name.to_str().is_some() {
             match fs::statat(fd, name, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(stat) => {
+                    entry.checked = Some(stat);
                     let kind = FileType::from_raw_mode(stat.st_mode);
                     entry.directory = kind == FileType::Directory;
                     if stat.st_dev != root.st_dev {

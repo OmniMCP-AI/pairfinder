@@ -1,5 +1,7 @@
 //! Portable filesystem operations for PairFinder.
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod cleaning_plan;
 #[cfg(unix)]
 pub mod disk_usage;
 pub mod exact_duplicates;

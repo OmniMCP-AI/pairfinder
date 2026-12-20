@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 public final class ListingWorker {
-    private typealias Request = (Int, String, [Data], () -> Void, ((Data) -> Void)?, (Result<Data, Error>) -> Void)
+    private typealias Request = (Int, String, [Data], () -> Void, ((Data) -> Void)?, (Result<Data, Error>) -> Void, Pipe?)
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "pairfinder.listing", qos: .userInitiated)
     private var pending: Request?
@@ -23,10 +23,10 @@ public final class ListingWorker {
     }
 
     @discardableResult
-    public func submit(executable: String, arguments: [Data], onStart: @escaping () -> Void = {}, onData: ((Data) -> Void)? = nil, completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
+    public func submit(executable: String, arguments: [Data], input: Pipe? = nil, onStart: @escaping () -> Void = {}, onData: ((Data) -> Void)? = nil, completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
         lock.lock()
         generation += 1
-        pending = (generation, executable, arguments, onStart, onData, completion)
+        pending = (generation, executable, arguments, onStart, onData, completion, input)
         let waiting = running
         if !running {
             running = true
@@ -86,6 +86,13 @@ public final class ListingWorker {
         var actions: posix_spawn_file_actions_t?
         var code = posix_spawn_file_actions_init(&actions)
         let actionsInitialized = code == 0
+        if code == 0, let input = request.6 {
+            let read = input.fileHandleForReading.fileDescriptor
+            code = posix_spawn_file_actions_adddup2(&actions, read, STDIN_FILENO)
+            if code == 0 && read != STDIN_FILENO {
+                code = posix_spawn_file_actions_addclose(&actions, read)
+            }
+        }
         if code == 0 { code = posix_spawn_file_actions_adddup2(&actions, out[1], STDOUT_FILENO) }
         if code == 0 { code = posix_spawn_file_actions_adddup2(&actions, err[1], STDERR_FILENO) }
         for fd in [out[0], out[1], err[0], err[1]] where code == 0 {

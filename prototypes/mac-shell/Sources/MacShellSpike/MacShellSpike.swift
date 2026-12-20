@@ -206,6 +206,7 @@ private struct ShellView: View {
     @State private var purposeFolder: String?
     @State private var cleaningRequest: SpringCleaningRequest?
     @State private var cleaningWorker = ListingWorker()
+    @State private var cleaningHistoryOpen = false
     @State private var compareOpen = false
     @State private var sshBrowserOpen = false
     @State private var smbConnectRequest: SMBConnectRequest?
@@ -268,6 +269,7 @@ private struct ShellView: View {
                     cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath)
                 }
                 Button("Open Skill…", action: openCleaningSkill)
+                Button("History…") { cleaningHistoryOpen = true }
             }
             .help("Review the active folder using local filenames and metadata")
             Button("Compare") { compareOpen = true }
@@ -299,7 +301,18 @@ private struct ShellView: View {
             .help("Select a file in each pane to compare their text")
         }
         .sheet(item: $cleaningRequest) { request in
-            SpringCleaningSheet(request: request, worker: cleaningWorker)
+            SpringCleaningSheet(request: request, worker: cleaningWorker, onChange: {
+                left.reload()
+                right.reload()
+                space.sample()
+            })
+        }
+        .sheet(isPresented: $cleaningHistoryOpen) {
+            CleaningHistorySheet {
+                left.reload()
+                right.reload()
+                space.sample()
+            }
         }
         .sheet(item: $textDiffRequest) { request in
             TextDiffSheet(request: request, worker: textDiffWorker) {

@@ -40,14 +40,14 @@ pub struct HistoryItem {
     pub error: Option<String>,
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
-struct Identity {
-    device: u64,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Identity {
+    pub(crate) device: u64,
     inode: u64,
 }
 
 impl Identity {
-    fn of(stat: &Stat) -> Self {
+    pub(crate) fn of(stat: &Stat) -> Self {
         Self {
             device: stat.st_dev as _,
             inode: stat.st_ino as _,
@@ -55,24 +55,28 @@ impl Identity {
     }
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
-struct FileState {
-    identity: Identity,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FileState {
+    pub(crate) identity: Identity,
     size: i64,
     mode: u32,
     uid: u32,
     gid: u32,
     links: u64,
     modified: i128,
-    changed: i128,
+    pub(crate) changed: i128,
 }
 
 impl FileState {
-    fn of(stat: &Stat) -> io::Result<Self> {
+    pub(crate) fn of(stat: &Stat) -> io::Result<Self> {
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
             return Err(io::Error::other("journaled moves require a regular file"));
         }
-        Ok(Self {
+        Ok(Self::metadata(stat))
+    }
+
+    pub(crate) fn metadata(stat: &Stat) -> Self {
+        Self {
             identity: Identity::of(stat),
             size: stat.st_size,
             mode: stat.st_mode as _,
@@ -81,7 +85,7 @@ impl FileState {
             links: stat.st_nlink as _,
             modified: stat.st_mtime as i128 * 1_000_000_000 + stat.st_mtime_nsec as i128,
             changed: stat.st_ctime as i128 * 1_000_000_000 + stat.st_ctime_nsec as i128,
-        })
+        }
     }
 }
 
@@ -109,7 +113,7 @@ impl Record {
 /// session per explicit manual command. No asset bytes are stored here.
 pub struct OperationJournal {
     root: PathBuf,
-    dir: File,
+    pub(crate) dir: File,
     #[cfg(test)]
     fail_after_rename: bool,
 }
@@ -168,11 +172,19 @@ impl OperationJournal {
     }
 
     fn save(&self, id: &str, record: &Record, replace: bool) -> io::Result<()> {
+        self.save_named(&Self::record_name(id)?, record, replace)
+    }
+
+    pub(crate) fn save_named(
+        &self,
+        name: &str,
+        record: &impl Serialize,
+        replace: bool,
+    ) -> io::Result<()> {
         self.check_root()?;
-        let name = Self::record_name(id)?;
         let mut attempt = 1;
         let (staged, file) = loop {
-            let staged = format!("{id}-{}-{attempt}.tmp", std::process::id());
+            let staged = format!("{name}-{}-{attempt}.tmp", std::process::id());
             match openat(
                 &self.dir,
                 &staged,
@@ -188,9 +200,9 @@ impl OperationJournal {
             serde_json::to_writer(&file, record)?;
             file.sync_all()?;
             if replace {
-                renameat(&self.dir, &staged, &self.dir, &name)?;
+                renameat(&self.dir, &staged, &self.dir, name)?;
             } else {
-                renameat_with(&self.dir, &staged, &self.dir, &name, RenameFlags::NOREPLACE)?;
+                renameat_with(&self.dir, &staged, &self.dir, name, RenameFlags::NOREPLACE)?;
             }
             self.dir.sync_all()
         })();
@@ -201,7 +213,10 @@ impl OperationJournal {
     }
 
     fn load(&self, id: &str) -> io::Result<Record> {
-        let name = Self::record_name(id)?;
+        self.load_named(&Self::record_name(id)?)
+    }
+
+    pub(crate) fn load_named<T: serde::de::DeserializeOwned>(&self, name: &str) -> io::Result<T> {
         let file = File::from(openat(
             &self.dir,
             name,
