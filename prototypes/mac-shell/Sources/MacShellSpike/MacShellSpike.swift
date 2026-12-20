@@ -37,13 +37,20 @@ private final class PaneModel: ObservableObject {
     @Published var waiting = false
     private(set) var generation = 0
     private var partialRecord = Data()
+    private var unpublishedItems: [Item] = []
+    private var publication: DispatchWorkItem?
     private var sorting: Task<Void, Never>?
     private let worker = ListingWorker()
     @Published private var smbMount: (root: Data, host: String)?
 
     var navigation: PaneNavigation { tabState.navigation }
-    var selectedItem: Item? { items.first { selection.contains($0.id) } }
-    var selectedItems: [Item] { items.filter { selection.contains($0.id) } }
+    var selectedItem: Item? {
+        guard !selection.isEmpty else { return nil }
+        return items.first { selection.contains($0.id) }
+    }
+    var selectedItems: [Item] {
+        selection.isEmpty ? [] : items.filter { selection.contains($0.id) }
+    }
     var smbHost: String? {
         guard let smbMount else { return nil }
         let path = navigation.rawPath
@@ -97,6 +104,9 @@ private final class PaneModel: ObservableObject {
     func stop() {
         generation += 1
         sorting?.cancel()
+        publication?.cancel()
+        publication = nil
+        unpublishedItems.removeAll()
         worker.cancel()
     }
 
@@ -104,6 +114,9 @@ private final class PaneModel: ObservableObject {
         generation += 1
         let request = generation
         sorting?.cancel()
+        publication?.cancel()
+        publication = nil
+        unpublishedItems.removeAll()
         loading = true
         error = nil
         items = []
@@ -129,16 +142,21 @@ private final class PaneModel: ObservableObject {
                 return Item(id: id, path: bytes, directory: record.first == 100, name: name, rawName: component)
             }
             self.partialRecord.removeSubrange(...end)
-            self.items.append(contentsOf: added)
+            self.unpublishedItems.append(contentsOf: added)
+            self.publishSoon(request: request)
         }) { [weak self] result in
             guard let self, self.generation == request else { return }
             self.waiting = false
+            self.publication?.cancel()
+            self.publication = nil
             switch result {
             case .success:
                 if !self.partialRecord.isEmpty { self.error = "Incomplete listing: invalid output." }
             case .failure(let error): self.error = "Incomplete listing: \(error.localizedDescription)"
             }
-            self.sorting = Task.detached(priority: .userInitiated) { [weak self, items = self.items] in
+            let items = self.items + self.unpublishedItems
+            self.unpublishedItems.removeAll()
+            self.sorting = Task.detached(priority: .userInitiated) { [weak self, items] in
                 guard let sorted = try? items.sorted(by: { first, second in
                     try Task.checkCancellation()
                     return first.rawName.lexicographicallyPrecedes(second.rawName)
@@ -146,6 +164,26 @@ private final class PaneModel: ObservableObject {
                 await self?.finishSorting(sorted, request: request)
             }
         }
+    }
+
+    private func publishSoon(request: Int) {
+        if items.isEmpty {
+            publishRows()
+        } else if publication == nil {
+            let publication = DispatchWorkItem { [weak self] in
+                guard let self, self.generation == request else { return }
+                self.publication = nil
+                self.publishRows()
+            }
+            self.publication = publication
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150), execute: publication)
+        }
+    }
+
+    private func publishRows() {
+        guard !unpublishedItems.isEmpty else { return }
+        items.append(contentsOf: unpublishedItems)
+        unpublishedItems.removeAll(keepingCapacity: true)
     }
 
     @MainActor
