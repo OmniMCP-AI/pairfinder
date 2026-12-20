@@ -7,6 +7,7 @@ Start with the [v0.2 specification](specs/spec-v0.2-mvp.md) and the
 | --- | --- |
 | [Requirements](requirements/base-requirements.md) | Stable PF and NFR identifiers, priorities, acceptance outcomes and issue links |
 | [macOS prototype](../prototypes/mac-shell/README.md) | Build and try the current native app |
+| [Source-linked wiki topics](source-wiki.md) | Preview and publish a cited Obsidian Markdown topic |
 | [Roadmap](ROADMAP.md) | MVP boundaries, build order, dependencies and future choices |
 | [Skill ecosystems](research/skill-ecosystems.md) | GitHub skills, marketplaces, CLI candidates and reuse considerations |
 | [Ecosystem survey](research/ecosystem-survey.md) | File managers, comparison tools and cross-platform alternatives |
