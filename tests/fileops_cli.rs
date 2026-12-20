@@ -16,7 +16,10 @@ fn move_reports_keep_both_and_discloses_no_undo() -> io::Result<()> {
     assert!(output.status.success(), "{:?}", output.stderr);
     let outcome: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(outcome["status"], "moved");
-    assert_eq!(outcome["path"], "report (2)");
+    assert_eq!(
+        outcome["path"].as_str(),
+        tree.path().canonicalize()?.join("report (2)").to_str()
+    );
     assert!(String::from_utf8_lossy(&output.stderr).contains("no undo"));
     assert_eq!(fs::read(tree.path().join("report"))?, b"original");
     assert_eq!(fs::read(tree.path().join("report (2)"))?, b"draft");

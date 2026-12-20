@@ -6,9 +6,10 @@ use pairfinder_core::{
 };
 use std::env;
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "+pairfinder-fileops create --skip|--keep-both DESTINATION
+const USAGE: &str = "pairfinder-fileops create --skip|--keep-both DESTINATION
 pairfinder-fileops copy|move|rename --skip|--keep-both SOURCE DESTINATION
 
 Draft adapter for direct local operations. Use paths you are authorized to
@@ -41,6 +42,7 @@ fn run() -> io::Result<()> {
     let warn = || eprintln!("This operation has no undo in PairFinder.");
     let (status, path) = match (action.to_str(), paths) {
         (Some("create"), [destination]) => {
+            let destination = mutable_path(Path::new(destination))?;
             warn();
             match create_empty_file(destination, policy)? {
                 CreateOutcome::Created(path) => ("created", path),
@@ -48,6 +50,7 @@ fn run() -> io::Result<()> {
             }
         }
         (Some("copy"), [source, destination]) => {
+            let destination = mutable_path(Path::new(destination))?;
             warn();
             match copy_file(source, destination, policy)? {
                 CopyOutcome::Copied(path) => ("copied", path),
@@ -55,6 +58,8 @@ fn run() -> io::Result<()> {
             }
         }
         (Some("move" | "rename"), [source, destination]) => {
+            let source = mutable_path(Path::new(source))?;
+            let destination = mutable_path(Path::new(destination))?;
             warn();
             match move_item(source, destination, policy)? {
                 MoveOutcome::Moved(path) => ("moved", path),
@@ -72,4 +77,51 @@ fn run() -> io::Result<()> {
         }),
     };
     writeln!(io::stdout(), "{output}")
+}
+
+fn mutable_path(path: &Path) -> io::Result<PathBuf> {
+    let leaf = path
+        .as_os_str()
+        .as_encoded_bytes()
+        .rsplit(|byte| *byte == b'/')
+        .next();
+    let name = match leaf {
+        Some(b"" | b"." | b"..") | None => None,
+        _ => path.file_name(),
+    }
+    .ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a file or folder name",
+        )
+    })?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()?;
+    let destination = parent.join(name);
+    let protected = [
+        "/System",
+        "/Library",
+        "/bin",
+        "/sbin",
+        "/usr",
+        "/etc",
+        "/private/etc",
+        "/dev",
+        "/proc",
+        "/sys",
+    ];
+    if parent == Path::new("/")
+        || protected
+            .iter()
+            .any(|root| destination.starts_with(root) || path.starts_with(root))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "system location is protected",
+        ));
+    }
+    Ok(destination)
 }

@@ -141,6 +141,7 @@ private struct ShellView: View {
     @State private var purposeFolder: String?
     @State private var compareOpen = false
     @State private var openWithItem: Item?
+    @State private var fileAction: FileAction?
 
     private var previewPath: Data? {
         let model = lastActive.active == .right ? right : left
@@ -159,12 +160,23 @@ private struct ShellView: View {
             }
         }
         .background(WindowReader { window = $0 })
-        .toolbar { Button("Compare") { compareOpen = true } }
+        .toolbar {
+            Button("Compare") { compareOpen = true }
+            Button("New File") {
+                let active = lastActive.active == .right ? right : left
+                fileAction = FileAction(kind: .create, source: nil,
+                                        destinationFolder: active.navigation.rawPath,
+                                        initialName: Data("Untitled".utf8))
+            }
+        }
         .sheet(isPresented: $compareOpen) {
             ComparisonSheet(leftPath: left.navigation.rawPath, rightPath: right.navigation.rawPath)
         }
         .sheet(item: $openWithItem) { item in
             OpenWithSheet(file: item.fileURL, name: item.name)
+        }
+        .sheet(item: $fileAction) { action in
+            FileActionSheet(action: action) { left.reload(); right.reload() }
         }
         .sheet(item: Binding(get: { purposeFolder.map(PurposeFolder.init) }, set: { purposeFolder = $0?.path })) { folder in
             PurposeSheet(folder: folder.path)
@@ -247,6 +259,26 @@ private struct ShellView: View {
                     }
                     Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.fileURL]) }
                     ShareLink(item: item.fileURL)
+                    Divider()
+                    Button("Rename…") {
+                        fileAction = FileAction(kind: .rename, source: item.path,
+                                                destinationFolder: model.navigation.rawPath,
+                                                initialName: item.rawName)
+                    }
+                    if !item.directory {
+                        Button("Copy to Other Pane…") {
+                            let other = pane == .left ? right : left
+                            fileAction = FileAction(kind: .copy, source: item.path,
+                                                    destinationFolder: other.navigation.rawPath,
+                                                    initialName: item.rawName)
+                        }
+                    }
+                    Button("Move to Other Pane…") {
+                        let other = pane == .left ? right : left
+                        fileAction = FileAction(kind: .move, source: item.path,
+                                                destinationFolder: other.navigation.rawPath,
+                                                initialName: item.rawName)
+                    }
                 }
             }
             .focused($focus, equals: pane)

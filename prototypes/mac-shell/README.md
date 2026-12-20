@@ -5,8 +5,7 @@ the Rust listing core. It is not yet a release-ready application. From the
 repository root, build the adapter and run the shell:
 
 ```sh
-cargo build --bin pairfinder-list --bin pairfinder-purpose --bin pairfinder-compare
-cargo build --bin pairfinder-purpose
+cargo build --bins
 swift run --package-path prototypes/mac-shell MacShellSpike
 ```
 
@@ -36,6 +35,13 @@ hexadecimal; type a normal path there to navigate to another location.
 Right-click a row to open it, choose a compatible macOS application for a file,
 reveal the item in Finder, or open the system share menu. The app chooser
 queries Launch Services and leaves the system default unchanged.
+
+Use **New File** in the toolbar. From a row, choose **Rename**, **Copy to Other
+Pane**, or **Move to Other Pane**. The sheet shows the destination and allows
+skipping a collision or keeping both items. This prototype handles one item
+at a time, and these actions have no journal or undo. Copies support regular
+files, and moves and renames require a filesystem with exclusive rename.
+Set `PAIRFINDER_FILEOPS` to use a custom adapter path.
 
 Choose **Compare** in the window toolbar to compare the two open folders. The
 sheet shows metadata differences and any unavailable paths. Enable **Include

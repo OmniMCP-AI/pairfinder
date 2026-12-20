@@ -88,8 +88,6 @@ fn same_entry(left: &Stat, right: &Stat) -> bool {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn open_parent(path: &Path) -> io::Result<(OwnedFd, &OsStr)> {
-    // Path::file_name normalizes trailing slashes and ".". Reject both so we
-    // never rename a different entry from the one spelled by the caller.
     let leaf = path
         .as_os_str()
         .as_encoded_bytes()
