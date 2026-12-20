@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use pairfinder_core::json_compare::compare_json_files;
 use pairfinder_core::{text_diff::diff_files, text_merge::merge_files};
 use std::env;
 use std::io::{self, Write};
@@ -15,6 +17,10 @@ fn run() -> io::Result<()> {
     let cancel = AtomicBool::new(false);
     let mut output = io::stdout().lock();
     match args.as_slice() {
+        #[cfg(unix)]
+        [mode, left, right] if mode == "--json" => {
+            serde_json::to_writer(&mut output, &compare_json_files(left, right, &cancel))
+        }
         [left, right] => serde_json::to_writer(&mut output, &diff_files(left, right, &cancel)),
         [mode, base, left, right] if mode == "--three-way" => {
             serde_json::to_writer(&mut output, &merge_files(base, left, right, &cancel))
@@ -22,7 +28,7 @@ fn run() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "expected: pairfinder-diff left-file right-file or pairfinder-diff --three-way base-file left-file right-file",
+                "expected: pairfinder-diff [--json] left-file right-file or pairfinder-diff --three-way base-file left-file right-file",
             ));
         }
     }

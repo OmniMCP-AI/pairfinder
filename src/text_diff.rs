@@ -111,6 +111,20 @@ pub fn diff_files(
 
 #[cfg(unix)]
 pub(crate) fn read_text(path: &Path, cancel: &AtomicBool) -> Result<String, String> {
+    read_file(path, cancel, read_open_text)
+}
+
+#[cfg(unix)]
+pub(crate) fn read_utf8_file(path: &Path, cancel: &AtomicBool) -> Result<String, String> {
+    read_file(path, cancel, read_open_utf8)
+}
+
+#[cfg(unix)]
+fn read_file(
+    path: &Path,
+    cancel: &AtomicBool,
+    read: impl FnOnce(fs::File, &Metadata, &AtomicBool) -> Result<String, String>,
+) -> Result<String, String> {
     let expected = fs::symlink_metadata(path).map_err(read_failure)?;
     check_text_file(&expected)?;
     let file = OpenOptions::new()
@@ -118,7 +132,7 @@ pub(crate) fn read_text(path: &Path, cancel: &AtomicBool) -> Result<String, Stri
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .map_err(read_failure)?;
-    let text = read_open_text(file, &expected, cancel)?;
+    let text = read(file, &expected, cancel)?;
     if !same_state(
         &expected,
         &fs::symlink_metadata(path).map_err(read_failure)?,
@@ -148,6 +162,17 @@ fn check_text_file(expected: &Metadata) -> Result<(), String> {
 /// The caller is responsible for safely opening and revalidating its directory entry.
 #[cfg(unix)]
 pub(crate) fn read_open_text(
+    file: fs::File,
+    expected: &Metadata,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    let text = read_open_utf8(file, expected, cancel)?;
+    check_text_lines(&text, cancel)?;
+    Ok(text)
+}
+
+#[cfg(unix)]
+fn read_open_utf8(
     mut file: fs::File,
     expected: &Metadata,
     cancel: &AtomicBool,
@@ -181,8 +206,12 @@ pub(crate) fn read_open_text(
     {
         return Err("File changed while reading.".into());
     }
-    let text = String::from_utf8(bytes)
-        .map_err(|_| "Binary data or unsupported encoding. Expected UTF-8 text.".to_owned())?;
+    String::from_utf8(bytes)
+        .map_err(|_| "Binary data or unsupported encoding. Expected UTF-8 text.".to_owned())
+}
+
+#[cfg(unix)]
+fn check_text_lines(text: &str, cancel: &AtomicBool) -> Result<(), String> {
     for (index, line) in text.split_inclusive('\n').enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err("Reading cancelled.".into());
@@ -208,7 +237,7 @@ pub(crate) fn read_open_text(
             ));
         }
     }
-    Ok(text)
+    Ok(())
 }
 
 #[cfg(unix)]
