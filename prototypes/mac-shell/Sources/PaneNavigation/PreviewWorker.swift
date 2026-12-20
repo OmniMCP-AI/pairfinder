@@ -8,6 +8,7 @@ public struct PreviewPaneFocus {
 }
 
 public final class PreviewWorker {
+    /// May be called concurrently for up to two selections.
     public typealias Loader = (Data) throws -> PreviewDetails
     private struct Request {
         let generation: Int
@@ -15,11 +16,11 @@ public final class PreviewWorker {
         let completion: (Result<PreviewDetails, Error>) -> Void
     }
     private let lock = NSLock()
-    private let queue = DispatchQueue(label: "PairFinder.preview.metadata", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "PairFinder.preview.metadata", qos: .userInitiated, attributes: .concurrent)
     private let loader: Loader
     private var generation = 0
     private var pending: Request?
-    private var running = false
+    private var activeWorkers = 0
 
     public init(loader: @escaping Loader = PreviewDetails.inspect(rawPath:)) { self.loader = loader }
 
@@ -27,10 +28,11 @@ public final class PreviewWorker {
         lock.lock()
         generation += 1
         pending = Request(generation: generation, path: rawPath, completion: completion)
-        let start = !running
-        running = true
+        // One blocked filesystem lookup leaves a slot for the current selection.
+        let startWorker = activeWorkers < 2
+        if startWorker { activeWorkers += 1 }
         lock.unlock()
-        if start { queue.async { self.drain() } }
+        if startWorker { queue.async { self.drain() } }
     }
 
     public func cancel() {
@@ -44,7 +46,7 @@ public final class PreviewWorker {
         while true {
             lock.lock()
             guard let request = pending else {
-                running = false
+                activeWorkers -= 1
                 lock.unlock()
                 return
             }

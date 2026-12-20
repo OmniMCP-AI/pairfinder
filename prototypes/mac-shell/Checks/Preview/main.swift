@@ -23,21 +23,28 @@ let started = DispatchSemaphore(value: 0)
 let release = DispatchSemaphore(value: 0)
 let lock = NSLock()
 var loaded: [Data] = []
+let stalledPaths = [Data("first stalled lookup".utf8), Data("second stalled lookup".utf8)]
 let worker = PreviewWorker { path in
     lock.lock()
     loaded.append(path)
     lock.unlock()
-    if path == Data("slow".utf8) {
+    if stalledPaths.contains(path) {
         started.signal()
         release.wait()
     }
     return details
 }
-defer { release.signal(); worker.cancel() }
+defer {
+    worker.cancel()
+    release.signal()
+    release.signal()
+}
 var obsoleteDelivered = false
 var latestDelivered = false
-worker.submit(rawPath: Data("slow".utf8)) { _ in obsoleteDelivered = true }
-precondition(started.wait(timeout: .now() + 5) == .success, "First request did not start")
+for path in stalledPaths {
+    worker.submit(rawPath: path) { _ in obsoleteDelivered = true }
+    precondition(started.wait(timeout: .now() + 5) == .success, "Stalled request did not start")
+}
 worker.submit(rawPath: Data("intermediate".utf8)) { _ in obsoleteDelivered = true }
 worker.submit(rawPath: Data("latest".utf8)) { _ in latestDelivered = true }
 release.signal()
@@ -47,5 +54,5 @@ lock.lock()
 let observed = loaded
 lock.unlock()
 precondition(latestDelivered && !obsoleteDelivered, "Only the latest selection may be delivered")
-precondition(observed == [Data("slow".utf8), Data("latest".utf8)], "Intermediate requests must not accumulate")
+precondition(observed == stalledPaths + [Data("latest".utf8)], "Intermediate requests must not accumulate")
 print("Preview checks passed")
