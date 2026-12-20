@@ -61,8 +61,10 @@ to forget the suggestion.
 Open **Cleanup Advice** from the Spring Cleaning preview launched by **Review a Folder** or
 **Review Folder Growth**. A completed Disk Usage comparison shows the folder's measured growth
 when available. **Verify Exact Duplicates** checks file contents within the same reviewed scope.
-You can remember which paths to keep or dismiss those suggestions. Use **Forget Choices for
-This Folder** to reset them.
+You can remember which paths to keep or dismiss those suggestions. If you know you can get
+another copy, choose **I Can Replace This File** to use that information in the recommendation.
+This choice applies to the file revision you reviewed. A new review of an edited or replaced
+file needs fresh confirmation. Use **Forget Choices for This Folder** to reset these choices.
 
 Select candidates and choose **Measure Free Space Baseline** to record a reading alongside their
 estimated logical size. After you act, return to Free Space and use **Measure After Cleanup**.

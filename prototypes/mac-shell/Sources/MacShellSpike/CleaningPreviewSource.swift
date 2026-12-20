@@ -13,7 +13,7 @@ struct CleaningReport: Decodable {
         let proposed: [String]?
         fileprivate let previewStamp: CleaningPreviewSource.Stamp?
 
-        struct Revision: Equatable {
+        struct Revision: Codable, Equatable {
             let stamp: CleaningPreviewSource.Stamp
             let size: Int64
         }

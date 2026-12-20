@@ -6,7 +6,7 @@ public struct CleanupAdvice {
         case keep = "Keep", review = "Review", archive = "Consider external archive"
     }
 
-    public enum Choice: String, Codable { case keep, dismiss }
+    public enum Choice: String, Codable { case keep, dismiss, replaceable }
 
     public enum Role {
         case ordinary, photograph, replaceableDownload, preservedOriginal, draft
@@ -80,7 +80,9 @@ public struct CleanupAdvice {
                 return item?.bytes == group.fileBytes && item?.choice != .dismiss ? item : nil
             }
             guard members.count >= 2 else { continue }
-            let keeper = members.first { $0.choice == .keep || $0.role == .preservedOriginal } ?? members[0]
+            let keeper = members.first { $0.choice == .keep || $0.role == .preservedOriginal }
+                ?? members.first { $0.choice != .replaceable }
+                ?? members[0]
             retained.insert(keeper.id)
             duplicates.formUnion(members.map(\.id).filter { $0 != keeper.id })
         }
@@ -95,7 +97,10 @@ public struct CleanupAdvice {
             } else if retained.contains(item.id) {
                 verdict = (.keep, "Retain a copy from this byte-for-byte matching group. Check which location and metadata matter.")
             } else if duplicates.contains(item.id) {
-                verdict = (.review, "The scan verified a byte-for-byte match. Check which copy you need, including its location and metadata.")
+                let evidence = item.choice == .replaceable ? "You marked this file as replaceable. " : ""
+                verdict = (.review, evidence + "The scan verified a byte-for-byte match. Check which copy you need, including its location and metadata.")
+            } else if item.choice == .replaceable {
+                verdict = (.archive, "You marked this file as replaceable. Check that the available copy includes the version you need.")
             } else {
                 switch item.role {
                 case .photograph:
