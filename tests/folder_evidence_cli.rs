@@ -341,6 +341,173 @@ fn word_evidence_discloses_omitted_and_unreadable_content() {
     assert_eq!(ask("What is the renewal date?")["sufficient"], false);
 }
 
+fn odt_fixture(body: &str, parts: &[(&str, &str)]) -> Vec<u8> {
+    let mut package = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let compressed = stored.compression_method(zip::CompressionMethod::Deflated);
+    package.start_file("mimetype", stored).unwrap();
+    package
+        .write_all(b"application/vnd.oasis.opendocument.text")
+        .unwrap();
+    package
+        .start_file("META-INF/manifest.xml", compressed)
+        .unwrap();
+    package.write_all(br#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text" manifest:version="1.3"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>"#).unwrap();
+    for (name, _) in parts {
+        write!(
+            package,
+            r#"<manifest:file-entry manifest:full-path="{name}" manifest:media-type="text/xml"/>"#
+        )
+        .unwrap();
+    }
+    package.write_all(b"</manifest:manifest>").unwrap();
+    package.start_file("content.xml", compressed).unwrap();
+    write!(package, r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:d="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" office:version="1.3"><office:body><office:text>{body}</office:text></office:body></office:document-content>"#).unwrap();
+    for (name, text) in parts {
+        package.start_file(*name, compressed).unwrap();
+        package.write_all(text.as_bytes()).unwrap();
+    }
+    package.finish().unwrap().into_inner()
+}
+
+#[test]
+fn opendocument_evidence_reopens_body_lines_under_the_current_grant() {
+    use serde_json::json;
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("authorized");
+    fs::create_dir(&root).unwrap();
+    let report = root.join("schedule.ODT");
+    let body = concat!(
+        "<d:h d:outline-level=\"1\">Project: Horizon</d:h>",
+        "<d:list><d:list-item><d:p>Launch   <d:span>date:</d:span>",
+        "<d:s d:c=\"2\"/>12 June &amp; 19 June",
+        "<d:line-break/>Bring a copy.</d:p></d:list-item></d:list>",
+        "<d:p><d:a xlink:href=\"https://example.invalid/schedule\">Confirm</d:a>",
+        "<d:tab/>with release team.</d:p>",
+    );
+    let original = odt_fixture(body, &[]);
+    fs::write(&report, &original).unwrap();
+    let grant = json(query("scope", &root, &[]));
+    let mut session = TextSession::start(&root, grant.as_str().unwrap());
+    let question = json!({"question": "What is the launch date?"});
+
+    let response = session.request(question.clone());
+    let answer = &response["result"];
+    assert_eq!(answer["sufficient"], true);
+    assert_eq!(answer["read"], 1);
+    assert_eq!(answer["partial"], 0);
+    let citation = &answer["citations"][0];
+    assert_eq!(citation["path"], json!(b"schedule.ODT"));
+    assert!(citation.get("page").is_none());
+    assert_eq!(citation["line"], 2);
+    assert_eq!(citation["text"], "Launch date:  12 June & 19 June");
+    let open = json!({"citation": citation});
+    let passage = session.request(open.clone());
+    assert_eq!(passage["result"]["first_line"], 1);
+    assert_eq!(
+        passage["result"]["lines"],
+        json!([
+            "Project: Horizon",
+            "Launch date:  12 June & 19 June",
+            "Bring a copy.",
+            "Confirm\twith release team."
+        ])
+    );
+    assert_eq!(fs::read(&report).unwrap(), original);
+
+    fs::write(
+        &report,
+        odt_fixture(&body.replace("Horizon", "Asteria"), &[]),
+    )
+    .unwrap();
+    assert!(session.request(open)["error"].is_string());
+    let current = session.request(question.clone());
+    let current_citation = &current["result"]["citations"][0];
+    assert_ne!(current_citation["revision"], citation["revision"]);
+
+    let outside = fixture.path().join("revoked.odt");
+    fs::rename(&report, &outside).unwrap();
+    symlink(&outside, &report).unwrap();
+    let revoked = session.request(question);
+    assert_eq!(revoked["result"]["citations"], json!([]));
+    assert_eq!(revoked["result"]["sufficient"], false);
+    assert!(session.request(json!({"citation": current_citation}))["error"].is_string());
+}
+
+#[test]
+fn opendocument_evidence_discloses_omitted_and_unreadable_content() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("authorized");
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        fixture.path().join("outside.odt"),
+        odt_fixture("<d:p>Renewal date: 31 October</d:p>", &[]),
+    )
+    .unwrap();
+    let body = "<d:p>Launch date: 12 June</d:p>";
+    let styles = concat!(
+        r#"<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:d="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.3">"#,
+        r#"<office:master-styles><style:master-page style:name="Default" style:page-layout-name="Layout">"#,
+        "<style:header><d:p>Renewal date: 17 October</d:p></style:header>",
+        "</style:master-page></office:master-styles></office:document-styles>",
+    );
+    fs::write(
+        root.join("header.odt"),
+        odt_fixture(body, &[("styles.xml", styles)]),
+    )
+    .unwrap();
+    fs::write(
+        root.join("omissions.odt"),
+        odt_fixture(
+            concat!(
+                "<d:p>Launch date: 19 June</d:p>",
+                r#"<d:section d:display="none"><d:p>Renewal date: 12 October</d:p></d:section>"#,
+                r#"<d:section d:name="External"><d:section-source xlink:href="../outside.odt"/>"#,
+                "<d:p>Renewal date: 21 October</d:p></d:section>",
+                r#"<d:p>Renewal<d:s d:c="1000000000"/>date: 28 October</d:p>"#,
+            ),
+            &[],
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("broken.odt"), b"Broken package").unwrap();
+    fs::write(
+        root.join("oversized.odt"),
+        odt_fixture(&format!("{body}{}", " ".repeat(1024 * 1024)), &[]),
+    )
+    .unwrap();
+
+    let grant = json(query("scope", &root, &[]));
+    let ask = |question| json(query("answer", &root, &[grant.as_str().unwrap(), question]));
+    let answer = ask("What is the launch date?");
+    assert_eq!(answer["read"], 2);
+    assert_eq!(answer["partial"], 2);
+    assert_eq!(answer["unreadable"], 2);
+    assert_eq!(answer["skipped"], 0);
+    assert_eq!(answer["conflicts"][0]["field"], "launch date");
+    let issues = answer["issues"].as_array().unwrap();
+    for (path, reason) in [
+        (&b"header.odt"[..], "omitted"),
+        (b"omissions.odt", "omitted"),
+        (b"broken.odt", "Could not open OpenDocument Text package"),
+        (b"oversized.odt", "extraction limit"),
+    ] {
+        let path = serde_json::to_value(path).unwrap();
+        let issue = issues.iter().find(|issue| issue["path"] == path).unwrap();
+        assert!(issue["reason"].as_str().unwrap().contains(reason));
+    }
+    let ask_renewal = ask("What is the renewal date?");
+    assert_eq!(ask_renewal["sufficient"], false);
+    assert!(ask_renewal["citations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|citation| !citation["text"].as_str().unwrap().contains("October")));
+}
+
 #[cfg(target_os = "macos")]
 fn pdf_fixture(pages: &[&str]) -> Vec<u8> {
     let kids = (0..pages.len())

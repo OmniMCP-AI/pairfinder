@@ -41,8 +41,12 @@ struct FolderSourceQuestionView: View {
                 let lineLabel = ocr == true ? "OCR line" : "line"
                 return "\(name), page \(page), \(lineLabel) \(line)"
             }
-            if String(decoding: path, as: UTF8.self).lowercased().hasSuffix(".docx") {
+            let lowerPath = String(decoding: path, as: UTF8.self).lowercased()
+            if lowerPath.hasSuffix(".docx") {
                 return "\(name), Word body text line \(line)"
+            }
+            if lowerPath.hasSuffix(".odt") {
+                return "\(name), OpenDocument body text line \(line)"
             }
             return "\(name), line \(line)"
         }
@@ -115,7 +119,7 @@ struct FolderSourceQuestionView: View {
             HStack(alignment: .top) {
                 if folderIsCurrent {
                     Text(scope == nil
-                         ? "Allow local reading of Markdown, plain text, PDF text, Word (.docx) body text and CSV rows in this folder and its subfolders. CSV files use their first record as column headings."
+                         ? "Allow local reading of Markdown, plain text, PDF text, Word (.docx) and OpenDocument Text (.odt) body text, and CSV rows in this folder and its subfolders. CSV files use their first record as column headings."
                          : "This folder is allowed for local text questions.")
                         .foregroundStyle(.secondary)
                     Spacer()

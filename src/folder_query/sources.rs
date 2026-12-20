@@ -17,6 +17,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 pub(crate) mod docx;
+mod odt;
+mod package_xml;
 #[cfg(target_os = "macos")]
 mod pdf;
 
@@ -853,6 +855,16 @@ fn read_source(
                 issue: extracted.issue,
             }
         }
+        SourceFormat::Odt => {
+            let bytes = read_snapshot(&file, &stat, format.bytes_limit(), "OpenDocument Text")?;
+            let (text, issue) = odt::extract(&bytes)?;
+            IndexedSource {
+                stat,
+                revision: snapshot_revision(&stat, &bytes),
+                content: Content::Sections(vec![Section::new(None, text)]),
+                issue,
+            }
+        }
         #[cfg(target_os = "macos")]
         SourceFormat::Pdf => {
             let bytes = read_snapshot(&file, &stat, format.bytes_limit(), "PDF")?;
@@ -951,6 +963,7 @@ enum SourceFormat {
     Text,
     Csv,
     Docx,
+    Odt,
     #[cfg(target_os = "macos")]
     Pdf,
 }
@@ -964,6 +977,9 @@ impl SourceFormat {
         }
         if ext.eq_ignore_ascii_case("docx") {
             return Some(Self::Docx);
+        }
+        if ext.eq_ignore_ascii_case("odt") {
+            return Some(Self::Odt);
         }
         if ext.eq_ignore_ascii_case("csv") {
             return Some(Self::Csv);
@@ -979,6 +995,7 @@ impl SourceFormat {
             Self::Text => MAX_FILE_BYTES,
             Self::Csv => csv::MAX_BYTES,
             Self::Docx => docx::MAX_DOCX_BYTES,
+            Self::Odt => odt::MAX_ODT_BYTES,
             #[cfg(target_os = "macos")]
             Self::Pdf => pdf::MAX_PDF_BYTES,
         }
@@ -986,7 +1003,7 @@ impl SourceFormat {
 
     fn requires_page(self) -> bool {
         match self {
-            Self::Text | Self::Csv | Self::Docx => false,
+            Self::Text | Self::Csv | Self::Docx | Self::Odt => false,
             #[cfg(target_os = "macos")]
             Self::Pdf => true,
         }

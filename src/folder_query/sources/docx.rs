@@ -1,14 +1,12 @@
+use super::package_xml::{parse_xml, read_part, MAX_DOCUMENT_XML_BYTES, MAX_PARTS};
 use crate::text_diff::{MAX_FILE_BYTES, MAX_LINE_BYTES};
-use roxmltree::{Document, Node, ParsingOptions};
-use std::io::{Cursor, Read, Seek};
-use zip::read::ZipFileEntry;
+use roxmltree::{Document, Node};
+use std::io::Cursor;
 use zip::unstable::read::ZipIterable;
 
 pub(crate) const MAX_DOCX_BYTES: usize = 4 * 1024 * 1024;
-const MAX_DOCUMENT_XML_BYTES: u64 = 1024 * 1024;
 const MAX_RELATIONSHIPS_XML_BYTES: u64 = 64 * 1024;
-const MAX_PARTS: usize = 1024;
-const MAX_XML_NODES: u32 = 50_000;
+const FORMAT: &str = "Word document";
 const MAX_DEPTH: usize = 64;
 const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const DOCUMENT_TYPES: [&str; 2] = [
@@ -54,9 +52,10 @@ pub(crate) fn extract(bytes: &[u8]) -> Result<ExtractedDocx, String> {
         relationships.ok_or("Word document package relationships are missing.")?,
         parts.reader_mut(),
         MAX_RELATIONSHIPS_XML_BYTES,
+        FORMAT,
         "package relationships",
     )?;
-    let relationships = parse_xml(&relationships)?;
+    let relationships = parse_xml(&relationships, FORMAT)?;
     let target = main_document_path(&relationships)?;
 
     let parts = package.files().map_err(invalid_package)?;
@@ -76,9 +75,10 @@ pub(crate) fn extract(bytes: &[u8]) -> Result<ExtractedDocx, String> {
         document.ok_or("Word document body XML is missing.")?,
         parts.reader_mut(),
         MAX_DOCUMENT_XML_BYTES,
+        FORMAT,
         "body XML",
     )?;
-    let xml = parse_xml(&xml)?;
+    let xml = parse_xml(&xml, FORMAT)?;
     let invalid_body = "Could not read Word document body XML.";
     let root = xml.root_element();
     let ns = root.tag_name().namespace().ok_or(invalid_body)?;
@@ -112,47 +112,6 @@ pub(crate) fn extract(bytes: &[u8]) -> Result<ExtractedDocx, String> {
         issue,
         body_incomplete: extracted.incomplete,
     })
-}
-
-fn read_part(
-    entry: ZipFileEntry<'_>,
-    reader: &mut (impl Read + Seek),
-    limit: u64,
-    name: &str,
-) -> Result<String, String> {
-    if entry.encrypted() || entry.is_symlink() || entry.is_dir() {
-        return Err(format!("Word document {name} is inaccessible."));
-    }
-    let size = entry.size();
-    if size > limit {
-        return Err(format!(
-            "Word document {name} exceeds the extraction limit."
-        ));
-    }
-    let unreadable = |_| format!("Could not read Word document {name}.");
-    let mut xml = String::new();
-    entry
-        .with_reader(reader, Default::default())
-        .map_err(unreadable)?
-        .take(size + 1)
-        .read_to_string(&mut xml)
-        .map_err(|_| format!("Could not read Word document {name}."))?;
-    if xml.len() as u64 != size {
-        return Err(format!("Could not read Word document {name}."));
-    }
-    Ok(xml)
-}
-
-fn parse_xml(xml: &str) -> Result<Document<'_>, String> {
-    Document::parse_with_options(
-        xml,
-        ParsingOptions {
-            allow_dtd: false,
-            nodes_limit: MAX_XML_NODES,
-            ..Default::default()
-        },
-    )
-    .map_err(|_| "Word document XML is unsupported, invalid, or exceeds extraction limits.".into())
 }
 
 fn main_document_path<'a>(xml: &'a Document<'_>) -> Result<&'a str, String> {
