@@ -20,9 +20,12 @@ public struct ScheduledFolderReview: Codable, Sendable {
     }
 
     private static let interval: TimeInterval = 3600
+    private enum VolumeArrival: Sendable { case pending, reported }
+
     private var grant: ScheduledReviewFolder?
     private var due: Date?
     private var offline = false
+    private var volumeArrival: VolumeArrival?
     private var snapshot: ScheduledReviewFolder.Snapshot?
     public private(set) var isPaused = false
     public private(set) var isStopped = false
@@ -44,6 +47,7 @@ public struct ScheduledFolderReview: Codable, Sendable {
         isPaused = false
         due = now
         offline = false
+        volumeArrival = nil
         snapshot = nil
     }
 
@@ -72,9 +76,19 @@ public struct ScheduledFolderReview: Codable, Sendable {
         clearGrant()
     }
 
-    public mutating func volumeUnmounted(at path: String, time now: Date) {
-        guard isActive, let grant, path == grant.mountPath else { return }
-        markOffline(folder: grant.path, at: now)
+    @discardableResult
+    public mutating func volumeMounted(at path: String) -> Bool {
+        guard isActive, grant?.mountPath == path, volumeArrival == nil else { return false }
+        volumeArrival = .pending
+        return true
+    }
+
+    @discardableResult
+    public mutating func volumeUnmounted(at path: String, time now: Date) -> Bool {
+        guard let grant, path == grant.mountPath else { return false }
+        if isActive { markOffline(folder: grant.path, at: now) }
+        else { volumeArrival = nil }
+        return true
     }
 
     public mutating func inspect(at now: Date) throws {
@@ -94,7 +108,10 @@ public struct ScheduledFolderReview: Codable, Sendable {
         let added = current.additions(since: snapshot)
         let scheduled = due.map { $0 <= now } ?? true
         let trigger: Trigger?
-        if offline { trigger = .volumeArrival }
+        if offline || volumeArrival == .pending {
+            trigger = .volumeArrival
+            volumeArrival = .reported
+        }
         else if let added, added > 0 { trigger = .newFiles }
         else { trigger = scheduled ? .scheduled : nil }
         offline = false
@@ -107,6 +124,7 @@ public struct ScheduledFolderReview: Codable, Sendable {
     }
 
     private mutating func markOffline(folder: String, at now: Date) {
+        volumeArrival = nil
         guard !offline else { return }
         offline = true
         record(.offline, triggeredBy: .folderUnavailable, folder: folder, at: now)
@@ -116,6 +134,7 @@ public struct ScheduledFolderReview: Codable, Sendable {
         grant = nil
         due = nil
         offline = false
+        volumeArrival = nil
         snapshot = nil
         isPaused = false
     }
