@@ -283,6 +283,12 @@ to remove its move from the simulation. This choice survives the supported
 offline refinements, “Keep drafts under each customer” and “Group drafts
 together”. Content shown in Quick Look stays separate from purpose inference.
 
+Use **Refine with Ollama…** to request either draft grouping in your own words.
+Review the text and confirm local-only mode before sending it to Ollama at
+`127.0.0.1:11434`. PairFinder sends the displayed text and classification
+instructions. The response can update draft grouping in the preview while keeping
+edits and exclusions. **Review Changes…** still opens the approval flow.
+
 After the same grouping correction in two reviews of a folder, Spring Cleaning
 offers to remember it. **Remember** uses the choice as the default in future
 reviews of the folder and its subfolders. The closest saved folder takes

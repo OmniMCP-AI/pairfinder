@@ -15,7 +15,6 @@ struct FolderQuestionSheet: View {
     let onFileChange: () -> Void
     let revealFolder: (Data) -> Bool
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("PairFinder.localQuestionModel") private var model = ""
     @State private var worker = ListingWorker()
     @State private var cleaningWorker = ListingWorker()
     @State private var cleaning: SpringCleaningRequest?
@@ -29,7 +28,6 @@ struct FolderQuestionSheet: View {
     @State private var selected: [UInt8]?
     @State private var modelQuestion: String?
     @State private var modelConsent = false
-    @State private var localOnly = false
     @State private var modelTask: Task<Void, Never>?
     @State private var requestID = UUID()
 
@@ -72,26 +70,12 @@ struct FolderQuestionSheet: View {
         .onChange(of: prompt) { _ in reset() }
         .onDisappear { reset(); cleaningWorker.cancel() }
         .sheet(isPresented: $modelConsent, onDismiss: { modelQuestion = nil }) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Send Question to Ollama").font(.headline)
-                Text("PairFinder sends the question and routing instructions to the service at 127.0.0.1:11434. Ollama’s settings control where the model runs.")
-                Text(modelQuestion ?? "").textSelection(.enabled)
-                TextField("Installed model name", text: $model)
-                Toggle("Ollama is running in local-only mode", isOn: $localOnly)
-                HStack {
-                    Spacer()
-                    Button("Cancel") { modelConsent = false }.keyboardShortcut(.cancelAction)
-                    Button("Send Question") {
-                        guard let text = modelQuestion else { return }
-                        modelConsent = false
-                        askModel(text)
-                    }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!localOnly || model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if let question = modelQuestion {
+                OllamaConsentSheet(title: "Send Question to Ollama", prompt: question, sendTitle: "Send Question") { model in
+                    modelConsent = false
+                    askModel(question, model: model)
                 }
             }
-            .padding(16)
-            .frame(width: 430)
         }
         .sheet(item: $cleaning) { request in
             SpringCleaningSheet(request: request, worker: cleaningWorker, onChange: onFileChange)
@@ -107,7 +91,7 @@ struct FolderQuestionSheet: View {
                 .onSubmit(run)
             Button("Ask", action: run).disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || searching)
             Button("Ask with Ollama…") {
-                modelQuestion = prompt
+                modelQuestion = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
                 modelConsent = true
             }
             .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || searching)
@@ -179,10 +163,9 @@ struct FolderQuestionSheet: View {
         run(question)
     }
 
-    private func askModel(_ question: String) {
+    private func askModel(_ question: String, model: String) {
         reset()
         let id = requestID
-        let model = model
         searching = true
         modelTask = Task { @MainActor in
             do {
@@ -239,6 +222,41 @@ struct FolderQuestionSheet: View {
 
     private func date(_ file: Evidence) -> String { Date(timeIntervalSince1970: file.modified).formatted() }
     private func size(_ bytes: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file) }
+}
+
+struct OllamaConsentSheet: View {
+    let title: String
+    let prompt: String
+    let sendTitle: String
+    let send: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("PairFinder.localQuestionModel") private var model = ""
+    @State private var localOnly = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.headline)
+            Text("PairFinder sends the text below and classification instructions to 127.0.0.1:11434. Ollama’s settings control where the model runs.")
+            ScrollView {
+                Text(verbatim: prompt)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: 90)
+            TextField("Installed model name", text: $model)
+            Toggle("Ollama is running in local-only mode", isOn: $localOnly)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(sendTitle) { send(model) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!localOnly || model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(16)
+        .frame(width: 430)
+    }
 }
 
 func questionPathLabel(_ bytes: Data) -> String {

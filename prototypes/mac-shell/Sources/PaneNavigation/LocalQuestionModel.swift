@@ -51,10 +51,51 @@ public enum LocalQuestionModel {
     public static func interpret(
         question: String, model: String, configuration: URLSessionConfiguration = .ephemeral
     ) async throws -> FolderQuestion {
+        let text = try await completion(prompt: question, model: model, instructions: instructions,
+                                        responseFormat: responseFormat, configuration: configuration)
+        return try decodeQuestion(text)
+    }
+
+    public static func draftsWithCustomers(
+        refinement: String, model: String, configuration: URLSessionConfiguration = .ephemeral
+    ) async throws -> Bool {
+        let actions = ["drafts_with_customers", "drafts_together", "unsupported"]
+        let format: [String: Any] = ["type": "json_schema", "json_schema": [
+            "name": "pairfinder_draft_grouping",
+            "strict": true,
+            "schema": [
+                "type": "object", "required": ["action"], "additionalProperties": false,
+                "properties": ["action": ["type": "string", "enum": actions]]
+            ]
+        ]]
+        let instructions = """
+            Classify a Spring Cleaning request to change how drafts are grouped in a file organization preview.
+            Return one JSON object with exactly one field, "action".
+            Use "drafts_with_customers" to keep drafts under each customer.
+            Use "drafts_together" to group drafts in a shared drafts area.
+            Use "unsupported" for ambiguous requests or any other action, including mixed requests,
+            changes to specific paths, deletions, commands, or applying a plan.
+            """
+        let text = try await completion(prompt: refinement, model: model, instructions: instructions,
+                                        responseFormat: format, configuration: configuration)
+        // The fixed shape also rejects repeated action keys, which a dictionary decoder can collapse.
+        let action = text.wholeMatch(of: #/[ \t\r\n]*\{[ \t\r\n]*"action"[ \t\r\n]*:[ \t\r\n]*"([a-z_]+)"[ \t\r\n]*\}[ \t\r\n]*/#)?.1
+        switch action {
+        case "drafts_with_customers": return true
+        case "drafts_together": return false
+        case "unsupported": throw Failure.unsupported
+        default: throw Failure.invalidReply
+        }
+    }
+
+    private static func completion(
+        prompt: String, model: String, instructions: String, responseFormat: [String: Any],
+        configuration: URLSessionConfiguration
+    ) async throws -> String {
         try Task.checkCancellation()
-        let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty, question.utf8.count <= 1_024, !model.isEmpty, model.utf8.count <= 128 else {
+        guard !prompt.isEmpty, prompt.utf8.count <= 1_024, !model.isEmpty, model.utf8.count <= 128 else {
             throw Failure.invalidInput
         }
         guard !model.lowercased().hasSuffix(":cloud"), !model.lowercased().hasSuffix("-cloud") else {
@@ -81,7 +122,7 @@ public enum LocalQuestionModel {
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": model, "stream": false, "temperature": 0, "max_tokens": 180,
             "response_format": responseFormat,
-            "messages": [["role": "system", "content": instructions], ["role": "user", "content": question]]
+            "messages": [["role": "system", "content": instructions], ["role": "user", "content": prompt]]
         ])
         do {
             let (bytes, response) = try await session.bytes(for: request)
@@ -94,7 +135,7 @@ public enum LocalQuestionModel {
                 data.append(byte)
             }
             try Task.checkCancellation()
-            return try decode(data)
+            return try decodeContent(data)
         } catch let failure as Failure {
             throw failure
         } catch {
@@ -103,7 +144,7 @@ public enum LocalQuestionModel {
         }
     }
 
-    private static func decode(_ data: Data) throws -> FolderQuestion {
+    private static func decodeContent(_ data: Data) throws -> String {
         struct Reply: Decodable {
             struct Choice: Decodable {
                 struct Message: Decodable { let content: String }
@@ -112,8 +153,12 @@ public enum LocalQuestionModel {
             let choices: [Choice]
         }
         guard let reply = try? JSONDecoder().decode(Reply.self, from: data), reply.choices.count == 1,
-              let text = reply.choices.first?.message.content, text.utf8.count <= 1_024,
-              let result = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: String],
+              let text = reply.choices.first?.message.content, text.utf8.count <= 1_024 else { throw Failure.invalidReply }
+        return text
+    }
+
+    private static func decodeQuestion(_ text: String) throws -> FolderQuestion {
+        guard let result = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: String],
               let action = result["action"] else { throw Failure.invalidReply }
         switch (action, result.count) {
         case ("find_filename", 2):
