@@ -1,0 +1,55 @@
+use std::io;
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(unix)]
+fn run() -> io::Result<()> {
+    use pairfinder_core::folder_query::{find, inspect};
+    use std::io::Write;
+    use std::path::Path;
+
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut out = std::io::stdout().lock();
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected: find folder name [from until] | inspect folder basename",
+        )
+    };
+    let date = |value: &std::ffi::OsStr| {
+        value
+            .to_str()
+            .and_then(|text| text.parse::<i64>().ok())
+            .ok_or_else(invalid)
+    };
+    let result = match args.as_slice() {
+        [action, root, name] if action == "inspect" => {
+            serde_json::to_writer(&mut out, &inspect(Path::new(root), name)?)
+        }
+        [action, root, name, range @ ..] if action == "find" => {
+            let modified = match range {
+                [] => None,
+                [start, end] => Some(date(start)?..date(end)?),
+                _ => return Err(invalid()),
+            };
+            let name = name.to_str().ok_or_else(invalid)?;
+            serde_json::to_writer(&mut out, &find(Path::new(root), name, modified)?)
+        }
+        _ => return Err(invalid()),
+    };
+    result.map_err(io::Error::other)?;
+    writeln!(out)
+}
+
+#[cfg(not(unix))]
+fn run() -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Local folder questions are unavailable on this platform.",
+    ))
+}
