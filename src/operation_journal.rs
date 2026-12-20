@@ -2,9 +2,10 @@
 //!
 //! Callers authorize canonical paths and keep their parent directories under
 //! their control throughout a request. Directory handles pin the parents, but
-//! exclusive rename only checks the destination atomically. Concurrent source
-//! changes are checked before and after rename. Ambiguous records retain both
-//! paths and require inspection. No reconciliation moves user data on startup.
+//! exclusive rename never overwrites a destination. It can still move a
+//! different source if an outside writer replaces the entry after the final
+//! check. Ambiguous records retain both paths for inspection, and startup
+//! does not move user data.
 
 use crate::recovery::{open_dir, private_directory_metadata};
 use crate::{candidate_path, CollisionPolicy, MoveOutcome};
@@ -156,16 +157,7 @@ impl OperationJournal {
 
     /// Protect the state directory from manual operations.
     pub fn protect(&self, path: &Path) -> io::Result<()> {
-        if !path.is_absolute()
-            || path.starts_with(&self.root)
-            || self.root.starts_with(path)
-            || path.as_os_str().as_bytes().contains(&0)
-        {
-            return Err(io::Error::other(
-                "invalid operation path or protected journal location",
-            ));
-        }
-        Ok(())
+        protect_journal_path(&self.root, path)
     }
 
     fn record_name(id: &str) -> io::Result<String> {
@@ -178,13 +170,20 @@ impl OperationJournal {
     fn save(&self, id: &str, record: &Record, replace: bool) -> io::Result<()> {
         self.check_root()?;
         let name = Self::record_name(id)?;
-        let staged = format!("{id}.tmp");
-        let file = File::from(openat(
-            &self.dir,
-            &staged,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )?);
+        let mut attempt = 1;
+        let (staged, file) = loop {
+            let staged = format!("{id}-{}-{attempt}.tmp", std::process::id());
+            match openat(
+                &self.dir,
+                &staged,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            ) {
+                Ok(file) => break (staged, File::from(file)),
+                Err(Errno::EXIST) if attempt < 10_000 => attempt += 1,
+                Err(error) => return Err(error.into()),
+            }
+        };
         let result = (|| -> io::Result<()> {
             serde_json::to_writer(&file, record)?;
             file.sync_all()?;
@@ -416,6 +415,32 @@ impl OperationJournal {
     }
 }
 
+/// Protect a journal directory and its ancestors even when recording is off.
+pub fn protect_journal_path(root: &Path, path: &Path) -> io::Result<()> {
+    if !path.is_absolute() || path.as_os_str().as_bytes().contains(&0) {
+        return Err(io::Error::other("invalid operation path"));
+    }
+
+    // A new journal might not exist yet. Resolve the deepest existing prefix
+    // so aliases of its parent are protected before the journal is created.
+    let resolved_root = root.ancestors().find_map(|ancestor| {
+        let resolved = ancestor.canonicalize().ok()?;
+        Some(resolved.join(root.strip_prefix(ancestor).ok()?))
+    });
+    let resolved_path = path.canonicalize().ok();
+    let overlaps = |left: &Path, right: &Path| left.starts_with(right) || right.starts_with(left);
+    let roots = [Some(root), resolved_root.as_deref()];
+    if roots.into_iter().flatten().any(|root| {
+        overlaps(root, path)
+            || resolved_path
+                .as_ref()
+                .is_some_and(|path| overlaps(root, path))
+    }) {
+        return Err(io::Error::other("protected journal location"));
+    }
+    Ok(())
+}
+
 fn file_state(dir: &File, name: &std::ffi::OsStr) -> io::Result<FileState> {
     FileState::of(&statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?)
 }
@@ -494,6 +519,33 @@ mod tests {
         assert_eq!(reopened.items()?[0].status, OperationStatus::Undoing);
         assert!(reopened.undo(&id, |_| Ok(())).is_err());
         assert_eq!(fs::read(&source)?, b"draft");
+        assert!(!destination.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn undo_retries_when_an_interrupted_write_left_a_staged_file() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().canonicalize()?;
+        let journal_path = root.join("history");
+        let source = root.join("draft");
+        let destination = root.join("report");
+        fs::write(&source, b"draft")?;
+        let journal = OperationJournal::open(&journal_path)?;
+        journal.move_file(&source, &destination, CollisionPolicy::Skip)?;
+        let id = journal.items()?.remove(0).id;
+        drop(journal);
+
+        let staged = journal_path.join(format!("{id}-{}-1.tmp", std::process::id()));
+        fs::write(&staged, b"incomplete record")?;
+        fs::write(journal_path.join(format!("{id}.tmp")), b"old stage")?;
+
+        let reopened = OperationJournal::open(&journal_path)?;
+        assert_eq!(reopened.items()?[0].status, OperationStatus::Ready);
+        assert_eq!(reopened.undo(&id, |_| Ok(()))?, source);
+        assert_eq!(reopened.items()?[0].status, OperationStatus::Undone);
+        assert_eq!(fs::read(source)?, b"draft");
+        assert_eq!(fs::read(staged)?, b"incomplete record");
         assert!(!destination.exists());
         Ok(())
     }

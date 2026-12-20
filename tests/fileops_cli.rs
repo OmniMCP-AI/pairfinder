@@ -126,6 +126,39 @@ fn undo_preserves_files_when_a_parent_is_replaced() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn unrecorded_operations_protect_a_journal_without_creating_it() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    fs::create_dir(tree.path().join("state"))?;
+    std::os::unix::fs::symlink("state", tree.path().join("state-alias"))?;
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pairfinder-fileops"))
+            .current_dir(tree.path())
+            .args(["--protect-journal", "state-alias/history"])
+            .args(args)
+            .output()
+    };
+    let moved = run(&["move", "--skip", "state", "relocated"])?;
+    assert!(!moved.status.success());
+    assert!(String::from_utf8_lossy(&moved.stderr).contains("protected journal location"));
+    let created = run(&["create", "--skip", "state/history"])?;
+    assert!(!created.status.success());
+    assert!(String::from_utf8_lossy(&created.stderr).contains("protected journal location"));
+    assert!(tree.path().join("state").is_dir());
+
+    fs::write(tree.path().join("draft"), b"draft")?;
+    let copied = run(&["copy", "--skip", "draft", "state/history"])?;
+    assert!(!copied.status.success());
+    assert!(String::from_utf8_lossy(&copied.stderr).contains("protected journal location"));
+    let renamed = run(&["rename", "--skip", "draft", "report"])?;
+    assert!(renamed.status.success());
+    assert!(String::from_utf8_lossy(&renamed.stderr).contains("no undo"));
+    assert_eq!(fs::read(tree.path().join("report"))?, b"draft");
+    assert!(!tree.path().join("state/history").exists());
+    Ok(())
+}
+
 fn journal_command(directory: &std::path::Path, args: &[&str]) -> io::Result<std::process::Output> {
     Command::new(env!("CARGO_BIN_EXE_pairfinder-fileops"))
         .current_dir(directory)

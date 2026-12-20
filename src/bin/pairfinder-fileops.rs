@@ -1,7 +1,7 @@
 //! Draft adapter for direct, user-selected local file operations.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use pairfinder_core::operation_journal::OperationJournal;
+use pairfinder_core::operation_journal::{protect_journal_path, OperationJournal};
 use pairfinder_core::{
     copy_file, create_empty_file, move_item, CollisionPolicy, CopyOutcome, CreateOutcome,
     MoveOutcome,
@@ -16,10 +16,17 @@ pairfinder-fileops copy|move|rename --skip|--keep-both SOURCE DESTINATION
 pairfinder-fileops --journal DIR move|rename --skip|--keep-both SOURCE DESTINATION
 pairfinder-fileops --journal DIR history
 pairfinder-fileops --journal DIR undo ID
+pairfinder-fileops --protect-journal DIR COMMAND ...
 
 Draft adapter for direct local operations. Use paths you are authorized to
 change and keep protected locations out of the request. A private journal
 enables undo for same-volume moves and renames of regular files.";
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+enum JournalMode<'a> {
+    Record(&'a OperationJournal),
+    Protect(&'a Path),
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -42,6 +49,10 @@ fn run() -> io::Result<()> {
             let path = mutable_path(Path::new(path))?;
             let journal = OperationJournal::open(&path)?;
             return journal_operation(command, &journal);
+        }
+        if flag == "--protect-journal" {
+            let path = std::path::absolute(path)?;
+            return operation(command, Some(JournalMode::Protect(&path)));
         }
     }
     operation(
@@ -85,13 +96,13 @@ fn journal_operation(args: &[std::ffi::OsString], journal: &OperationJournal) ->
             })?;
             write_outcome("undone", path)
         }
-        _ => operation(args, Some(journal)),
+        _ => operation(args, Some(JournalMode::Record(journal))),
     }
 }
 
 fn operation(
     args: &[std::ffi::OsString],
-    #[cfg(any(target_os = "macos", target_os = "linux"))] journal: Option<&OperationJournal>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))] journal: Option<JournalMode<'_>>,
 ) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
     let [action, policy, paths @ ..] = args else {
@@ -105,8 +116,10 @@ fn operation(
     let validate = |path: &Path| {
         let path = mutable_path(path)?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if let Some(journal) = journal {
-            journal.protect(&path)?;
+        match &journal {
+            Some(JournalMode::Record(journal)) => journal.protect(&path)?,
+            Some(JournalMode::Protect(root)) => protect_journal_path(root, &path)?,
+            None => {}
         }
         Ok::<_, io::Error>(path)
     };
@@ -132,7 +145,7 @@ fn operation(
             let source = validate(Path::new(source))?;
             let destination = validate(Path::new(destination))?;
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if let Some(journal) = journal {
+            if let Some(JournalMode::Record(journal)) = journal {
                 if std::fs::symlink_metadata(&source)?.is_file() {
                     return write_move(journal.move_file(&source, &destination, policy)?);
                 }

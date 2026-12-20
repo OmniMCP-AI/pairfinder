@@ -27,14 +27,14 @@ enum FileOperations {
         let executable = ProcessInfo.processInfo.environment["PAIRFINDER_FILEOPS"]
             ?? URL(fileURLWithPath: manager.currentDirectoryPath)
                 .appendingPathComponent("target/debug/pairfinder-fileops").path
-        var arguments = arguments
-        if withHistory {
-            let support = try manager.url(
-                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-            )
-            let journal = support.appendingPathComponent("PairFinder Manual Changes", isDirectory: true)
-            arguments.insert(contentsOf: [Data("--journal".utf8), Data(journal.path.utf8)], at: 0)
+        guard let support = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            throw CocoaError(.fileNoSuchFile)
         }
+        if withHistory { try manager.createDirectory(at: support, withIntermediateDirectories: true) }
+        let journal = support.appendingPathComponent("PairFinder Manual Changes", isDirectory: true)
+        let journalFlag = withHistory ? "--journal" : "--protect-journal"
+        var arguments = arguments
+        arguments.insert(contentsOf: [Data(journalFlag.utf8), Data(journal.path.utf8)], at: 0)
         worker.submit(executable: executable, arguments: arguments, completion: completion)
     }
 }
