@@ -1,6 +1,9 @@
 //! Experimental read-only MCP access. See docs/mcp-experimental.md for limitations.
 #[cfg(unix)]
 pub use crate::mcp_server::Server;
+#[cfg(unix)]
+#[path = "mcp_disk.rs"]
+mod disk;
 use cap_std::{ambient_authority, fs::Dir};
 use std::{
     collections::HashMap,
@@ -17,6 +20,8 @@ struct Grant {
     root: PathBuf,
     requested: PathBuf,
     active: AtomicBool,
+    #[cfg(unix)]
+    allow_duplicates: bool,
 }
 
 #[derive(Default)]
@@ -140,6 +145,8 @@ fn check(grant: &Grant, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
 pub(crate) struct AuthorizedRead {
     grant: Arc<Grant>,
     relative: PathBuf,
+    #[cfg(unix)]
+    scan_directories: disk::ScanDirectories,
 }
 
 #[cfg(unix)]
@@ -196,8 +203,19 @@ fn check_directory(grant: &Grant, relative: &Path, original: Option<(u64, u64)>)
 }
 
 impl Access {
+    /// Grant metadata access. The legacy content flag is reserved.
     pub fn grant(&self, root: impl AsRef<Path>, _content: bool) -> io::Result<()> {
-        let requested = absolute(root.as_ref())?;
+        self.install_grant(root.as_ref(), false)
+    }
+
+    /// Grant metadata and exact duplicate scanning, which reads file data locally.
+    #[cfg(unix)]
+    pub fn grant_with_duplicates(&self, root: impl AsRef<Path>) -> io::Result<()> {
+        self.install_grant(root.as_ref(), true)
+    }
+
+    fn install_grant(&self, root: &Path, _allow_duplicates: bool) -> io::Result<()> {
+        let requested = absolute(root)?;
         let root = fs::canonicalize(&requested)?;
         let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
         let grant = Grant {
@@ -205,6 +223,8 @@ impl Access {
             root,
             requested,
             active: AtomicBool::new(true),
+            #[cfg(unix)]
+            allow_duplicates: _allow_duplicates,
         };
         check(&grant, &|| false)?;
         let mut roots = self.roots.lock().unwrap();
@@ -269,6 +289,8 @@ impl Access {
         Ok(AuthorizedRead {
             grant: grant.clone(),
             relative: relative.to_path_buf(),
+            #[cfg(unix)]
+            scan_directories: disk::ScanDirectories::default(),
         })
     }
 
@@ -343,7 +365,8 @@ impl AuthorizedRead {
 
     #[cfg(unix)]
     pub(crate) fn revalidate(&self, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
-        check(&self.grant, cancelled)
+        check(&self.grant, cancelled)?;
+        self.scan_directories.revalidate(&self.grant, cancelled)
     }
 
     pub(crate) fn list(

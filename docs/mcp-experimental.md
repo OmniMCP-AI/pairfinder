@@ -11,19 +11,45 @@ application can call `Access::revoke` with the registered path or the canonical
 path at grant time. Revocation uses that registration even if a link later
 points somewhere else. Overlapping grants are rejected.
 
-The Unix host advertises list, filename search, and preview. Preview reports the
-type and byte size of one regular file using a metadata lookup. Listings and
-searches report truncation. Both return up to 1,000 results. Search visits up to
-10,000 entries and 64 directory levels. The host rejects `--allow-content` and
-does not open files for content reads. Write, disk usage and duplicate detection
-tools remain unavailable.
+The Unix host offers list, filename search, metadata preview, disk usage, and
+exact duplicate detection over read-only tools. Preview reports the type and
+byte size of one regular file. Listings and searches return up to 1,000 results
+and report truncation. Search visits up to 10,000 entries and 64 directory levels.
+
+Enable exact duplicate detection explicitly with
+`pairfinder-mcp --root PATH --allow-duplicates`, or call
+`Access::grant_with_duplicates` when embedding. The scanner reads files locally to verify duplicates.
+Results contain counts, sizes, and relative names. Raw content preview and
+`--allow-content` remain unavailable.
+
+Both disk tools take a directory `path` and a numeric `limit` for result details.
+They use the same counting and byte comparison as the local tools. Both scan up
+to 10,000 entries and 64 directory levels, and duplicate verification reads up
+to 256 MiB per request.
+
+- `disk_usage` returns `status`, `totals`, and immediate-child `entries`. Names
+  are arrays of filename bytes. Totals include logical and allocated bytes,
+  file and entry counts, and a gap count.
+- `find_duplicates` returns `complete`, `limit`, `entries_scanned`, skipped
+  counts, potential and verified extra bytes, and `group_count`. Each group
+  includes file size, file count, and up to eight scan-relative paths.
+
+A partial scan reports observed totals and groups, including work completed
+before a scan limit or an unreadable entry. The separate `truncated` field
+indicates omitted result details. The host caps each response at 100 child
+entries or groups and 16 KiB of raw filename or path bytes before JSON encoding.
+A `limit` of zero returns only the summary. A cancelled request discards its
+response.
 
 Each request uses one grant from path resolution through response validation.
 Requests use the configured root path or its canonical path at grant time.
 Child directories are opened relative to pinned parent descriptors
 with no-follow and directory-only flags. A preview inspects its target without
-following links. Lists and searches can report symlink names as directory entries.
-Directories and preview targets on a different device are rejected.
+following links. Lists, searches, and disk usage can report symlink names as
+directory entries. The disk tools skip symlink targets and entries on another
+device. Duplicate detection also skips files with multiple hard links and
+macOS Finder aliases. Direct directory requests and preview targets on another
+device are rejected.
 
 Workers check cancellation and revocation between entries and discard a response
 if a directory used in it has observably moved or changed identity. An observed
@@ -37,10 +63,12 @@ The filesystem checks observe a live tree. Changes between observations, transie
 moves restored before validation, and same-device mounts can evade these checks.
 The final check in the server handler does not cover the transport's subsequent
 delivery of the response. A local macOS check used a disposable mounted disk
-image under a granted root. The stdio host rejected a direct list request into
-that volume, and a search from the granted root returned none of its contents.
+image under a granted root. The stdio host rejected direct list and disk tool
+requests into that volume. Search and disk scans from the granted root skipped
+its contents.
 
-The SDK tests exercise a subprocess over stdio for list, search, metadata preview,
-and revocation. They exercise cancellation using a controlled reader. Embedders
-using `Server::with_reader` must supply a trusted reader that enforces its own
-authorization and limits.
+The SDK tests exercise list, search, metadata preview, disk usage, duplicate
+detection, and revocation over stdio. They also exercise partial results, denied
+roots and cancellation. Embedders using `Server::with_reader` must supply a
+trusted reader that enforces its own authorization and limits. The disk tools
+require a server built with `Access` grants.

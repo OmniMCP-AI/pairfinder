@@ -1,6 +1,6 @@
 use crate::mcp::{Access, AuthorizedRead, ListResult, PreviewMetadata, ReadAccess, SearchResult};
 use rmcp::{
-    handler::server::wrapper::Parameters,
+    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig},
     schemars,
     service::RequestContext,
@@ -92,6 +92,15 @@ impl Server {
         }
     }
 
+    fn available_tools(&self) -> ToolRouter<Self> {
+        let mut router = Self::tool_router();
+        if matches!(self.access, Reader::Trusted(_)) {
+            router.remove_route("disk_usage");
+            router.remove_route("find_duplicates");
+        }
+        router
+    }
+
     #[tool(description = "List names in a granted directory, bounded to 1000 entries")]
     async fn list(
         &self,
@@ -125,6 +134,36 @@ impl Server {
         self.read(args.path, ctx, |request, cancelled| {
             let metadata = request.preview_metadata(cancelled)?;
             Ok(serde_json::json!({"kind": "file", "size_bytes": metadata.size_bytes}))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Count bytes and files within a granted directory, with bounded traversal and results"
+    )]
+    async fn disk_usage(
+        &self,
+        Parameters(args): Parameters<PathRequest>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.read(args.path, ctx, move |request, cancelled| match request {
+            ReadRequest::Granted(grant) => grant.disk_usage(args.limit, cancelled),
+            ReadRequest::Trusted(..) => Err(io::ErrorKind::Unsupported.into()),
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Find byte-identical files within a grant that enables duplicate scanning"
+    )]
+    async fn find_duplicates(
+        &self,
+        Parameters(args): Parameters<PathRequest>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.read(args.path, ctx, move |request, cancelled| match request {
+            ReadRequest::Granted(grant) => grant.find_duplicates(args.limit, cancelled),
+            ReadRequest::Trusted(..) => Err(io::ErrorKind::Unsupported.into()),
         })
         .await
     }
@@ -197,7 +236,7 @@ fn render(result: Result<String, String>) -> CallToolResult {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.available_tools())]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
