@@ -73,20 +73,35 @@ pub enum CreateOutcome {
 
 /// Create an empty file without replacing an existing directory entry.
 /// The caller is responsible for authorizing and protecting the destination.
-/// This operation does not yet provide undo.
+/// Use the operation journal to record an undoable creation.
 pub fn create_empty_file(
     path: impl AsRef<Path>,
     policy: CollisionPolicy,
 ) -> io::Result<CreateOutcome> {
-    let path = path.as_ref();
-    for number in 1..=10_000 {
-        let candidate = candidate_path(path, number)?;
-        match fs::OpenOptions::new()
+    create_entry(path.as_ref(), policy, |candidate| {
+        fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&candidate)
-        {
-            Ok(_) => return Ok(CreateOutcome::Created(candidate)),
+            .open(candidate)
+            .map(drop)
+    })
+}
+
+/// Create an empty folder without replacing an existing directory entry.
+/// The caller is responsible for authorizing and protecting the destination.
+pub fn create_folder(path: impl AsRef<Path>, policy: CollisionPolicy) -> io::Result<CreateOutcome> {
+    create_entry(path.as_ref(), policy, |candidate| fs::create_dir(candidate))
+}
+
+fn create_entry(
+    path: &Path,
+    policy: CollisionPolicy,
+    create: impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<CreateOutcome> {
+    for number in 1..=10_000 {
+        let candidate = candidate_path(path, number)?;
+        match create(&candidate) {
+            Ok(()) => return Ok(CreateOutcome::Created(candidate)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 if policy == CollisionPolicy::Skip {
                     return Ok(CreateOutcome::Skipped(candidate));

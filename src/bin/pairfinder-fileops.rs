@@ -3,8 +3,8 @@
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use pairfinder_core::operation_journal::{protect_journal_path, OperationJournal};
 use pairfinder_core::{
-    copy_file, create_empty_file, move_item, CollisionPolicy, CopyOutcome, CreateOutcome,
-    MoveOutcome,
+    copy_file, create_empty_file, create_folder, move_item, CollisionPolicy, CopyOutcome,
+    CreateOutcome, MoveOutcome,
 };
 mod local_destination;
 
@@ -14,16 +14,17 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "pairfinder-fileops create --skip|--keep-both DESTINATION
+const USAGE: &str = "pairfinder-fileops create|create-folder --skip|--keep-both DESTINATION
 pairfinder-fileops copy|move|rename --skip|--keep-both SOURCE DESTINATION
+pairfinder-fileops --journal DIR create|create-folder --skip|--keep-both DESTINATION
 pairfinder-fileops --journal DIR move|rename --skip|--keep-both SOURCE DESTINATION
 pairfinder-fileops --journal DIR history
-pairfinder-fileops --journal DIR undo ID
+pairfinder-fileops --journal DIR undo ID [RECOVERY]
 pairfinder-fileops --protect-journal DIR COMMAND ...
 
 Draft adapter for direct local operations. Use paths you are authorized to
 change and keep protected locations out of the request. A private journal
-enables undo for same-volume moves and renames of regular files.";
+enables undo for new files and folders and same-volume moves and renames of regular files.";
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 enum JournalMode<'a> {
@@ -78,6 +79,7 @@ fn journal_operation(args: &[std::ffi::OsString], journal: &OperationJournal) ->
                         "id": item.id,
                         "source": item.source.as_deref().map(Path::to_string_lossy),
                         "destination": item.destination.as_deref().map(Path::to_string_lossy),
+                        "recovery_root": item.recovery_root.as_deref().map(Path::to_string_lossy),
                         "status": item.status,
                         "error": item.error,
                     })
@@ -85,18 +87,27 @@ fn journal_operation(args: &[std::ffi::OsString], journal: &OperationJournal) ->
                 .collect();
             writeln!(io::stdout(), "{}", json!(items))
         }
-        [action, id] if action == "undo" => {
+        [action, id, recovery @ ..] if action == "undo" && recovery.len() <= 1 => {
             let id = id
                 .to_str()
                 .ok_or_else(|| io::Error::other("invalid operation ID"))?;
-            let path = journal.undo(id, |path| {
+            let authorize = |path: &Path| {
                 if mutable_path(path)? == path {
                     return Ok(());
                 }
                 Err(io::Error::other(
                     "recorded path now resolves to a different location",
                 ))
-            })?;
+            };
+            let path = match recovery {
+                [root] => {
+                    let root = mutable_path(Path::new(root))?;
+                    journal.protect(&root)?;
+                    let recovery = pairfinder_core::recovery::Recovery::open(root)?;
+                    journal.undo_with_recovery(id, &recovery, authorize)?
+                }
+                _ => journal.undo(id, authorize)?,
+            };
             write_outcome("undone", path)
         }
         _ => operation(args, Some(JournalMode::Record(journal))),
@@ -128,10 +139,30 @@ fn operation(
     };
     let warn = || eprintln!("This operation has no undo in PairFinder.");
     let (status, path) = match (action.to_str(), paths) {
-        (Some("create"), [destination]) => {
+        (Some("create" | "create-folder"), [destination]) => {
             let destination = validate(Path::new(destination))?;
-            warn();
-            match create_empty_file(destination, policy)? {
+            let folder = action == "create-folder";
+            let unrecorded_create = || {
+                warn();
+                if folder {
+                    create_folder(&destination, policy)
+                } else {
+                    create_empty_file(&destination, policy)
+                }
+            };
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let outcome = match journal {
+                Some(JournalMode::Record(journal)) if folder => {
+                    journal.create_folder(&destination, policy)?
+                }
+                Some(JournalMode::Record(journal)) => {
+                    journal.create_empty_file(&destination, policy)?
+                }
+                _ => unrecorded_create()?,
+            };
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            let outcome = unrecorded_create()?;
+            match outcome {
                 CreateOutcome::Created(path) => ("created", path),
                 CreateOutcome::Skipped(path) => ("skipped", path),
             }

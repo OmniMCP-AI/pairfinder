@@ -161,8 +161,10 @@ struct RecoverySheet: View {
         .padding(16)
         .frame(minWidth: 570, minHeight: 400)
         .interactiveDismissDisabled(mutating)
-        .sheet(isPresented: $historyOpen) {
-            ManualChangeHistorySheet(onFileChange: onFileChange)
+        .sheet(isPresented: $historyOpen, onDismiss: {
+            if root != nil { load() }
+        }) {
+            ManualChangeHistorySheet(recoveryRoot: records == nil ? nil : root, onFileChange: onFileChange)
         }
         .onAppear {
             visible = true

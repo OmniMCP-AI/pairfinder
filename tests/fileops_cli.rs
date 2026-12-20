@@ -1,6 +1,6 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
-use std::{fs, io, process::Command};
+use std::{fs, io, os::unix::fs::DirBuilderExt, path::Path, process::Command};
 
 #[test]
 fn move_reports_keep_both_and_discloses_no_undo() -> io::Result<()> {
@@ -66,6 +66,117 @@ fn undo_uses_a_completed_keep_both_move_after_restart() -> io::Result<()> {
 }
 
 #[test]
+fn undo_recovers_only_the_new_keep_both_file_after_restart() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let recovery = create_recovery(tree.path())?;
+    fs::write(tree.path().join("notes.txt"), b"original")?;
+    let skipped = journal_command(tree.path(), &["create", "--skip", "notes.txt"])?;
+    assert!(skipped.status.success());
+    let history: serde_json::Value =
+        serde_json::from_slice(&journal_command(tree.path(), &["history"])?.stdout)?;
+    assert_eq!(history, serde_json::json!([]));
+
+    let created = journal_command(tree.path(), &["create", "--keep-both", "notes.txt"])?;
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    assert_eq!(fs::read(tree.path().join("notes (2).txt"))?, b"");
+    let history: serde_json::Value =
+        serde_json::from_slice(&journal_command(tree.path(), &["history"])?.stdout)?;
+    assert_eq!(history[0]["status"], "ready");
+    assert_eq!(history[0]["source"], serde_json::Value::Null);
+    let id = history[0]["id"].as_str().unwrap();
+
+    assert!(!journal_command(tree.path(), &["undo", id])?
+        .status
+        .success());
+    assert_eq!(fs::read(tree.path().join("notes (2).txt"))?, b"");
+    let undone = journal_command(tree.path(), &["undo", id, "recovery"])?;
+    assert!(
+        undone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&undone.stderr)
+    );
+    assert!(!tree.path().join("notes (2).txt").exists());
+    assert_eq!(fs::read(tree.path().join("notes.txt"))?, b"original");
+    assert!(!journal_command(tree.path(), &["undo", id, "recovery"])?
+        .status
+        .success());
+    let items = recovery.items()?;
+    assert_eq!(items.len(), 1);
+    let path = tree.path().canonicalize()?.join("notes (2).txt");
+    recovery.restore(&items[0].id, &path)?;
+    assert_eq!(fs::read(path)?, b"");
+    Ok(())
+}
+
+#[test]
+fn undo_recovers_an_empty_new_folder_but_preserves_one_with_contents() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let recovery = create_recovery(tree.path())?;
+    let create_folder = |name| -> io::Result<String> {
+        let output = journal_command(tree.path(), &["create-folder", "--skip", name])?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        completed_operation_id(tree.path())
+    };
+
+    let id = create_folder("Empty")?;
+    assert!(tree.path().join("Empty").is_dir());
+    let undone = journal_command(tree.path(), &["undo", &id, "recovery"])?;
+    assert!(
+        undone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&undone.stderr)
+    );
+    assert!(!tree.path().join("Empty").exists());
+
+    let id = create_folder("Work")?;
+    fs::write(tree.path().join("Work/notes"), b"new notes")?;
+    assert!(!journal_command(tree.path(), &["undo", &id, "recovery"])?
+        .status
+        .success());
+    assert_eq!(fs::read(tree.path().join("Work/notes"))?, b"new notes");
+    let items = recovery.items()?;
+    assert_eq!(items.len(), 1);
+    let empty = tree.path().canonicalize()?.join("Empty");
+    recovery.restore(&items[0].id, &empty)?;
+    assert!(empty.is_dir());
+    Ok(())
+}
+
+#[test]
+fn undo_preserves_an_edit_or_replacement_of_a_created_file() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let recovery = create_recovery(tree.path())?;
+    let created = journal_command(tree.path(), &["create", "--skip", "notes"])?;
+    assert!(created.status.success());
+    let id = completed_operation_id(tree.path())?;
+    let path = tree.path().join("notes");
+    fs::write(&path, b"new notes")?;
+
+    assert!(!journal_command(tree.path(), &["undo", &id, "recovery"])?
+        .status
+        .success());
+    assert_eq!(fs::read(&path)?, b"new notes");
+
+    fs::rename(&path, tree.path().join("saved notes"))?;
+    std::os::unix::fs::symlink("saved notes", &path)?;
+    assert!(!journal_command(tree.path(), &["undo", &id, "recovery"])?
+        .status
+        .success());
+    assert_eq!(fs::read_link(&path)?, std::path::Path::new("saved notes"));
+    assert_eq!(fs::read(path)?, b"new notes");
+    assert!(recovery.items()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn undo_preserves_a_new_file_at_the_original_path() -> io::Result<()> {
     let tree = tempfile::tempdir()?;
     fs::write(tree.path().join("draft"), b"draft")?;
@@ -114,7 +225,7 @@ fn undo_preserves_files_when_a_parent_is_replaced() -> io::Result<()> {
         "{}",
         String::from_utf8_lossy(&moved.stderr)
     );
-    let id = completed_move_id(tree.path())?;
+    let id = completed_operation_id(tree.path())?;
     fs::rename(&folder, tree.path().join("moved source"))?;
     fs::create_dir(&folder)?;
 
@@ -159,6 +270,12 @@ fn unrecorded_operations_protect_a_journal_without_creating_it() -> io::Result<(
     Ok(())
 }
 
+fn create_recovery(folder: &Path) -> io::Result<pairfinder_core::recovery::Recovery> {
+    let root = folder.canonicalize()?.join("recovery");
+    fs::DirBuilder::new().mode(0o700).create(&root)?;
+    pairfinder_core::recovery::Recovery::open(root)
+}
+
 fn journal_command(directory: &std::path::Path, args: &[&str]) -> io::Result<std::process::Output> {
     Command::new(env!("CARGO_BIN_EXE_pairfinder-fileops"))
         .current_dir(directory)
@@ -174,10 +291,10 @@ fn record_rename(directory: &std::path::Path) -> io::Result<String> {
         "{}",
         String::from_utf8_lossy(&moved.stderr)
     );
-    completed_move_id(directory)
+    completed_operation_id(directory)
 }
 
-fn completed_move_id(directory: &std::path::Path) -> io::Result<String> {
+fn completed_operation_id(directory: &std::path::Path) -> io::Result<String> {
     let listed = journal_command(directory, &["history"])?;
     assert!(listed.status.success());
     let history: serde_json::Value = serde_json::from_slice(&listed.stdout)?;
