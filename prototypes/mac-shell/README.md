@@ -553,6 +553,14 @@ A main-queue timer scheduled every 16 ms had longest gaps of 23, 24 and 23 ms.
 The warm-cache fixture timed record delivery. Native window rendering, scrolling
 and real stalled-share measurements remain release acceptance work.
 
+An accessibility probe on the same Mac opened a freshly created 100,000-entry
+APFS folder in the development bundle. Sampling the main thread showed SwiftUI
+rebuilding rows and evaluating file context menus while entries arrived.
+PairFinder now coalesces row updates and builds context menus for the invoked
+selection. In the follow-up run, the first accessibility window appeared at
+1.547 seconds. The probe reached its timeout before it could measure a usable
+row or a scroll response. The macOS UI targets in issue #10 remain open.
+
 ## Exact duplicates benchmark
 
 With Rust 1.98.0 active, use these commands from the repository root to build
