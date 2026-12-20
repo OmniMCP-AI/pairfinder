@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
-      - name: Check Windows shell listing and copies
+      - name: Check Windows shell listing, copies, and Recovery
         timeout-minutes: 5
         run: |
           cargo build --no-default-features --bin pairfinder-list
