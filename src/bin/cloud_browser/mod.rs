@@ -1,3 +1,5 @@
+mod relay;
+
 use crate::download_stage::{LocalStage, DIRECTORY_FLAGS};
 use crate::local_destination::mutable_path;
 use rustix::fs::{fstat, open, statat, AtFlags, Mode};
@@ -70,6 +72,8 @@ struct Selection<'a> {
 
 struct Bridge {
     executable: PathBuf,
+    #[cfg(test)]
+    source_fixture: Option<PathBuf>,
     terminate: Signal,
     interrupt: Signal,
 }
@@ -77,6 +81,12 @@ struct Bridge {
 #[tokio::main(flavor = "current_thread")]
 pub(super) async fn run() {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "__relay-source") {
+        if !relay::source_main(&args) {
+            std::process::exit(1);
+        }
+        return;
+    }
     let result = match Bridge::new() {
         Ok(mut bridge) => bridge.request(&args).await,
         Err(error) => Err(error),
@@ -108,6 +118,8 @@ impl Bridge {
             .ok_or("rclone was not found. Configure an installed rclone to browse Google Drive.")?;
         Ok(Self {
             executable,
+            #[cfg(test)]
+            source_fixture: None,
             terminate: signal(SignalKind::terminate())
                 .map_err(|_| "Can’t monitor cancellation.")?,
             interrupt: signal(SignalKind::interrupt())
@@ -117,7 +129,10 @@ impl Bridge {
 
     async fn request(&mut self, args: &[OsString]) -> Result<Value, &'static str> {
         if args == ["accounts"] {
-            return Ok(json!({"accounts": self.accounts().await?}));
+            return Ok(json!({"accounts": self.accounts(false).await?}));
+        }
+        if args == ["relay-accounts"] {
+            return Ok(json!({"accounts": self.accounts(true).await?}));
         }
         let [operation, remote, folder, extra @ ..] = args else {
             return Err("Choose a Google Drive account and folder.");
@@ -130,13 +145,16 @@ impl Bridge {
             .to_str()
             .filter(|path| valid_folder(path))
             .ok_or("Enter a relative Google Drive folder path.")?;
-        if !self.accounts().await?.contains(remote) {
-            return Err("The selected Google Drive remote is no longer configured in rclone.");
-        }
+        let operation = operation.to_str();
+        let relay = matches!(
+            operation,
+            Some("relay-list" | "relay-destination" | "relay-review" | "relay-upload")
+        );
+        self.check_account(remote, relay).await?;
         let target = format!("{remote}:{folder}");
-        match (operation.to_str(), extra) {
-            (Some("list"), []) => {
-                let entries = self.list(&target).await?;
+        match (operation, extra) {
+            (Some("list" | "relay-list"), []) => {
+                let entries = self.list(&target, relay).await?;
                 Ok(json!({"entries": entries, "remote": remote, "folder": folder}))
             }
             (Some("preview"), [name, id, sha256]) => {
@@ -148,27 +166,63 @@ impl Bridge {
                 self.download(&selection, Path::new(destination), protected)
                     .await
             }
+            (Some("relay-destination"), []) => {
+                let id = self.relay_destination(remote, folder).await?;
+                Ok(json!({"destinationID": id}))
+            }
+            (Some("relay-review"), [id, source, nonce]) => {
+                self.relay_review(
+                    remote,
+                    folder,
+                    relay_arg(id)?,
+                    relay_arg(source)?,
+                    relay_arg(nonce)?,
+                )
+                .await
+            }
+            (Some("relay-upload"), [id, source, nonce, identity, size]) => {
+                let size = relay_arg(size)?
+                    .parse()
+                    .map_err(|_| "Review the SMB file again.")?;
+                self.relay_upload(
+                    remote,
+                    folder,
+                    relay_arg(id)?,
+                    relay_arg(source)?,
+                    relay_arg(nonce)?,
+                    relay_arg(identity)?,
+                    size,
+                )
+                .await
+            }
             _ => Err("Choose a valid Google Drive browser operation."),
         }
     }
 
-    async fn accounts(&mut self) -> Result<BTreeSet<String>, &'static str> {
+    async fn check_account(&mut self, remote: &str, relay: bool) -> Result<(), &'static str> {
+        if !self.accounts(relay).await?.contains(remote) {
+            return Err("The selected Google Drive remote is no longer configured in rclone.");
+        }
+        Ok(())
+    }
+
+    async fn accounts(&mut self, relay: bool) -> Result<BTreeSet<String>, &'static str> {
         let mut bytes = Vec::new();
-        self.read(
-            &["listremotes", "--json"],
-            None,
-            MAX_METADATA,
-            &mut bytes,
-            Duration::from_secs(8),
-        )
-        .await
-        .map_err(|error| {
-            if error == ACCESS {
-                "Can’t read configured remotes. Check your rclone setup and update rclone if needed."
-            } else {
-                error
-            }
-        })?;
+        let args = &["listremotes", "--json"];
+        let command = if relay {
+            self.relay_command(args)
+        } else {
+            self.rclone_command(args)
+        };
+        self.read_command(command, None, MAX_METADATA, &mut bytes, Duration::from_secs(8))
+            .await
+            .map_err(|error| {
+                if error == ACCESS {
+                    "Can’t read configured remotes. Check your rclone setup and update rclone if needed."
+                } else {
+                    error
+                }
+            })?;
         let remotes: Vec<ConfiguredRemote> =
             serde_json::from_slice(&bytes).map_err(|_| INVALID_RESPONSE)?;
         Ok(remotes
@@ -178,21 +232,27 @@ impl Bridge {
             .collect())
     }
 
-    async fn list(&mut self, target: &str) -> Result<Vec<Entry>, &'static str> {
+    async fn list(&mut self, target: &str, relay: bool) -> Result<Vec<Entry>, &'static str> {
         let mut bytes = Vec::new();
-        self.read(
-            &[
-                "lsjson",
-                target,
-                "--max-depth",
-                "1",
-                "--recursive=false",
-                "--hash-type",
-                "sha256",
-                "--drive-skip-shortcuts",
-                "--drive-skip-gdocs",
-                "--fast-list=false",
-            ],
+        let args = &[
+            "lsjson",
+            target,
+            "--max-depth",
+            "1",
+            "--recursive=false",
+            "--hash-type",
+            "sha256",
+            "--drive-skip-shortcuts",
+            "--drive-skip-gdocs",
+            "--fast-list=false",
+        ];
+        let command = if relay {
+            self.relay_command(args)
+        } else {
+            self.rclone_command(args)
+        };
+        self.read_command(
+            command,
             None,
             MAX_METADATA,
             &mut bytes,
@@ -235,7 +295,7 @@ impl Bridge {
     }
 
     async fn reviewed_entry(&mut self, selection: &Selection<'_>) -> Result<Entry, &'static str> {
-        self.list(selection.folder)
+        self.list(selection.folder, false)
             .await?
             .into_iter()
             .find(|entry| {
@@ -370,7 +430,14 @@ impl Bridge {
         output: &mut impl Write,
         duration: Duration,
     ) -> Result<u64, &'static str> {
-        let mut child = Command::new(&self.executable)
+        let command = self.rclone_command(args);
+        self.read_command(command, input, limit, output, duration)
+            .await
+    }
+
+    fn rclone_command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(&self.executable);
+        command
             .args(args)
             .args([
                 "--contimeout",
@@ -387,7 +454,19 @@ impl Bridge {
             // Inherited file lists must not broaden the exact file selected for cat.
             .env_remove("RCLONE_FILES_FROM")
             .env_remove("RCLONE_FILES_FROM_RAW")
-            .env_remove("RCLONE_FILES_FROM0")
+            .env_remove("RCLONE_FILES_FROM0");
+        command
+    }
+
+    async fn read_command(
+        &mut self,
+        mut command: Command,
+        input: Option<&[u8]>,
+        limit: u64,
+        output: &mut impl Write,
+        duration: Duration,
+    ) -> Result<u64, &'static str> {
+        let mut child = command
             .stdin(if input.is_some() {
                 Stdio::piped()
             } else {
@@ -439,6 +518,12 @@ impl Bridge {
         }
         result
     }
+}
+
+fn relay_arg(value: &OsStr) -> Result<&str, &'static str> {
+    value
+        .to_str()
+        .ok_or("Review the SMB file and destination again.")
 }
 
 fn valid_remote(name: &str) -> bool {

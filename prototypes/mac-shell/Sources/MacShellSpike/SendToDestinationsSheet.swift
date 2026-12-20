@@ -8,6 +8,7 @@ struct SendToDestinationsSheet: View {
     @State private var account = ""
     @State private var directory = ""
     @State private var error: String?
+    @State private var chooseDriveFolder = false
 
     private var remoteDestination: SendToDestination? {
         try? SendToDestination(alias: alias.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -31,7 +32,10 @@ struct SendToDestinationsSheet: View {
                 }
                 .frame(height: 140)
             }
-            Button("Add Local Folder…", action: chooseLocalFolder)
+            HStack {
+                Button("Add Local Folder…", action: chooseLocalFolder)
+                Button("Add Google Drive Folder…") { chooseDriveFolder = true }
+            }
             Divider()
             TextField("OpenSSH host alias", text: $alias)
             TextField("Remote account", text: $account)
@@ -52,6 +56,9 @@ struct SendToDestinationsSheet: View {
         }
         .padding(16)
         .frame(width: 500)
+        .sheet(isPresented: $chooseDriveFolder) {
+            CloudBrowserSheet(localFolder: Data(), recoveryFolder: nil, onSaveDestination: add) {}
+        }
     }
 
     private func chooseLocalFolder() {
@@ -83,7 +90,7 @@ extension SendToDestination {
     var menuTitle: String {
         switch self {
         case .local(let path, _): return FileAction.display(path)
-        case .ssh: return name
+        case .ssh, .drive: return name
         }
     }
 }

@@ -1,0 +1,191 @@
+use super::*;
+use std::ffi::OsString;
+use tokio::signal::unix::{signal, SignalKind};
+
+const NONCE: &str = "0123456789abcdef0123456789abcdef";
+const NAME: &str = "PairFinder-0123456789abcdef0123456789abcdef-report.txt";
+const IDENTITY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const DIGEST: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+struct Fixture {
+    directory: tempfile::TempDir,
+    source: String,
+    bridge: Bridge,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("report.txt");
+        fs::write(&source, b"hello").unwrap();
+        let rclone = directory.path().join("rclone");
+        let source_worker = directory.path().join("source");
+        fs::write(
+            &source_worker,
+            format!(
+                r#"#!/bin/sh
+if [ "$#" = 2 ]; then
+    printf '%s' '{{"identity":"{IDENTITY}","size":5}}'
+else
+    [ "$3" = {IDENTITY} ] && [ "$4" = 5 ] || exit 1
+    exec /bin/cat "$2"
+fi
+"#
+            ),
+        )
+        .unwrap();
+        fs::write(&rclone, format!(r#"#!/bin/sh
+set -eu
+cd -- "$(dirname -- "$0")"
+mode=$(cat mode)
+row='{{"Name":"{NAME}","ID":"uploaded-id","Size":5,"IsDir":false,"Hashes":{{"sha256":"{DIGEST}"}}}}'
+case "$1:$2" in
+listremotes:--json)
+    printf '%s' '[{{"name":"Team Work","type":"drive"}}]'
+    ;;
+lsjson:'Team Work:')
+    case " $* " in
+    *" --drive-root-folder-id reports-id "*)
+        case "$mode" in
+        revoked) exit 1 ;;
+        collision) printf '[%s]' "$row" ;;
+        duplicate) if [ -f uploaded ]; then printf '[%s,%s]' "$row" "$row"; else printf '[]'; fi ;;
+        wrong-hash) if [ -f uploaded ]; then printf '%s' '[{{"Name":"{NAME}","ID":"uploaded-id","Size":5,"IsDir":false}}]'; else printf '[]'; fi ;;
+        *) if [ -f uploaded ]; then printf '[%s]' "$row"; else printf '[]'; fi ;;
+        esac
+        ;;
+    *)
+        printf '%s' '[{{"Name":"Reports","ID":"reports-id","IsDir":true,"Size":-1}}]'
+        ;;
+    esac
+    ;;
+copyto:*)
+    [ "$3" = 'Team Work:{NAME}' ] && [ "$4" = --drive-root-folder-id ] && [ "$5" = reports-id ]
+    case " $* " in
+    *" --ignore-existing --error-on-no-transfer --immutable "*) ;;
+    *) exit 3 ;;
+    esac
+    case "$mode" in
+    collision|revoked) touch invalid-write; exit 1 ;;
+    interrupted) exit 1 ;;
+    waiting)
+        printf '%s' "$2" > staged-path
+        printf '%s' "$$" > upload-pid
+        exec /bin/sleep 15
+        ;;
+    esac
+    printf '%s' "$2" > staged-path
+    /bin/cp "$2" uploaded
+    ;;
+*) exit 2 ;;
+esac
+"#)).unwrap();
+        for executable in [&rclone, &source_worker] {
+            fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let bridge = Bridge {
+            executable: rclone,
+            source_fixture: Some(source_worker),
+            terminate: signal(SignalKind::terminate()).unwrap(),
+            interrupt: signal(SignalKind::interrupt()).unwrap(),
+        };
+        Self {
+            directory,
+            source: source.to_str().unwrap().to_owned(),
+            bridge,
+        }
+    }
+
+    fn prepare(&self, mode: &str) {
+        let _ = fs::remove_file(self.directory.path().join("uploaded"));
+        fs::write(self.directory.path().join("mode"), mode).unwrap();
+    }
+
+    fn arguments(&self, operation: &str) -> Vec<OsString> {
+        [
+            operation,
+            "Team Work",
+            "Reports",
+            "reports-id",
+            &self.source,
+            NONCE,
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect()
+    }
+
+    fn upload_arguments(&self) -> Vec<OsString> {
+        let mut args = self.arguments("relay-upload");
+        args.extend([IDENTITY.into(), "5".into()]);
+        args
+    }
+}
+
+#[tokio::test]
+async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
+    let mut fixture = Fixture::new();
+    fixture.prepare("");
+    let review = fixture.arguments("relay-review");
+    assert_eq!(
+        fixture.bridge.request(&review).await.unwrap(),
+        json!({"copyName":NAME,"size":5,"maxUpload":536870912,"sourceIdentity":IDENTITY})
+    );
+    assert!(!fixture.directory.path().join("uploaded").exists());
+
+    let upload = fixture.upload_arguments();
+    assert_eq!(
+        fixture.bridge.request(&upload).await.unwrap(),
+        json!({"uploaded": NAME})
+    );
+    assert_eq!(
+        fs::read(fixture.directory.path().join("uploaded")).unwrap(),
+        b"hello"
+    );
+    assert_eq!(fs::read(&fixture.source).unwrap(), b"hello");
+
+    for mode in [
+        "collision",
+        "revoked",
+        "interrupted",
+        "duplicate",
+        "wrong-hash",
+    ] {
+        fixture.prepare(mode);
+        let error = fixture.bridge.request(&upload).await.unwrap_err();
+        match mode {
+            "collision" => assert!(error.contains("already exists")),
+            "revoked" => assert!(error.contains("access")),
+            _ => assert!(error.contains("could not be confirmed")),
+        }
+        assert_eq!(fs::read(&fixture.source).unwrap(), b"hello");
+        assert!(!fixture.directory.path().join("invalid-write").exists());
+    }
+    let staged = fs::read_to_string(fixture.directory.path().join("staged-path")).unwrap();
+    assert!(!Path::new(&staged).parent().unwrap().exists());
+
+    fixture.prepare("waiting");
+    let pid_file = fixture.directory.path().join("upload-pid");
+    let send_cancellation = async {
+        loop {
+            if let Some(pid) = fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|pid| pid.parse::<i32>().ok())
+            {
+                assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let (result, upload_pid) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(fixture.bridge.request(&upload), send_cancellation)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap_err(), CANCELLED_UPLOAD);
+    assert_eq!(unsafe { libc::kill(upload_pid, 0) }, -1);
+    let staged = fs::read_to_string(fixture.directory.path().join("staged-path")).unwrap();
+    assert!(!Path::new(&staged).parent().unwrap().exists());
+    assert_eq!(fs::read(&fixture.source).unwrap(), b"hello");
+}

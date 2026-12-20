@@ -19,10 +19,21 @@ impl Fixture {
             r#"#!/bin/sh
 case "$1:$2" in
 listremotes:--json)
+    if [ "${RCLONE_CONFIG_EPHEMERAL_TYPE:-}" = drive ]; then
+        printf '%s' '[{"name":"Ephemeral","type":"drive"}]'
+        exit 0
+    fi
     printf '%s' '[{"name":"Personal","type":"drive"},{"name":"Team Work","type":"drive"},{"name":"工作+user@team","type":"drive"},{"name":"Backups","type":"s3","description":"Example\nFake: drive"}]'
     ;;
 lsjson:'Personal:'|lsjson:'工作+user@team:')
     printf '[{"Name":"Personal.txt","ID":"personal","IsDir":false,"Size":4}]'
+    ;;
+lsjson:'Team Work:')
+    case "${MOCK_MODE:-}" in
+    duplicate-dir) printf '[{"Name":"Reports","ID":"reports-id","IsDir":true,"Size":-1},{"Name":"Reports","ID":"other-id","IsDir":true,"Size":-1}]' ;;
+    shortcut-dir) printf '%s' '[{"Name":"Reports","ID":"reports-id\tshortcut-id","IsDir":true,"Size":-1}]' ;;
+    *) printf '[{"Name":"Reports","ID":"reports-id","IsDir":true,"Size":-1}]' ;;
+    esac
     ;;
 lsjson:'Team Work:Reports')
     if [ "${MOCK_MODE:-}" = revoked ]; then
@@ -180,4 +191,73 @@ fn cancelling_a_download_stops_the_bridge_and_removes_its_stage() {
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
     let (_, team) = fixture.run(&["list", "Personal", ""], "");
     assert_eq!(team["entries"][0]["name"], "Personal.txt");
+}
+
+#[test]
+fn relay_destination_is_saved_by_provider_folder_id() {
+    let fixture = Fixture::new();
+    let (_, saved) = fixture.run(&["relay-destination", "Team Work", "Reports"], "");
+    assert_eq!(saved["destinationID"], "reports-id");
+    let (_, duplicate) = fixture.run(
+        &["relay-destination", "Team Work", "Reports"],
+        "duplicate-dir",
+    );
+    assert!(duplicate["error"].is_string());
+    let (_, shortcut) = fixture.run(
+        &["relay-destination", "Team Work", "Reports"],
+        "shortcut-dir",
+    );
+    assert!(shortcut["error"].is_string());
+}
+
+#[test]
+fn relay_discovery_and_destination_use_the_same_config_file_remotes() {
+    let fixture = Fixture::new();
+    for (args, expected) in [
+        (&["accounts"][..], json!({"accounts": ["Ephemeral"]})),
+        (
+            &["relay-accounts"][..],
+            json!({"accounts": ["Personal", "Team Work", "工作+user@team"]}),
+        ),
+        (
+            &["relay-destination", "Team Work", "Reports"][..],
+            json!({"destinationID": "reports-id"}),
+        ),
+        (
+            &["relay-destination", "Ephemeral", "Reports"][..],
+            json!({"error": "The selected Google Drive remote is no longer configured in rclone."}),
+        ),
+    ] {
+        let output = fixture
+            .command(args, "")
+            .env("RCLONE_CONFIG_EPHEMERAL_TYPE", "drive")
+            .output()
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply, expected, "{args:?}");
+    }
+}
+
+#[test]
+fn rejects_local_source_and_unreviewed_relay() {
+    let fixture = Fixture::new();
+    let file = fixture.0.path().canonicalize().unwrap().join("report.txt");
+    fs::write(&file, b"hello").unwrap();
+    let (_, response) = fixture.run(
+        &[
+            "relay-review",
+            "Team Work",
+            "Reports",
+            "reports-id",
+            file.to_str().unwrap(),
+            "0123456789abcdef0123456789abcdef",
+        ],
+        "",
+    );
+    assert!(response["error"]
+        .as_str()
+        .unwrap()
+        .contains("mounted SMB share"));
+    assert!(response["copyName"].is_null());
+    assert_eq!(fs::read(file).unwrap(), b"hello");
 }
