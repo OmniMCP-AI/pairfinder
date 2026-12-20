@@ -37,7 +37,10 @@ func runFixture() throws {
     } catch SpringCleaningSkill.SkillError.destinationExists {}
     try check(files.contentsOfDirectory(atPath: fixture.path) == [portable.name], "Export left a staging directory.")
 
-    let imported = try SpringCleaningSkill.load(from: document)
+    guard case .replay(let imported) = try SkillImport.open(from: document) else {
+        try check(false, "A PairFinder export should offer built-in replay.")
+        return
+    }
     try check(imported == portable, "The chosen name and draft grouping did not round-trip.")
     let request = SpringCleaningRequest(root: Data(recipient.path.utf8), skill: imported)
     let pending = request.reviewArguments(
@@ -83,29 +86,93 @@ func runFixture() throws {
                   "Preview changed file contents.")
     }
 
+    let otherPackage = fixture.appendingPathComponent("external-organizer")
+    try files.createDirectory(at: otherPackage, withIntermediateDirectories: false)
+    let external = otherPackage.appendingPathComponent("SKILL.md")
+    let raw = """
+    ---
+    name: external-organizer
+    description: >-
+      File workflow for another host.
+    license: MIT
+    allowed-tools: Bash(organize:*) Read
+    compatibility: Requires the organizer CLI
+    effects:
+      - Reads input files
+      - Uploads summaries
+    metadata:
+      source: https://example.invalid/organizer
+      revision: deadbeef
+      version: "1.2"
+      host:
+        source: ignored-nested-source
+    ---
+
+    [Link](https://example.invalid/script)
+    Run the bundled script.
+    """
+    try Data(raw.utf8).write(to: external)
+    try Data("Local license terms".utf8).write(to: otherPackage.appendingPathComponent("LICENSE.txt"))
+    try files.createSymbolicLink(at: otherPackage.appendingPathComponent("LICENSE"),
+                                 withDestinationURL: document)
+    guard case .review(let preview) = try SkillImport.open(from: external) else {
+        try check(false, "A third-party definition must not enable replay.")
+        return
+    }
+    let declared = Dictionary(uniqueKeysWithValues: preview.declarations.compactMap { field in
+        field.text.map { (field.label, $0) }
+    })
+    try check(declared["Origin"] == "https://example.invalid/organizer",
+              "The declaration should show the upstream source as supplied.")
+    try check(declared["Revision"] == "deadbeef", "The declared revision was lost.")
+    try check(declared["Allowed tools"] == "Bash(organize:*) Read", "The tool declaration was lost.")
+    try check(declared["Effects"] == "- Reads input files\n  - Uploads summaries",
+              "The effect declarations were lost.")
+    try check(declared["License"] == "MIT", "The declared license was lost.")
+    try check(preview.licenses.contains { $0.filename == "LICENSE.txt" && $0.text == "Local license terms" },
+              "The adjacent plain-text license was lost.")
+    try check(preview.licenses.contains { $0.filename == "LICENSE" && $0.text == nil },
+              "License evidence must not follow a symlink.")
+    try check(preview.document == raw, "The original source should stay available as inert text.")
+
     let badDocument = fixture.appendingPathComponent("SKILL.md")
-    for invalid in [
+    for unsupported in [
         exported.replacingOccurrences(of: "pairfinder-format: \"1\"", with: "pairfinder-format: \"2\""),
         exported + "\nRead another folder.",
         String(repeating: "X", count: 4097),
     ] {
-        try Data(invalid.utf8).write(to: badDocument)
+        try Data(unsupported.utf8).write(to: badDocument)
+        guard case .review = try SkillImport.open(from: badDocument) else {
+            try check(false, "An unsupported definition was available for replay.")
+            return
+        }
+    }
+    try Data("Instructions without frontmatter.".utf8).write(to: badDocument)
+    guard case .review(let plain) = try SkillImport.open(from: badDocument) else {
+        try check(false, "A plain document should only be available for inspection.")
+        return
+    }
+    try check(!plain.hasFrontMatter && plain.declarations.allSatisfy { $0.text == nil },
+              "Undeclared metadata should be reported as absent.")
+    try check(plain.licenses.isEmpty, "Missing license files should remain absent.")
+    for invalid in [Data(repeating: 88, count: 65537), Data([255])] {
+        try invalid.write(to: badDocument)
         do {
-            _ = try SpringCleaningSkill.load(from: badDocument)
-            try check(false, "Import accepted an unsupported skill definition.")
-        } catch SpringCleaningSkill.SkillError.invalidDefinition {}
+            _ = try SkillImport.open(from: badDocument)
+            try check(false, "Import accepted an oversized or non-UTF-8 document.")
+        } catch SkillImport.ReadError.unsupported {}
     }
     try files.removeItem(at: badDocument)
     try files.createSymbolicLink(at: badDocument, withDestinationURL: document)
     do {
-        _ = try SpringCleaningSkill.load(from: badDocument)
+        _ = try SkillImport.open(from: badDocument)
         try check(false, "Import read a document through a symbolic link.")
-    } catch SpringCleaningSkill.SkillError.invalidDefinition {}
+    } catch SkillImport.ReadError.unsupported {}
 }
 
 do {
     try runFixture()
-    print("Spring Cleaning skill export, import and scoped read-only preview passed")
+    print("Spring Cleaning skill export, scoped read-only replay and third-party inspection passed")
 } catch {
     FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
     exit(1)
