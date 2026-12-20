@@ -1070,8 +1070,10 @@ Empty cells and missing cells appear separately. The comparison treats formulas
 as text and keeps both originals intact.
 
 Select a local DOCX file in each pane and choose **Compare → Word Body Text Diff…**
-to compare extracted body text from those two originals. The files can have
-different names and live in different folders. The preview reports omissions
+to compare extracted body text. If either file is OpenDocument Text (.odt),
+select a local ODT or DOCX in the other pane and choose
+**Compare → Document Body Text Diff…**. The files can have different names and
+live in different folders. The preview reports omissions for each affected file
 and leaves both originals intact.
 
 Space in a file pane toggles the preview beside the two panes. It follows the
