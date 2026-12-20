@@ -4,13 +4,9 @@ import PaneNavigation
 import QuickLookUI
 import UniformTypeIdentifiers
 
-struct Item: Identifiable, Hashable, Sendable {
-    let id: String
-    let path: Data
-    let directory: Bool
-    let name: String
-    let rawName: Data
+typealias Item = ListingRow
 
+extension ListingRow {
     var isZIP: Bool {
         !directory && String(decoding: rawName.suffix(4), as: UTF8.self).lowercased() == ".zip"
     }
@@ -29,6 +25,7 @@ private struct RecoveryRequest: Identifiable {
 }
 
 private final class PaneModel: ObservableObject {
+    private static let initialBatchSize = 64
     @Published private(set) var tabState: PaneTabs
     @Published private(set) var items: [Item] = []
     @Published var selection: Set<String> = []
@@ -38,7 +35,6 @@ private final class PaneModel: ObservableObject {
     @Published var waiting = false
     private(set) var generation = 0
     private(set) var rowOrder = 0
-    private var partialRecord = Data()
     private var unpublishedItems: [Item] = []
     private var publication: DispatchWorkItem?
     private var sorting: Task<Void, Never>?
@@ -143,7 +139,6 @@ private final class PaneModel: ObservableObject {
         listingError = nil
         rowOrder += 1
         items = []
-        partialRecord = Data()
         selection = []
     }
 
@@ -152,37 +147,19 @@ private final class PaneModel: ObservableObject {
         let request = generation
         loading = true
         let executable = AdapterLocator.executable("pairfinder-list", override: "PAIRFINDER_LIST")
-        waiting = worker.submit(executable: executable, rawPath: navigation.rawPath, onStart: { [weak self] in
+        waiting = worker.submitListing(executable: executable, rawPath: navigation.rawPath, onStart: { [weak self] in
             guard let self, self.generation == request else { return }
             self.waiting = false
-        }, onData: { [weak self] chunk in
+        }, onRows: { [weak self] rows in
             guard let self, self.generation == request else { return }
-            self.partialRecord.append(chunk)
-            guard let end = self.partialRecord.lastIndex(of: 0) else { return }
-            let records = self.partialRecord.prefix(through: end).split(separator: 0)
-            let added: [Item] = records.map { record in
-                let bytes = Data(record.dropFirst())
-                let id = bytes.base64EncodedString()
-                let component = bytes.lastIndex(of: 47).map { separator in
-                    Data(bytes[bytes.index(after: separator)...])
-                } ?? bytes
-                let name = String(data: component, encoding: .utf8)
-                    ?? "[non-UTF-8 name: \(component.map { String(format: "%02x", $0) }.joined())]"
-                return Item(id: id, path: bytes, directory: record.first == 100, name: name, rawName: component)
-            }
-            self.partialRecord.removeSubrange(...end)
-            self.unpublishedItems.append(contentsOf: added)
+            self.unpublishedItems.append(contentsOf: rows)
             self.publishSoon(request: request)
         }) { [weak self] result in
             guard let self, self.generation == request else { return }
             self.waiting = false
             self.publication?.cancel()
             self.publication = nil
-            switch result {
-            case .success:
-                if !self.partialRecord.isEmpty { self.listingError = "Incomplete listing: invalid output." }
-            case .failure(let error): self.listingError = "Incomplete listing: \(error.localizedDescription)"
-            }
+            if case .failure(let error) = result { self.listingError = "Incomplete listing: \(error.localizedDescription)" }
             let items = self.items + self.unpublishedItems
             self.unpublishedItems.removeAll()
             self.sorting = Task.detached(priority: .userInitiated) { [weak self, items] in
@@ -196,7 +173,12 @@ private final class PaneModel: ObservableObject {
     }
 
     private func publishSoon(request: Int) {
-        if items.isEmpty {
+        // The adapter flushes one row immediately. Fill the first viewport as
+        // soon as more rows arrive, before coalescing later updates.
+        if items.isEmpty || (items.count < Self.initialBatchSize &&
+                             items.count + unpublishedItems.count >= Self.initialBatchSize) {
+            publication?.cancel()
+            publication = nil
             publishRows()
         } else if publication == nil {
             let publication = DispatchWorkItem { [weak self] in

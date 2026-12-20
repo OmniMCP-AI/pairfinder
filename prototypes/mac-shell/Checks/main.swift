@@ -56,6 +56,32 @@ func runChecks() throws {
     let failureDeadline = Date().addingTimeInterval(5)
     while !failed && Date() < failureDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
     try check(failed && partial == Data("partial\0".utf8), "partial rows and failure were not both delivered")
+
+    let records = directory.appendingPathComponent("listing-records")
+    let longPath = Data("/path/".utf8) + Data(repeating: 97, count: 20_000) + Data("/folder".utf8)
+    let rawFile = Data("/path/".utf8) + Data([255])
+    // The first record spans multiple worker reads. The trailing record is incomplete.
+    let listing = Data("d".utf8) + longPath + Data([0]) + Data("f".utf8) + rawFile + Data([0, 102])
+    try listing.write(to: records)
+    var rows: [ListingRow] = []
+    var rowsOnMain = true
+    var listingResult: Result<Void, Error>?
+    first.submitListing(executable: "/bin/cat", rawPath: Data(records.path.utf8), onRows: { batch in
+        rowsOnMain = rowsOnMain && Thread.isMainThread
+        rows.append(contentsOf: batch)
+    }) { listingResult = $0 }
+    let listingDeadline = Date().addingTimeInterval(5)
+    while listingResult == nil && Date() < listingDeadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+    }
+    try check(rowsOnMain && rows.map(\.path) == [longPath, rawFile] && rows.map(\.directory) == [true, false],
+              "listing rows were not delivered in order with their original paths and kinds")
+    try check(rows.last?.rawName == Data([255]) && rows.last?.name == "[non-UTF-8 name: ff]",
+              "listing lost the raw filename or its fallback display name")
+    if case .failure? = listingResult {} else {
+        throw NSError(domain: "truncated listing did not report an error", code: 1)
+    }
+
     var rawArgumentPassed = false
     first.submit(executable: "/bin/echo", rawPath: nonUTF8) { result in
         if case .success(let data) = result { rawArgumentPassed = data == nonUTF8 + Data([10]) }

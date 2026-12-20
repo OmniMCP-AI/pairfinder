@@ -1,4 +1,5 @@
 import AppKit
+import PaneNavigation
 import SwiftUI
 
 @MainActor

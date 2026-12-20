@@ -2,7 +2,8 @@ import Foundation
 import Darwin
 
 public final class ListingWorker {
-    private typealias Request = (Int, String, [Data], () -> Void, ((Data) -> Void)?, (Result<Data, Error>) -> Void, Pipe?, inheritEnvironment: Bool)
+    private typealias PrepareData = (Data) -> (() -> Void)?
+    private typealias Request = (Int, String, [Data], () -> Void, prepareData: PrepareData?, (Result<Data, Error>) -> Void, Pipe?, inheritEnvironment: Bool)
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "pairfinder.listing", qos: .userInitiated)
     private var pending: Request?
@@ -24,9 +25,40 @@ public final class ListingWorker {
 
     @discardableResult
     public func submit(executable: String, arguments: [Data], input: Pipe? = nil, inheritEnvironment: Bool = true, onStart: @escaping () -> Void = {}, onData: ((Data) -> Void)? = nil, completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
+        let prepareData: PrepareData? = onData.map { callback in
+            { chunk in { callback(chunk) } }
+        }
+        return enqueue(executable: executable, arguments: arguments, input: input, inheritEnvironment: inheritEnvironment,
+                       onStart: onStart, prepareData: prepareData, completion: completion)
+    }
+
+    @discardableResult
+    public func submitListing(executable: String, rawPath: Data, onStart: @escaping () -> Void = {},
+                              onRows: @escaping ([ListingRow]) -> Void,
+                              completion: @escaping (Result<Void, Error>) -> Void) -> Bool {
+        var decoder = ListingDecoder()
+        return enqueue(executable: executable, arguments: [rawPath], input: nil, inheritEnvironment: true, onStart: onStart,
+                       prepareData: { chunk in
+            let rows = decoder.consume(chunk)
+            guard !rows.isEmpty else { return nil }
+            return { onRows(rows) }
+        }, completion: { result in
+            completion(result.flatMap { _ in
+                guard decoder.partialRecord.isEmpty else {
+                    return .failure(NSError(domain: "PairFinder", code: 1,
+                                            userInfo: [NSLocalizedDescriptionKey: "invalid output."]))
+                }
+                return .success(())
+            })
+        })
+    }
+
+    private func enqueue(executable: String, arguments: [Data], input: Pipe?, inheritEnvironment: Bool,
+                         onStart: @escaping () -> Void, prepareData: PrepareData?,
+                         completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
         lock.lock()
         generation += 1
-        pending = (generation, executable, arguments, onStart, onData, completion, input, inheritEnvironment)
+        pending = (generation, executable, arguments, onStart, prepareData, completion, input, inheritEnvironment)
         let waiting = running
         if !running {
             running = true
@@ -58,10 +90,7 @@ public final class ListingWorker {
             let result: Result<Data, Error>
             do { result = .success(try execute(request)) }
             catch { result = .failure(error) }
-            lock.lock()
-            let current = generation == request.0
-            lock.unlock()
-            if current { deliver(request.0) { request.5(result) } }
+            if isCurrent(request.0) { deliver(request.0) { request.5(result) } }
         }
     }
 
@@ -167,11 +196,13 @@ public final class ListingWorker {
                     let count = read(descriptors[index].fd, &bytes, bytes.count)
                     if count > 0 {
                         let chunk = Data(bytes.prefix(count))
-                        if index == 0, let onData = request.4 {
+                        if index == 0, let prepareData = request.prepareData {
                             let deliveryStarted = ProcessInfo.processInfo.systemUptime
-                            deliver(request.0) { onData(chunk) }
+                            if isCurrent(request.0), let callback = prepareData(chunk) {
+                                deliver(request.0, callback)
+                            }
                             if exited {
-                                // Pause the drain deadline while waiting on the main queue.
+                                // Allow time to decode and deliver the bytes already read.
                                 postExitDeadline += ProcessInfo.processInfo.systemUptime - deliveryStarted
                             }
                         } else if index == 0 || buffers[index].count < 65_536 {
@@ -211,12 +242,15 @@ public final class ListingWorker {
         NSError(domain: NSPOSIXErrorDomain, code: Int(code))
     }
 
+    private func isCurrent(_ id: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation == id
+    }
+
     private func deliver(_ id: Int, _ callback: @escaping () -> Void) {
         DispatchQueue.main.sync {
-            self.lock.lock()
-            let current = self.generation == id
-            self.lock.unlock()
-            if current { callback() }
+            if self.isCurrent(id) { callback() }
         }
     }
 }
