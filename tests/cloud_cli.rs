@@ -77,6 +77,10 @@ cat:'Team Work:Reports')
     fi
     case "${MOCK_MODE:-}" in
     interrupted) printf 'he'; exit 1 ;;
+    transfer-revoked)
+        printf 'hello'
+        printf 'ERROR: access revoked; private credential diagnostics\n' >&2
+        ;;
     changed) printf 'wrong' ;;
     oversized-file) printf 'hello world' ;;
     collision) printf 'competitor' > "$MOCK_COLLISION"; printf 'hello' ;;
@@ -209,6 +213,46 @@ fn previews_and_verifies_a_reviewed_file_without_overwriting() {
     let (_, refused) = fixture.run(&download, "");
     assert!(refused["error"].is_string());
     assert_eq!(fs::read(&target).unwrap(), b"preserve");
+}
+
+#[test]
+fn transfer_access_failure_with_matching_bytes_exposes_no_content() {
+    let fixture = Fixture::new();
+    let (output, preview) = fixture.run(
+        &[
+            "preview",
+            "Team Work",
+            "Reports",
+            "Status.txt",
+            "team",
+            DIGEST,
+        ],
+        "transfer-revoked",
+    );
+    assert!(preview.get("preview").is_none());
+    assert!(preview["error"].as_str().unwrap().contains("access"));
+    assert!(output.stderr.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("private credential"));
+
+    let destination = fixture.0.path().join("destination");
+    fs::create_dir(&destination).unwrap();
+    let (output, download) = fixture.run(
+        &[
+            "download",
+            "Team Work",
+            "Reports",
+            "Status.txt",
+            "team",
+            DIGEST,
+            destination.to_str().unwrap(),
+        ],
+        "transfer-revoked",
+    );
+    assert!(download.get("downloaded").is_none());
+    assert!(download["error"].as_str().unwrap().contains("access"));
+    assert!(output.stderr.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("private credential"));
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
 }
 
 #[test]

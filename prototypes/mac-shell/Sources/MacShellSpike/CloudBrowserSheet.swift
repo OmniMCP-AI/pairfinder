@@ -14,6 +14,24 @@ struct DriveEntry: Decodable, Identifiable {
     var canDownload: Bool { sha256 != nil && (size ?? .max) <= 512 * 1024 * 1024 }
 }
 
+struct DriveSelection: Hashable {
+    let listingID: UUID
+    let entryID: DriveEntry.ID
+}
+
+struct DriveListing {
+    let id = UUID()
+    let remote: String
+    let folder: String
+    let location: String?
+    let entries: [DriveEntry]
+
+    func entry(for selection: DriveSelection?) -> DriveEntry? {
+        guard let selection, selection.listingID == id else { return nil }
+        return entries.first { $0.id == selection.entryID }
+    }
+}
+
 struct CloudReply: Decodable {
     let accounts: [String]?
     let entries: [DriveEntry]?
@@ -35,8 +53,8 @@ struct CloudReply: Decodable {
 @MainActor
 final class CloudBrowser: ObservableObject {
     @Published private(set) var accounts: [String] = []
-    @Published private(set) var listing: CloudReply?
-    @Published private(set) var preview: CloudReply?
+    @Published private(set) var listing: DriveListing?
+    @Published private(set) var preview: (selection: DriveSelection, reply: CloudReply)?
     @Published private(set) var activity: String?
     @Published private(set) var message: String?
     private var request: (token: UUID, process: Process)?
@@ -70,10 +88,11 @@ final class CloudBrowser: ObservableObject {
         if process.isRunning { process.terminate() }
     }
 
-    func saveDestination(remote: String, folder: String, save: @escaping (SendToDestination) -> Void) {
-        run(["relay-destination", remote, folder], activity: "Checking Google Drive folder…") { reply in
+    func saveDestination(_ source: DriveListing, save: @escaping (SendToDestination) -> Void) {
+        guard listing?.id == source.id else { return }
+        run(["relay-destination", source.remote, source.folder], activity: "Checking Google Drive folder…") { reply in
             if let id = reply.destinationID {
-                save(.drive(.init(remote: remote, folder: folder, folderID: id)))
+                save(.drive(.init(remote: source.remote, folder: source.folder, folderID: id)))
             }
         }
     }
@@ -92,21 +111,22 @@ final class CloudBrowser: ObservableObject {
     func browse(remote: String, folder: String, relay: Bool) {
         reset()
         run([relay ? "relay-list" : "list", remote, folder], activity: "Loading Google Drive folder…") { [weak self] reply in
-            if reply.remote == remote && reply.folder == folder { self?.listing = reply }
+            guard reply.remote == remote, reply.folder == folder, let entries = reply.entries else { return }
+            self?.listing = DriveListing(remote: remote, folder: folder, location: reply.location, entries: entries)
         }
     }
 
-    func openPreview(_ entry: DriveEntry) {
-        guard let args = arguments(for: entry) else { return }
+    func openPreview(_ selection: DriveSelection) {
+        guard let source = fileSource(for: selection) else { return }
         preview = nil
-        run(["preview"] + args, activity: "Reading text preview…") { [weak self] reply in
-            self?.preview = reply
+        run(["preview"] + source.arguments, activity: "Reading text preview…") { [weak self] reply in
+            self?.preview = (selection, reply)
         }
     }
 
-    func download(_ entry: DriveEntry, to folder: URL, protected: [String], onPublished: @escaping () -> Void) {
-        guard let args = arguments(for: entry) else { return }
-        run(["download"] + args + [folder.path] + protected, activity: "Downloading and verifying \(entry.name)…") { [weak self] reply in
+    func download(_ selection: DriveSelection, to folder: URL, protected: [String], onPublished: @escaping () -> Void) {
+        guard let source = fileSource(for: selection) else { return }
+        run(["download"] + source.arguments + [folder.path] + protected, activity: "Downloading and verifying \(source.name)…") { [weak self] reply in
             guard let path = reply.downloaded else { return }
             self?.message = "Verified and downloaded to \(path)."
             onPublished()
@@ -117,11 +137,10 @@ final class CloudBrowser: ObservableObject {
         message = "PairFinder couldn’t verify its protected local folders."
     }
 
-    private func arguments(for entry: DriveEntry) -> [String]? {
-        guard let listing, let remote = listing.remote, let folder = listing.folder,
-              let hash = entry.sha256, listing.entries?.contains(where: { $0.id == entry.id }) == true
+    private func fileSource(for selection: DriveSelection) -> (name: String, arguments: [String])? {
+        guard let listing, let entry = listing.entry(for: selection), let hash = entry.sha256
         else { return nil }
-        return [remote, folder, entry.name, entry.id, hash]
+        return (entry.name, [listing.remote, listing.folder, entry.name, entry.id, hash])
     }
 
     func run(_ arguments: [String], activity: String,
@@ -201,17 +220,14 @@ struct CloudBrowserSheet: View {
     @StateObject private var browser = CloudBrowser()
     @State private var remote = ""
     @State private var prefix = ""
-    @State private var selection: DriveEntry.ID?
+    @State private var selection: DriveSelection?
     @State private var pending: DownloadReview?
 
     private struct DownloadReview {
         let entry: DriveEntry
+        let selection: DriveSelection
         let source: String
         let folder: URL
-    }
-
-    private var selected: DriveEntry? {
-        browser.listing?.entries?.first(where: { $0.id == selection })
     }
 
     var body: some View {
@@ -247,9 +263,12 @@ struct CloudBrowserSheet: View {
                 Text("Choose a subfolder in a configured rclone remote with upload access.")
                     .foregroundStyle(.secondary)
             }
-            if let listing = browser.listing, let folder = listing.folder {
+            if let listing = browser.listing {
+                let folder = listing.folder
+                let activeSelection = selection
+                let selected = listing.entry(for: activeSelection)
                 HStack {
-                    Text("\(remote):\(folder)").lineLimit(1).truncationMode(.middle)
+                    Text("\(listing.remote):\(folder)").lineLimit(1).truncationMode(.middle)
                         .textSelection(.enabled)
                     Spacer()
                     Button("Up") { browse(folder.split(separator: "/").dropLast().joined(separator: "/")) }
@@ -260,12 +279,13 @@ struct CloudBrowserSheet: View {
                     Text(location).foregroundStyle(.secondary)
                 }
                 List(selection: $selection) {
-                    ForEach(listing.entries ?? []) { entry in
-                        Label(entry.name, systemImage: entry.directory ? "folder" : "doc").tag(entry.id)
+                    ForEach(listing.entries) { entry in
+                        Label(entry.name, systemImage: entry.directory ? "folder" : "doc")
+                            .tag(DriveSelection(listingID: listing.id, entryID: entry.id))
                     }
                 }
                 .overlay {
-                    if listing.entries?.isEmpty == true { Text("This folder is empty.").foregroundStyle(.secondary) }
+                    if listing.entries.isEmpty { Text("This folder is empty.").foregroundStyle(.secondary) }
                 }
                 .frame(minHeight: 160)
                 .disabled(browser.activity != nil)
@@ -275,13 +295,13 @@ struct CloudBrowserSheet: View {
                 }
                 HStack {
                     Button("Open Folder") {
-                        guard let selected else { return }
+                        guard let selected, browser.listing?.id == listing.id else { return }
                         browse(folder.isEmpty ? selected.name : "\(folder)/\(selected.name)")
                     }
                     .disabled(selected?.directory != true)
                     if let onSaveDestination {
                         Button("Save This Folder") {
-                            browser.saveDestination(remote: remote, folder: folder) { destination in
+                            browser.saveDestination(listing) { destination in
                                 onSaveDestination(destination)
                                 dismiss()
                             }
@@ -289,25 +309,25 @@ struct CloudBrowserSheet: View {
                         .disabled(folder.isEmpty || browser.activity != nil)
                     } else {
                         Button("Preview Text") {
-                            if let selected { browser.openPreview(selected) }
+                            if let activeSelection { browser.openPreview(activeSelection) }
                         }
                         .disabled(selected?.text != true || selected?.sha256 == nil || browser.activity != nil)
                         Button("Download…") {
-                            if let selected { chooseDestination(for: selected, folder: folder) }
+                            if let activeSelection { chooseDestination(for: activeSelection, in: listing) }
                         }
                         .disabled(selected?.canDownload != true || browser.activity != nil)
                     }
                 }
             }
-            if let preview = browser.preview, let text = preview.preview {
-                Text(preview.truncated == true ? "Preview · First 32 KiB" : "Preview").font(.subheadline)
+            if let preview = browser.preview, preview.selection == selection, let text = preview.reply.preview {
+                Text(preview.reply.truncated == true ? "Preview · First 32 KiB" : "Preview").font(.subheadline)
                 ScrollView {
                     Text(verbatim: text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxHeight: 150)
             }
-            if let pending {
+            if let pending, pending.selection == selection, pending.selection.listingID == browser.listing?.id {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Review Download").font(.headline)
                     Text(verbatim: pending.source).textSelection(.enabled)
@@ -361,7 +381,8 @@ struct CloudBrowserSheet: View {
         browser.browse(remote: remote, folder: folder, relay: onSaveDestination != nil)
     }
 
-    private func chooseDestination(for entry: DriveEntry, folder: String) {
+    private func chooseDestination(for selection: DriveSelection, in listing: DriveListing) {
+        guard let entry = listing.entry(for: selection), browser.listing?.id == listing.id else { return }
         let panel = NSOpenPanel()
         panel.title = "Choose a local download folder"
         panel.prompt = "Review Download"
@@ -371,14 +392,18 @@ struct CloudBrowserSheet: View {
         if let path = String(data: localFolder, encoding: .utf8) {
             panel.directoryURL = URL(fileURLWithPath: path, isDirectory: true)
         }
-        guard panel.runModal() == .OK, let directory = panel.url else { return }
-        let source = folder.isEmpty ? entry.name : "\(folder)/\(entry.name)"
-        pending = DownloadReview(entry: entry, source: "\(remote):\(source)", folder: directory)
+        guard panel.runModal() == .OK, let directory = panel.url,
+              self.selection == selection, browser.listing?.id == listing.id else { return }
+        let source = listing.folder.isEmpty ? entry.name : "\(listing.folder)/\(entry.name)"
+        pending = DownloadReview(
+            entry: entry, selection: selection, source: "\(listing.remote):\(source)", folder: directory
+        )
     }
 
     private func confirm(_ review: DownloadReview) {
         pending = nil
-        guard selection == review.entry.id, let journal = try? FileOperations.journalURL() else {
+        guard selection == review.selection, browser.listing?.id == review.selection.listingID else { return }
+        guard let journal = try? FileOperations.journalURL() else {
             browser.destinationUnavailable()
             return
         }
@@ -390,6 +415,6 @@ struct CloudBrowserSheet: View {
             }
             protected.append(path)
         }
-        browser.download(review.entry, to: review.folder, protected: protected, onPublished: onFileChange)
+        browser.download(review.selection, to: review.folder, protected: protected, onPublished: onFileChange)
     }
 }
