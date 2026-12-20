@@ -93,21 +93,42 @@ struct SpringCleaningSkill: Equatable {
 
     func export(to folder: URL) throws {
         guard folder.isFileURL, folder.lastPathComponent == name else { throw SkillError.invalidName }
-        let files = FileManager.default
-        let stage = folder.deletingLastPathComponent().appendingPathComponent(".pairfinder-skill-\(UUID().uuidString)")
-        try files.createDirectory(at: stage, withIntermediateDirectories: false)
-        defer { try? files.removeItem(at: stage) }
-        try document.write(to: stage.appendingPathComponent("SKILL.md"), options: .withoutOverwriting)
-        try stage.withUnsafeFileSystemRepresentation { source in
-            try folder.withUnsafeFileSystemRepresentation { destination in
-                guard let source, let destination else { throw SkillError.invalidName }
-                if renamex_np(source, destination, UInt32(RENAME_EXCL)) != 0 {
-                    let failure = errno
-                    if failure == EEXIST { throw SkillError.destinationExists }
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(failure))
-                }
-            }
+        let parent = folder.deletingLastPathComponent()
+        let parentFD = try parent.withUnsafeFileSystemRepresentation { path in
+            guard let path else { throw POSIXError(.EINVAL) }
+            let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            guard descriptor >= 0 else { throw Self.posixError() }
+            return descriptor
         }
+        defer { close(parentFD) }
+
+        let stage = ".pairfinder-skill-\(UUID().uuidString)"
+        guard mkdirat(parentFD, stage, 0o755) == 0 else { throw Self.posixError() }
+        var published = false
+        defer { if !published { unlinkat(parentFD, stage, AT_REMOVEDIR) } }
+
+        let stageFD = openat(parentFD, stage, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard stageFD >= 0 else { throw Self.posixError() }
+        defer { close(stageFD) }
+
+        let documentName = "SKILL.md"
+        let documentFD = openat(stageFD, documentName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+        guard documentFD >= 0 else { throw Self.posixError() }
+        defer { if !published { unlinkat(stageFD, documentName, 0) } }
+        let handle = FileHandle(fileDescriptor: documentFD, closeOnDealloc: true)
+        try handle.write(contentsOf: document)
+        try handle.close()
+
+        if renameatx_np(parentFD, stage, parentFD, name, UInt32(RENAME_EXCL)) != 0 {
+            let failure = errno
+            if failure == EEXIST { throw SkillError.destinationExists }
+            throw Self.posixError(failure)
+        }
+        published = true
+    }
+
+    private static func posixError(_ code: Int32 = errno) -> NSError {
+        NSError(domain: NSPOSIXErrorDomain, code: Int(code))
     }
 
     static func load(from url: URL) throws -> Self {
