@@ -6,6 +6,7 @@ import SwiftUI
 struct SpringCleaningSheet: View {
     let request: SpringCleaningRequest
     let worker: ListingWorker
+    var recoveryFolder: Binding<Data?>? = nil
     var space: SpaceModel? = nil
     var folderGrowth: CleanupFolderGrowth? = nil
     var onChange: () -> Void = {}
@@ -34,6 +35,7 @@ struct SpringCleaningSheet: View {
     @State private var selected: Int?
     @State private var previewedEntry: Int?
     @State private var archiveRequest: ColdStorageRequest?
+    @State private var localRecoveryFolder: Data?
     @State private var checkingArchiveSource = false
     @State private var archiveMessage: String?
     @State private var keptInPlace = Set<[Data]>()
@@ -210,7 +212,7 @@ struct SpringCleaningSheet: View {
             CleaningHistorySheet(onChange: onChange)
         }
         .sheet(item: $archiveRequest) { request in
-            ColdStorageSheet(request: request, didWrite: onChange)
+            ColdStorageSheet(request: request, recoveryFolder: recoveryFolder ?? $localRecoveryFolder, didWrite: onChange)
         }
         .sheet(isPresented: $groupingPreferencesOpen, onDismiss: groupingPreferencesClosed) {
             SpringCleaningPreferencesSheet(preferences: groupingPreferences)

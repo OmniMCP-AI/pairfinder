@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use tempfile::TempDir;
@@ -57,6 +58,16 @@ impl Fixture {
             self.plan("create")
                 .arg(preview["approval"].as_str().unwrap())
                 .args(["Project", "draft.txt"])
+                .output()
+                .unwrap(),
+        )
+    }
+
+    fn archive_one(&self) -> Value {
+        let preview = json(self.plan("preview").arg("draft.txt").output().unwrap());
+        json(
+            self.plan("create")
+                .args([preview["approval"].as_str().unwrap(), "draft.txt"])
                 .output()
                 .unwrap(),
         )
@@ -156,6 +167,147 @@ fn failing(output: Output, message: &str) {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(message), "{stderr}");
+}
+
+#[test]
+fn a_same_volume_archive_cannot_authorize_retirement() {
+    let fixture = Fixture::new();
+    let receipt = fixture.archive_one();
+    assert!(receipt.get("retirement").is_none());
+    assert_eq!(
+        fs::read(fixture.source.join("draft.txt")).unwrap(),
+        b"draft\n"
+    );
+}
+
+fn external_archive_mount() -> TempDir {
+    tempfile::tempdir_in(std::env::var_os("PAIRFINDER_ARCHIVE_TEST_VOLUME").unwrap()).unwrap()
+}
+
+fn recovery_root(fixture: &Fixture) -> TempDir {
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(fixture._root.path())
+        .unwrap()
+}
+
+fn retire(recovery: &Path, receipt: &Value) -> Command {
+    let mut command = cli("retire");
+    command
+        .arg(recovery)
+        .arg(receipt["retirement"].as_str().unwrap());
+    command
+}
+
+fn recovery_command(recovery: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pairfinder-recovery"));
+    command.arg(recovery);
+    command
+}
+
+#[test]
+#[ignore = "requires PAIRFINDER_ARCHIVE_TEST_VOLUME on a separate writable volume"]
+fn an_independent_archive_can_be_retired_to_recovery_and_restored() {
+    let mut fixture = Fixture::new();
+    let external = external_archive_mount();
+    fixture.archive = external.path().canonicalize().unwrap();
+    let recovery = recovery_root(&fixture);
+    let original = fixture.source.join("draft.txt").canonicalize().unwrap();
+    let receipt = fixture.archive_one();
+    assert_eq!(fs::read(&original).unwrap(), b"draft\n");
+    let package = Path::new(receipt["package"].as_str().unwrap());
+    let retired = json(retire(recovery.path(), &receipt).output().unwrap());
+    assert!(!original.exists());
+    assert_eq!(
+        fs::read(package.join("files/draft.txt")).unwrap(),
+        b"draft\n"
+    );
+    let items = json(
+        recovery_command(recovery.path())
+            .arg("list")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(items[0]["original_path"], original.to_str().unwrap());
+    assert_eq!(items[0]["id"], retired["id"]);
+    let restore_original = || {
+        recovery_command(recovery.path())
+            .arg("restore")
+            .arg(retired["id"].as_str().unwrap())
+            .arg(&original)
+            .output()
+            .unwrap()
+    };
+    fs::write(&original, b"new draft\n").unwrap();
+    assert!(!restore_original().status.success());
+    assert_eq!(fs::read(&original).unwrap(), b"new draft\n");
+    fs::remove_file(&original).unwrap();
+    json(restore_original());
+    assert_eq!(fs::read(&original).unwrap(), b"draft\n");
+}
+
+#[test]
+#[ignore = "requires PAIRFINDER_ARCHIVE_TEST_VOLUME on a separate writable volume"]
+fn retirement_preserves_the_original_after_verification_or_permission_failures() {
+    let external = external_archive_mount();
+    for failure in [
+        "disconnected",
+        "missing catalog",
+        "missing manifest",
+        "corrupt copy",
+        "replaced copy",
+        "changed original",
+        "replaced original",
+        "nonprivate Recovery",
+    ] {
+        let mut fixture = Fixture::new();
+        let recovery = recovery_root(&fixture);
+        let archive_folder = tempfile::tempdir_in(external.path()).unwrap();
+        fixture.archive = archive_folder.path().canonicalize().unwrap();
+        let original = fixture.source.join("draft.txt");
+        let receipt = fixture.archive_one();
+        let package = Path::new(receipt["package"].as_str().unwrap());
+        let copy = package.join("files/draft.txt");
+        let mut expected = &b"draft\n"[..];
+        match failure {
+            "disconnected" => {
+                fs::rename(&fixture.archive, external.path().join("offline")).unwrap()
+            }
+            "missing catalog" => {
+                let id = receipt["id"].as_str().unwrap();
+                fs::remove_file(fixture.catalog.join(format!("{id}.json"))).unwrap();
+            }
+            "missing manifest" => fs::remove_file(package.join("manifest.json")).unwrap(),
+            "corrupt copy" => fs::write(&copy, b"wrong\n").unwrap(),
+            "replaced copy" => {
+                fs::rename(&copy, copy.with_extension("previous")).unwrap();
+                fs::write(&copy, expected).unwrap();
+            }
+            "changed original" => {
+                expected = b"newer\n";
+                fs::write(&original, expected).unwrap();
+            }
+            "replaced original" => {
+                fs::rename(&original, original.with_extension("previous")).unwrap();
+                fs::write(&original, expected).unwrap();
+            }
+            "nonprivate Recovery" => {
+                fs::set_permissions(recovery.path(), fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let output = retire(recovery.path(), &receipt).output().unwrap();
+        assert!(
+            !output.status.success(),
+            "retirement was allowed after {failure}"
+        );
+        assert_eq!(fs::read(&original).unwrap(), expected, "{failure}");
+        assert_eq!(
+            fs::read_dir(recovery.path()).unwrap().count(),
+            0,
+            "{failure}"
+        );
+    }
 }
 
 #[test]
