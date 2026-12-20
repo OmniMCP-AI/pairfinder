@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::env;
 use std::ffi::OsStr;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -19,7 +19,7 @@ fn run() -> io::Result<()> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "expected: pairfinder-compare left-folder right-folder [--recursive] [--tolerance-seconds seconds]",
+            "expected: pairfinder-compare left-folder right-folder [--recursive] [--verify-contents] [--tolerance-seconds seconds] [--exclude relative-path]",
         )
     };
     let left = args.next().ok_or_else(invalid)?;
@@ -28,6 +28,21 @@ fn run() -> io::Result<()> {
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--recursive") => options.recursive = true,
+            Some("--verify-contents") => options.verify_contents = true,
+            Some("--exclude") => {
+                let path = PathBuf::from(args.next().ok_or_else(invalid)?);
+                if path.as_os_str().is_empty()
+                    || !path
+                        .components()
+                        .all(|step| matches!(step, Component::Normal(_)))
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "an exclusion must be a relative path inside the compared folders",
+                    ));
+                }
+                options.exclusions.push(path);
+            }
             Some("--tolerance-seconds") => {
                 let seconds = args
                     .next()
