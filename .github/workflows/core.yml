@@ -71,6 +71,7 @@ jobs:
           TMPDIR="$check_dir" "$check_dir/workspaces-check" "$PWD/target/debug/pairfinder-list"
           swiftc -target "$target" -parse-as-library \
             prototypes/mac-shell/Sources/MacShellSpike/DesktopFolderOpen.swift \
+            prototypes/mac-shell/Sources/MacShellSpike/OpenWithSheet.swift \
             prototypes/mac-shell/Checks/DesktopFolders/main.swift -o "$check_dir/desktop-folder-check"
           TMPDIR="$check_dir" "$check_dir/desktop-folder-check"
           swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \

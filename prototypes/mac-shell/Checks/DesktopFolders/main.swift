@@ -42,7 +42,14 @@ struct DesktopFolderChecks {
         try require(manager.contentsOfDirectory(atPath: left.path).isEmpty)
         try require(manager.contentsOfDirectory(atPath: right.path).isEmpty)
         try require(Data(contentsOf: regular) == Data("unchanged".utf8))
-        print("Desktop folder and comparison request checks passed")
+        try DesktopFileOpen.check(regular)
+        let renamed = root.appendingPathComponent("renamed.txt")
+        try manager.moveItem(at: regular, to: renamed)
+        try require((try? DesktopFileOpen.check(regular)) == nil)
+        try require(Data(contentsOf: renamed) == Data("unchanged".utf8))
+        try manager.createDirectory(at: regular, withIntermediateDirectories: false)
+        try require((try? DesktopFileOpen.check(regular)) == nil)
+        print("Desktop folder, comparison, and stale file checks passed")
     }
 
     private static func require(_ condition: @autoclosure () throws -> Bool) throws {

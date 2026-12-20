@@ -1,6 +1,33 @@
 import AppKit
 import SwiftUI
 
+enum DesktopFileOpen {
+    static func check(_ file: URL) throws {
+        var file = file
+        file.removeAllCachedResourceValues()
+        let values: URLResourceValues
+        do {
+            values = try file.resourceValues(forKeys: [.isDirectoryKey, .isReadableKey])
+        } catch let failure as CocoaError where failure.code == .fileNoSuchFile || failure.code == .fileReadNoSuchFile {
+            throw Unavailable.missing
+        }
+        guard values.isDirectory != true else { throw Unavailable.changed }
+        guard values.isReadable != false else { throw Unavailable.denied }
+    }
+
+    enum Unavailable: LocalizedError {
+        case changed, denied, missing
+
+        var errorDescription: String? {
+            switch self {
+            case .changed: return "This item is now a folder. Refresh the pane before opening it."
+            case .denied: return "This file is no longer readable. Refresh the pane to check its location."
+            case .missing: return "This file is no longer at this path. Refresh the pane to find it."
+            }
+        }
+    }
+}
+
 struct OpenWithSheet: View {
     let file: URL
     let name: String
@@ -15,7 +42,7 @@ struct OpenWithSheet: View {
             Text("Open \(name) with").font(.headline).lineLimit(1)
             if let applications {
                 if applications.isEmpty {
-                    Text("macOS found no compatible application for this item.")
+                    if error == nil { Text("macOS found no compatible application for this item.") }
                     Spacer()
                 } else {
                     List(applications, id: \.self, selection: $selected) { application in
@@ -37,32 +64,46 @@ struct OpenWithSheet: View {
             HStack {
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Open", action: open).keyboardShortcut(.defaultAction)
+                Button("Open") { opening = true }.keyboardShortcut(.defaultAction)
                     .disabled(selected == nil || opening)
             }
         }
         .padding(16)
         .frame(minWidth: 430, minHeight: 260)
         .task {
-            let candidates = await Task.detached {
-                NSWorkspace.shared.urlsForApplications(toOpen: file)
+            let result = await Task.detached {
+                Result {
+                    try DesktopFileOpen.check(file)
+                    return NSWorkspace.shared.urlsForApplications(toOpen: file)
+                }
             }.value
             guard !Task.isCancelled else { return }
-            applications = candidates
-            selected = candidates.first
+            switch result {
+            case .success(let candidates):
+                applications = candidates
+                selected = candidates.first
+            case .failure(let failure):
+                applications = []
+                error = failure.localizedDescription
+            }
+        }
+        .task(id: opening) {
+            guard opening, let selected else { return }
+            await open(with: selected)
         }
     }
 
-    private func open() {
-        guard let selected else { return }
-        opening = true
+    @MainActor
+    private func open(with selected: URL) async {
         error = nil
-        NSWorkspace.shared.open([file], withApplicationAt: selected, configuration: .init()) { _, failure in
-            DispatchQueue.main.async {
-                opening = false
-                if let failure { error = failure.localizedDescription }
-                else { dismiss() }
-            }
+        defer { opening = false }
+        do {
+            try await Task.detached { try DesktopFileOpen.check(file) }.value
+            try Task.checkCancellation()
+            _ = try await NSWorkspace.shared.open([file], withApplicationAt: selected, configuration: .init())
+            if !Task.isCancelled { dismiss() }
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 }

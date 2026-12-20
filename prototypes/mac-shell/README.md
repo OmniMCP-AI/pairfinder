@@ -408,6 +408,11 @@ links. A folder that contains a mounted volume or a special file fails as a sing
 item. Folder copies preserve directory names and contents. Directory ACLs,
 extended attributes and timestamps are omitted.
 
+On macOS 27.2.1, Finder pasted two files copied together from PairFinder and
+the originals stayed in place. A file copied from Finder opened the native
+PairFinder transfer review. Both Cancel and Skip left the source and occupied
+destination byte-for-byte unchanged. The test restored the clipboard after use.
+
 Choose **Compare** in the window toolbar to compare the two open folders. The
 sheet shows metadata differences and any unavailable paths. Enable **Include
 subfolders** to recurse, and enter a timestamp tolerance in seconds if needed.
@@ -475,6 +480,12 @@ opens a Spring Cleaning preview for that folder. Free Space suggests an
 available, remembered review folder on the selected volume. **Review…** opens
 the folder chooser there for explicit confirmation. A dismissed or unavailable
 suggestion leaves the general **Review a Folder…** action available.
+
+The packaged Mac app showed one reserve notice while browsing. **Review Free
+Space** opened the affected volume with its live reading. Selecting a test
+folder opened the read-only Spring Cleaning preview and, with opt-in enabled,
+the folder appeared as a suggestion. Dismissal persisted after relaunch.
+Snoozing hid the browser notice. The fixture files stayed unchanged.
 
 Set `PAIRFINDER_DISK_USAGE` to use a custom adapter path. The adapter reads
 one tree per request and streams results.
@@ -968,15 +979,18 @@ measured selection and layout through accessibility controls.
   and pane widths after reopening a window. The cold and warm desktop
   fixture verified independent folder windows and the order of a two-folder
   comparison.
-- Test Finder clipboard and drag-and-drop in both directions in a live macOS session.
-  Exercise selection, modifiers, drop conflicts, cancelling the review and dragging
-  a file into an attachment field. The `Checks/Finder` fixture uses a private native
-  pasteboard and native AppKit drag URL representations. It verifies conflict
-  handling and journaled batch Undo.
+- Test Finder drag-and-drop in both directions in a live macOS session. Exercise
+  copy and move modifiers, folder drops and dragging a file into an attachment
+  field. The `Checks/Finder` fixture uses a private native pasteboard and AppKit
+  drag URL representations. It verifies conflict handling and journaled batch Undo.
 - Repeat the live model handoff with other locally configured models. Stale
   input, interrupted apply, and undo that preserves later edits are covered
   by the deterministic adapter fixtures.
-- Test Open With and Services with installed apps. Record the results before
-  deciding whether to make the provisional shell choice final.
+- Test an alternate app handoff, an item with no compatible app, and Services
+  with installed apps before making the provisional shell choice final. The
+  native fixture opened a test file in the existing default TextEdit app and
+  cancelled an **Open With** review without changing the system default.
+  Both **Open** and **Open With** reported the stale location after an external
+  rename and preserved the renamed file.
 
 The release evidence is tracked in [issue #5](https://github.com/OmniMCP-AI/pairfinder/issues/5).

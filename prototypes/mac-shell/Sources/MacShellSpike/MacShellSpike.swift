@@ -91,12 +91,15 @@ private final class PaneModel: ObservableObject {
         if item.directory { open(rawPath: item.path) }
         else {
             let request = generation
-            NSWorkspace.shared.open(item.fileURL, configuration: .init()) { [weak self] _, failure in
-                if let failure {
-                    DispatchQueue.main.async {
-                        guard let self, self.generation == request else { return }
-                        self.error = failure.localizedDescription
-                    }
+            let file = item.fileURL
+            Task { @MainActor [weak self] in
+                do {
+                    try await Task.detached { try DesktopFileOpen.check(file) }.value
+                    guard self?.generation == request else { return }
+                    _ = try await NSWorkspace.shared.open(file, configuration: .init())
+                } catch {
+                    guard self?.generation == request else { return }
+                    self?.error = error.localizedDescription
                 }
             }
         }
