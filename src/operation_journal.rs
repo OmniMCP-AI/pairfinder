@@ -9,9 +9,11 @@
 //! Ambiguous records retain their paths for inspection.
 
 mod folder_copy;
+mod rename_review;
 mod replacement;
 
 pub use folder_copy::copy_folder;
+pub use rename_review::{capture_rename_source, review_rename};
 
 use crate::recovery::{open_dir, private_directory_metadata, AmbiguousOutcome, Recovery};
 use crate::reviewed_copy::Stage;
@@ -397,7 +399,7 @@ impl OperationJournal {
         destination: &Path,
         policy: CollisionPolicy,
     ) -> io::Result<MoveOutcome> {
-        self.move_entry(source, destination, policy, FileType::RegularFile)
+        self.move_entry(source, destination, policy, FileType::RegularFile, None)
     }
 
     /// Move or rename a folder on the same volume and record undo.
@@ -408,7 +410,7 @@ impl OperationJournal {
         destination: &Path,
         policy: CollisionPolicy,
     ) -> io::Result<MoveOutcome> {
-        self.move_entry(source, destination, policy, FileType::Directory)
+        self.move_entry(source, destination, policy, FileType::Directory, None)
     }
 
     fn move_entry(
@@ -417,6 +419,7 @@ impl OperationJournal {
         destination: &Path,
         policy: CollisionPolicy,
         kind: FileType,
+        reviewed: Option<&str>,
     ) -> io::Result<MoveOutcome> {
         self.protect(source)?;
         self.protect(destination)?;
@@ -425,6 +428,14 @@ impl OperationJournal {
         let before = entry_state(&source_dir, source_name)?;
         if FileType::from_raw_mode(before.mode as _) != kind {
             return Err(io::Error::other("source entry type changed"));
+        }
+        if let Some(reviewed) = reviewed {
+            let original = rename_review::source_stamp(source, &source_dir, &before)?;
+            if rename_review::review_stamp(&original, destination) != reviewed {
+                return Err(io::Error::other(
+                    "The reviewed rename changed. Review it again.",
+                ));
+            }
         }
         if before.identity.device != Identity::of(&fstat(&destination_dir)?).device {
             return Err(io::Error::other("journaled moves require the same volume"));

@@ -10,8 +10,7 @@ struct ExternalHarnessRequest: Identifiable {
     static func names(for items: [Item]) throws -> [String] {
         try items.map { item in
             try Task.checkCancellation()
-            guard let name = String(data: item.rawName, encoding: .utf8),
-                  FinderTransfer.movableIdentity(at: item.path)?.kind == S_IFREG else {
+            guard let name = String(data: item.rawName, encoding: .utf8) else {
                 throw ExternalHarness.Failure.invalidSelection
             }
             return name
@@ -19,13 +18,26 @@ struct ExternalHarnessRequest: Identifiable {
     }
 }
 
+private struct HarnessRenameApproval: Decodable {
+    let sourceBytes: [UInt8]
+    let destinationBytes: [UInt8]
+    let review: String
+
+    var arguments: [Data] {
+        [Data("rename-reviewed".utf8), Data(sourceBytes), Data(destinationBytes), Data(review.utf8)]
+    }
+}
+
 @MainActor
 struct ExternalHarnessSheet: View {
     let request: ExternalHarnessRequest
+    let onChange: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var choosing = false
     @State private var closed = false
     @State private var review: ExternalHarness.Review?
+    @State private var originals: [String] = []
+    @State private var worker = ListingWorker()
     @State private var phase = Phase.choose
 
     private enum Work: Equatable, Sendable {
@@ -33,11 +45,16 @@ struct ExternalHarnessSheet: View {
     }
 
     private enum Phase {
-        case choose, review, working(Work), proposal(ExternalHarness.Rename), result(String)
+        case choose, review, working(Work), proposal(HarnessRenameApproval), applying, result(String)
 
         var work: Work? {
             if case .working(let work) = self { return work }
             return nil
+        }
+
+        var isApplying: Bool {
+            if case .applying = self { return true }
+            return false
         }
     }
 
@@ -62,29 +79,34 @@ struct ExternalHarnessSheet: View {
                     .frame(maxHeight: 135)
                     if phase.work == .run { ProgressView("Waiting for a proposal…") }
                 }
-            case .proposal(let rename):
+            case .proposal(let approval):
                 Text("Proposed Rename").font(.subheadline.weight(.semibold))
-                LabeledContent("Current name") { Text(verbatim: rename.source).textSelection(.enabled) }
-                LabeledContent("Suggested name") { Text(verbatim: rename.destination).textSelection(.enabled) }
-                Text("The selected file is unchanged.").foregroundStyle(.secondary)
+                LabeledContent("Current path") { Text(FileAction.display(Data(approval.sourceBytes))).textSelection(.enabled) }
+                LabeledContent("Proposed path") { Text(FileAction.display(Data(approval.destinationBytes))).textSelection(.enabled) }
+                Text("Undo is available in Manual Change History.").foregroundStyle(.secondary)
+            case .applying:
+                ProgressView("Renaming the approved file…")
             case .result(let message):
                 Text(message).textSelection(.enabled)
             }
             HStack {
                 Spacer()
                 if phase.work == .run {
-                    Button("Revoke and Cancel", action: close).keyboardShortcut(.cancelAction)
+                    Button("Revoke and Cancel", action: cancelAttempt).keyboardShortcut(.cancelAction)
                 } else {
-                    Button("Close", action: close).keyboardShortcut(.cancelAction)
+                    Button("Close", action: close).keyboardShortcut(.cancelAction).disabled(phase.isApplying)
                 }
                 if case .review = phase {
                     Button("Approve and Run") { phase = .working(.run) }
+                }
+                if case .proposal(let approval) = phase {
+                    Button("Approve Rename") { apply(approval) }
                 }
             }
         }
         .padding(18)
         .frame(width: 520)
-        .interactiveDismissDisabled(phase.work == .run)
+        .interactiveDismissDisabled(phase.work == .run || phase.isApplying)
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.item], onCompletion: choose)
         .task(id: phase.work) { [work = phase.work] in
             guard let work else { return }
@@ -105,27 +127,43 @@ struct ExternalHarnessSheet: View {
     private func perform(_ work: Work) async {
         do {
             try checkCurrent(work)
-            let worker = Task.detached(priority: .userInitiated) { [items = request.items] () throws -> ExternalHarness.Review? in
-                let names = try ExternalHarnessRequest.names(for: items)
-                try Task.checkCancellation()
-                if case .prepare(let adapter) = work {
+            switch work {
+            case .prepare(let adapter):
+                let task = Task.detached(priority: .userInitiated) { [items = request.items] in
+                    let names = try ExternalHarnessRequest.names(for: items)
                     return try ExternalHarness.Review(executable: adapter, names: names)
                 }
-                return nil
-            }
-            let prepared = try await withTaskCancellationHandler {
-                try await worker.value
-            } onCancel: {
-                worker.cancel()
-            }
-            try checkCurrent(work)
-            if let prepared {
+                let prepared = try await withTaskCancellationHandler {
+                    try await task.value
+                } onCancel: {
+                    task.cancel()
+                }
+                try checkCurrent(work)
+                let captured: [String] = try await inspect([Data("capture-rename-sources".utf8)] + request.items.map(\.path))
+                try checkCurrent(work)
+                guard captured.count == request.items.count else { throw ExternalHarness.Failure.invalidSelection }
+                originals = captured
                 review = prepared
                 phase = .review
-            } else if let review {
-                let result = try await review.run()
+            case .run:
+                guard let review else { throw ExternalHarness.Failure.revoked }
+                let rename = try await review.run()
                 try checkCurrent(work)
-                phase = result.map(Phase.proposal) ?? .result("The adapter declined to propose a change.")
+                guard let rename else {
+                    phase = .result("The adapter declined to propose a change.")
+                    return
+                }
+                guard let index = request.items.firstIndex(where: { $0.rawName == Data(rename.source.utf8) }),
+                      let separator = request.items[index].path.lastIndex(of: 47) else {
+                    throw ExternalHarness.Failure.outsideSelection
+                }
+                let source = request.items[index].path
+                let destination = source.prefix(through: separator) + Data(rename.destination.utf8)
+                let approval: HarnessRenameApproval = try await inspect([
+                    Data("review-rename".utf8), source, destination, Data(originals[index].utf8)
+                ])
+                try checkCurrent(work)
+                phase = .proposal(approval)
             }
         } catch {
             guard !Task.isCancelled, !closed, phase.work == work else { return }
@@ -134,9 +172,56 @@ struct ExternalHarnessSheet: View {
         }
     }
 
+    private func inspect<T: Decodable>(_ arguments: [Data]) async throws -> T {
+        let data: Data = try await withCheckedThrowingContinuation { continuation in
+            do {
+                try FileOperations.submit(worker: worker, arguments: arguments, withHistory: false) {
+                    continuation.resume(with: $0)
+                }
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func apply(_ approval: HarnessRenameApproval) {
+        guard !closed, case .proposal = phase else { return }
+        guard request.isCurrent() else {
+            phase = .result(ExternalHarness.Failure.revoked.localizedDescription)
+            return
+        }
+        phase = .applying
+        do {
+            try FileOperations.submit(worker: worker, arguments: approval.arguments) { result in
+                onChange()
+                do {
+                    let outcome = try JSONDecoder().decode(FileActionResult.self, from: result.get())
+                    switch outcome.status {
+                    case "moved":
+                        phase = .result("Renamed to \(outcome.displayPath). Undo in Recovery → Manual Change History.")
+                    case "skipped":
+                        phase = .result("The proposed destination is already in use. The rename was skipped.")
+                    default:
+                        phase = .result("PairFinder could not confirm the rename. Check Manual Change History.")
+                    }
+                } catch {
+                    phase = .result(error.localizedDescription)
+                }
+            }
+        } catch {
+            phase = .result(error.localizedDescription)
+        }
+    }
+
     private func checkCurrent(_ work: Work) throws {
         try Task.checkCancellation()
         guard !closed, phase.work == work, request.isCurrent() else { throw ExternalHarness.Failure.revoked }
+    }
+
+    private func cancelAttempt() {
+        phase = .result("The harness attempt was cancelled.")
+        if let review { Task { await review.revoke() } }
     }
 
     private func close() {

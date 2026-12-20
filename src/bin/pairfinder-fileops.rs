@@ -1,7 +1,9 @@
 //! Draft adapter for direct, user-selected local file operations.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use pairfinder_core::operation_journal::{copy_folder, protect_journal_path, OperationJournal};
+use pairfinder_core::operation_journal::{
+    capture_rename_source, copy_folder, protect_journal_path, review_rename, OperationJournal,
+};
 use pairfinder_core::{
     copy_file, create_empty_file, create_folder, move_item, CollisionPolicy, CopyOutcome,
     CreateOutcome, MoveOutcome,
@@ -21,6 +23,9 @@ pairfinder-fileops --journal DIR copy|move|rename --skip|--keep-both SOURCE DEST
 pairfinder-fileops --journal DIR --batch ID STEP create|create-folder|copy|move|rename ...
 pairfinder-fileops --journal DIR review-replace RECOVERY SOURCE DESTINATION
 pairfinder-fileops --journal DIR replace-copy RECOVERY SOURCE DESTINATION REVIEW
+pairfinder-fileops --protect-journal DIR capture-rename-sources SOURCE ...
+pairfinder-fileops --protect-journal DIR review-rename SOURCE DESTINATION ORIGINAL
+pairfinder-fileops --journal DIR rename-reviewed SOURCE DESTINATION REVIEW
 pairfinder-fileops --journal DIR history
 pairfinder-fileops --journal DIR undo ID [RECOVERY]
 pairfinder-fileops --protect-journal DIR COMMAND ...
@@ -72,7 +77,7 @@ fn run() -> io::Result<()> {
         }
         if flag == "--protect-journal" {
             let path = std::path::absolute(path)?;
-            return operation(command, Some(JournalMode::Protect(&path)));
+            return protected_operation(command, &path);
         }
     }
     operation(
@@ -80,6 +85,40 @@ fn run() -> io::Result<()> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         None,
     )
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn protected_operation(args: &[std::ffi::OsString], journal: &Path) -> io::Result<()> {
+    use serde_json::json;
+    match args {
+        [action, sources @ ..]
+            if action == "capture-rename-sources" && (1..=32).contains(&sources.len()) =>
+        {
+            let stamps = sources
+                .iter()
+                .map(|source| capture_rename_source(journal, &mutable_path(Path::new(source))?))
+                .collect::<io::Result<Vec<_>>>()?;
+            writeln!(io::stdout(), "{}", json!(stamps))
+        }
+        [action, source, destination, original] if action == "review-rename" => {
+            let source = mutable_path(Path::new(source))?;
+            let destination = mutable_path(Path::new(destination))?;
+            let original = original
+                .to_str()
+                .ok_or_else(|| io::Error::other("Invalid original file state."))?;
+            let review = review_rename(journal, &source, &destination, original)?;
+            writeln!(
+                io::stdout(),
+                "{}",
+                json!({
+                    "review": review,
+                    "sourceBytes": source.as_os_str().as_encoded_bytes(),
+                    "destinationBytes": destination.as_os_str().as_encoded_bytes(),
+                })
+            )
+        }
+        _ => operation(args, Some(JournalMode::Protect(journal))),
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -93,6 +132,17 @@ fn journal_operation(args: &[std::ffi::OsString], journal: &OperationJournal) ->
     let open_recovery =
         |root: &std::ffi::OsStr| pairfinder_core::recovery::Recovery::open(recovery_path(root)?);
     match args {
+        [action, source, destination, review] if action == "rename-reviewed" => {
+            let source = mutable_path(Path::new(source))?;
+            let destination = mutable_path(Path::new(destination))?;
+            let review = review
+                .to_str()
+                .ok_or_else(|| io::Error::other("Invalid rename approval."))?;
+            match journal.rename_reviewed(&source, &destination, review)? {
+                MoveOutcome::Moved(path) => write_outcome("moved", path),
+                MoveOutcome::Skipped(path) => write_outcome("skipped", path),
+            }
+        }
         [action, root, source, destination] if action == "review-replace" => {
             let recovery_path = recovery_path(root)?;
             let recovery = pairfinder_core::recovery::Recovery::open(&recovery_path)?;

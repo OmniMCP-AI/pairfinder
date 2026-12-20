@@ -142,9 +142,11 @@ filenames over stdin. File contents, credentials and folder paths stay in PairFi
 The adapter takes one fixed argument, `--pairfinder-request-v1`. For example,
 stdin contains `{"files":["original.txt"],"version":1}`. Stdout returns one JSON
 object such as `{"rename":{"source":"original.txt","destination":"renamed.txt"}}`
-or `{"rename":null}` to decline. The prototype displays a same-folder rename
-proposal for a selected source. Applying a proposal through PairFinder’s
-operation journal is pending.
+or `{"rename":null}` to decline. PairFinder checks the proposed source against
+the original selection and displays both paths for a same-folder rename.
+Choose **Approve Rename** to apply that exact change. If the file changed or the
+destination is occupied, PairFinder refuses the rename. Use **Recovery → Manual
+Change History** to undo a completed rename, including after relaunch.
 
 This prototype uses the macOS `sandbox-exec` utility with a restricted profile,
 an empty environment and a ten-second deadline. The utility is deprecated.

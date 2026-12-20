@@ -71,6 +71,133 @@ fn undo_uses_a_completed_keep_both_move_after_restart() -> io::Result<()> {
 }
 
 #[test]
+fn a_reviewed_rename_requires_the_exact_destination_and_can_be_undone() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    fs::write(root.join("draft"), b"original")?;
+    let snapshot = capture_rename_source(root)?;
+    let review = review_rename(root, &snapshot)?;
+    assert!(!root.join("history").exists());
+    assert_eq!(fs::read(root.join("draft"))?, b"original");
+    assert!(!root.join("report").exists());
+    assert!(
+        !journal_command(root, &["rename-reviewed", "draft", "other", &review])?
+            .status
+            .success()
+    );
+    assert!(!root.join("other").exists());
+
+    let applied = journal_command(root, &["rename-reviewed", "draft", "report", &review])?;
+    assert!(
+        applied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    assert_eq!(fs::read(root.join("report"))?, b"original");
+    assert!(!root.join("draft").exists());
+    let id = completed_operation_id(root)?;
+    assert!(journal_command(root, &["undo", &id])?.status.success());
+    assert_eq!(fs::read(root.join("draft"))?, b"original");
+    assert!(!root.join("report").exists());
+    assert!(
+        !journal_command(root, &["rename-reviewed", "draft", "report", &review])?
+            .status
+            .success()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_harness_rename_refuses_later_edits_and_replacements() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    fs::write(root.join("draft"), b"original")?;
+    let snapshot = capture_rename_source(root)?;
+    fs::write(root.join("draft"), b"an edit during delegation")?;
+    let changed = guarded_rename_command(root, &["review-rename", "draft", "report", &snapshot])?;
+    assert!(!changed.status.success());
+    assert!(String::from_utf8_lossy(&changed.stderr).contains("selected file changed"));
+    assert!(!root.join("history").exists());
+
+    let snapshot = capture_rename_source(root)?;
+    let review = review_rename(root, &snapshot)?;
+    fs::rename(root.join("draft"), root.join("original"))?;
+    fs::write(root.join("draft"), b"a replacement after review")?;
+    let stale = journal_command(root, &["rename-reviewed", "draft", "report", &review])?;
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("reviewed rename changed"));
+    assert_eq!(fs::read(root.join("draft"))?, b"a replacement after review");
+    assert_eq!(
+        fs::read(root.join("original"))?,
+        b"an edit during delegation"
+    );
+    assert!(!root.join("report").exists());
+    let history: Vec<serde_json::Value> =
+        serde_json::from_slice(&journal_command(root, &["history"])?.stdout)?;
+    assert!(history.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_harness_rename_rejects_other_folders_and_preserves_collisions() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    fs::create_dir(root.join("other"))?;
+    fs::write(root.join("draft"), b"original")?;
+    let snapshot = capture_rename_source(root)?;
+    let outside =
+        guarded_rename_command(root, &["review-rename", "draft", "other/report", &snapshot])?;
+    assert!(!outside.status.success());
+    assert!(!root.join("other/report").exists());
+
+    let review = review_rename(root, &snapshot)?;
+    fs::write(root.join("report"), b"an occupied name")?;
+    let occupied = guarded_rename_command(root, &["review-rename", "draft", "report", &snapshot])?;
+    assert!(!occupied.status.success());
+    assert!(!root.join("history").exists());
+    let collision = journal_command(root, &["rename-reviewed", "draft", "report", &review])?;
+    assert!(collision.status.success());
+    let outcome: serde_json::Value = serde_json::from_slice(&collision.stdout)?;
+    assert_eq!(outcome["status"], "skipped");
+    assert_eq!(fs::read(root.join("draft"))?, b"original");
+    assert_eq!(fs::read(root.join("report"))?, b"an occupied name");
+    let history: Vec<serde_json::Value> =
+        serde_json::from_slice(&journal_command(root, &["history"])?.stdout)?;
+    assert!(history.is_empty());
+    Ok(())
+}
+
+fn capture_rename_source(root: &Path) -> io::Result<String> {
+    let captured = guarded_rename_command(root, &["capture-rename-sources", "draft"])?;
+    assert!(
+        captured.status.success(),
+        "{}",
+        String::from_utf8_lossy(&captured.stderr)
+    );
+    let states: Vec<String> = serde_json::from_slice(&captured.stdout)?;
+    Ok(states.into_iter().next().unwrap())
+}
+
+fn review_rename(root: &Path, snapshot: &str) -> io::Result<String> {
+    let reviewed = guarded_rename_command(root, &["review-rename", "draft", "report", snapshot])?;
+    assert!(
+        reviewed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reviewed.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&reviewed.stdout)?;
+    Ok(result["review"].as_str().unwrap().to_owned())
+}
+
+fn guarded_rename_command(root: &Path, args: &[&str]) -> io::Result<std::process::Output> {
+    Command::new(env!("CARGO_BIN_EXE_pairfinder-fileops"))
+        .current_dir(root)
+        .args(["--protect-journal", "history"])
+        .args(args)
+        .output()
+}
+
+#[test]
 fn manual_batch_steps_survive_separate_commands_alongside_older_records() -> io::Result<()> {
     let tree = tempfile::tempdir()?;
     let root = tree.path();

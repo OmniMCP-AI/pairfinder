@@ -474,7 +474,11 @@ private struct ShellView: View {
             SkillReviewSheet(review: review)
         }
         .sheet(item: $harnessRequest) { request in
-            ExternalHarnessSheet(request: request)
+            ExternalHarnessSheet(request: request) {
+                left.reload()
+                right.reload()
+                space.sample()
+            }
         }
         .sheet(item: $cleaningRequest) { request in
             SpringCleaningSheet(request: request, worker: cleaningWorker, onChange: {
