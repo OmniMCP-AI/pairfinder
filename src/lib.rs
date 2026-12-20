@@ -36,6 +36,9 @@ pub use compare::{
     CompareStatus,
 };
 
+mod move_item;
+pub use move_item::{move_item, MoveOutcome};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CollisionPolicy {
     Skip,

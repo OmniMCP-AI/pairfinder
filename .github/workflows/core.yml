@@ -15,3 +15,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test
       - run: cargo test --features experimental-mcp --test mcp --test mcp_protocol --test mcp_stdio
+      - name: Check the Mac shell and listing worker
+        if: runner.os == 'macOS'
+        run: |
+          set -eu
+          check_dir="$(mktemp -d)"
+          trap 'find "$check_dir" -depth -delete' EXIT
+          target="$(uname -m)-apple-macos13.0"
+          swiftc -target "$target" -emit-module -emit-library -module-name PaneNavigation \
+            prototypes/mac-shell/Sources/PaneNavigation/*.swift \
+            -emit-module-path "$check_dir/PaneNavigation.swiftmodule" -o "$check_dir/libPaneNavigation.dylib"
+          swiftc -target "$target" -typecheck -parse-as-library -I "$check_dir" \
+            prototypes/mac-shell/Sources/MacShellSpike/*.swift
+          swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/main.swift -o "$check_dir/worker-check"
+          TMPDIR="$check_dir" "$check_dir/worker-check"
