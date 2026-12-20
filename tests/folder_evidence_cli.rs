@@ -78,6 +78,117 @@ impl Drop for TextSession {
     }
 }
 
+#[test]
+fn csv_evidence_reopens_the_exact_record_and_revision_within_the_grant() {
+    use serde_json::json;
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("authorized");
+    fs::create_dir(&root).unwrap();
+    let csv = root.join("schedule.CSV");
+    let original = concat!(
+        "\u{feff}Project,Launch date,Notes\r\n",
+        "Orion,12 June,Pending\r\n",
+        "\r\n",
+        "\"Horizon, North\",19 June,\"The \"\"green\"\" room\r\n",
+        "after rehearsal\"\r\n",
+        "Asteria,30 June,=TODAY()",
+    );
+    fs::write(&csv, original).unwrap();
+    let grant = json(query("scope", &root, &[]));
+    let mut session = TextSession::start(&root, grant.as_str().unwrap());
+    let question = json!({"question": "What is the Horizon launch date?"});
+
+    let response = session.request(question.clone());
+    let answer = &response["result"];
+    assert_eq!(answer["sufficient"], true);
+    assert_eq!(answer["read"], 1);
+    assert_eq!(answer["partial"], 0);
+    let citation = &answer["citations"][0];
+    assert_eq!(citation["path"], json!(b"schedule.CSV"));
+    assert_eq!(citation["line"], 4);
+    assert_eq!(citation["csv"], json!({"row": 3, "end_line": 5}));
+    assert_eq!(
+        citation["text"],
+        "\"Horizon, North\",19 June,\"The \"\"green\"\" room\nafter rehearsal\""
+    );
+    let open = json!({"citation": citation});
+    let passage = session.request(open.clone());
+    assert_eq!(passage["result"]["first_line"], 2);
+    assert_eq!(passage["result"]["csv"], citation["csv"]);
+    assert_eq!(passage["result"]["csv_header"], "Project,Launch date,Notes");
+    assert_eq!(
+        passage["result"]["lines"],
+        json!([
+            "Orion,12 June,Pending",
+            "",
+            "\"Horizon, North\",19 June,\"The \"\"green\"\" room",
+            "after rehearsal\"",
+            "Asteria,30 June,=TODAY()"
+        ])
+    );
+    let mut mid_record = citation.clone();
+    mid_record["line"] = json!(5);
+    assert!(session.request(json!({"citation": mid_record}))["error"].is_string());
+    assert_eq!(fs::read_to_string(&csv).unwrap(), original);
+
+    fs::write(&csv, original.replace("Orion", "Lyrae")).unwrap();
+    assert!(session.request(open)["error"].is_string());
+    let current = session.request(question.clone());
+    let current_citation = &current["result"]["citations"][0];
+    assert_ne!(current_citation["revision"], citation["revision"]);
+
+    let outside = fixture.path().join("revoked.csv");
+    fs::rename(&csv, &outside).unwrap();
+    symlink(&outside, &csv).unwrap();
+    assert_eq!(session.request(question)["result"]["citations"], json!([]));
+    assert!(session.request(json!({"citation": current_citation}))["error"].is_string());
+}
+
+#[test]
+fn csv_evidence_reports_omissions_and_unreadable_sources() {
+    let root = tempfile::tempdir().unwrap();
+    let csv = format!(
+        "Project,Launch date\nHorizon,19 June,Pending\n{}\"omitted record without a closing quote",
+        "Orion,12 June\n".repeat(3998),
+    );
+    fs::write(root.path().join("schedule.csv"), csv).unwrap();
+    fs::write(root.path().join("invalid.csv"), "Heading\n\"value\" text").unwrap();
+    fs::write(root.path().join("encoding.csv"), b"Heading\n\xff").unwrap();
+    fs::write(
+        root.path().join("oversized.csv"),
+        vec![b'a'; 512 * 1024 + 1],
+    )
+    .unwrap();
+    fs::write(root.path().join("long-row.csv"), "x".repeat(4097)).unwrap();
+    let grant = json(query("scope", root.path(), &[]));
+    let answer = json(query(
+        "answer",
+        root.path(),
+        &[grant.as_str().unwrap(), "What is Horizon's launch date?"],
+    ));
+    assert_eq!(answer["read"], 1);
+    assert_eq!(answer["partial"], 1);
+    assert_eq!(answer["unreadable"], 4);
+    assert_eq!(answer["skipped"], 0);
+    assert_eq!(answer["sufficient"], false);
+    assert_eq!(answer["citations"][0]["text"], "Horizon,19 June,Pending");
+    let issues = answer["issues"].as_array().unwrap();
+    for (path, expected) in [
+        (&b"schedule.csv"[..], "were omitted"),
+        (b"schedule.csv", "read without column headings"),
+        (b"invalid.csv", "quoting at line 2"),
+        (b"encoding.csv", "Expected UTF-8 CSV"),
+        (b"oversized.csv", "byte limit"),
+        (b"long-row.csv", "byte record limit"),
+    ] {
+        let path = serde_json::to_value(path).unwrap();
+        let issue = issues.iter().find(|issue| issue["path"] == path).unwrap();
+        assert!(issue["reason"].as_str().unwrap().contains(expected));
+    }
+}
+
 fn docx_fixture(body: &str) -> Vec<u8> {
     docx_fixture_with_parts(body, &[])
 }

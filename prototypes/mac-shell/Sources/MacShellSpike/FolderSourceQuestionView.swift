@@ -17,16 +17,26 @@ struct FolderSourceQuestionView: View {
     @State private var answer: Answer?
     @State private var openPassage: OpenPassage?
 
+    private struct CSVRow: Decodable {
+        let row: Int
+        let endLine: Int
+    }
+
     private struct Citation: Decodable {
         let path: [UInt8]
         let page: Int?
         let ocr: Bool?
         let line: Int
+        let csv: CSVRow?
         let text: String
         let revision: String
 
         var location: String {
             let name = questionPathLabel(Data(path))
+            if let csv {
+                let lines = csv.endLine == line ? "line \(line)" : "lines \(line)–\(csv.endLine)"
+                return "\(name), CSV row \(csv.row), \(lines)"
+            }
             if let page {
                 let lineLabel = ocr == true ? "OCR line" : "line"
                 return "\(name), page \(page), \(lineLabel) \(line)"
@@ -66,6 +76,8 @@ struct FolderSourceQuestionView: View {
         let line: Int
         let firstLine: Int
         let lines: [String]
+        let csv: CSVRow?
+        let csvHeader: String?
     }
 
     private struct OpenPassage {
@@ -103,7 +115,7 @@ struct FolderSourceQuestionView: View {
             HStack(alignment: .top) {
                 if folderIsCurrent {
                     Text(scope == nil
-                         ? "Allow local reading of Markdown, plain text, PDF text and Word (.docx) body text in this folder and its subfolders."
+                         ? "Allow local reading of Markdown, plain text, PDF text, Word (.docx) body text and CSV rows in this folder and its subfolders. CSV files use their first record as column headings."
                          : "This folder is allowed for local text questions.")
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -197,7 +209,7 @@ struct FolderSourceQuestionView: View {
                     citationView(result.citations[index])
                 }
                 if result.citations.count < result.matchingLines {
-                    Text("Showing the best passage from each of \(result.citations.count) files. \(result.matchingLines) lines matched.")
+                    Text("Showing the best passage from each of \(result.citations.count) files. \(result.matchingLines) lines or CSV rows matched.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(result.issues.indices, id: \.self) { index in
@@ -231,14 +243,20 @@ struct FolderSourceQuestionView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
+                    if let header = opened.passage.csvHeader {
+                        Text("CSV column headings").foregroundStyle(.secondary)
+                        Text(header)
+                            .padding(.bottom, 6)
+                    }
                     ForEach(opened.passage.lines.indices, id: \.self) { index in
                         let number = opened.passage.firstLine + index
+                        let endLine = opened.passage.csv?.endLine ?? opened.passage.line
                         HStack(alignment: .firstTextBaseline) {
                             Text(String(number))
                                 .foregroundStyle(.secondary)
                                 .frame(width: 48, alignment: .trailing)
                             Text(opened.passage.lines[index])
-                                .fontWeight(number == opened.passage.line ? .semibold : .regular)
+                                .fontWeight((opened.passage.line...endLine).contains(number) ? .semibold : .regular)
                         }
                     }
                 }
