@@ -128,8 +128,8 @@ fn finish_review(
 ) -> io::Result<()> {
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(5 * 60);
-    let mut stdin = io::stdin().lock();
-    match read_request(&mut stdin, deadline, true)? {
+    let stdin = io::stdin().lock();
+    match read_request(&stdin, deadline, true)? {
         Some(ReviewRequest::Approve { selected }) => print_json(&plan.apply(selected, journal)?),
         Some(ReviewRequest::Rename { rename }) => {
             let revised = plan.review_rename(rename.id, rename.filename, journal)?;
@@ -142,7 +142,7 @@ fn finish_review(
                 id: revised.id(),
                 proposed: revised.proposed(),
             })?;
-            match read_request(&mut stdin, deadline, false)? {
+            match read_request(&stdin, deadline, false)? {
                 Some(ReviewRequest::ApproveRename {
                     selected,
                     destination,
@@ -169,7 +169,7 @@ fn finish_review(
                 id: revised.id(),
                 proposed_moves: revised.proposed(),
             })?;
-            match read_request(&mut stdin, deadline, false)? {
+            match read_request(&stdin, deadline, false)? {
                 Some(ReviewRequest::ApproveRenames {
                     selected,
                     destinations,
@@ -224,11 +224,10 @@ fn invalid_approval() -> io::Error {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn read_request(
-    stdin: &mut io::StdinLock<'_>,
+    stdin: &io::StdinLock<'_>,
     deadline: std::time::Instant,
     allow_rename: bool,
 ) -> io::Result<Option<ReviewRequest>> {
-    use std::io::Read;
     use std::time::Instant;
     let mut bytes = Vec::new();
     loop {
@@ -255,7 +254,13 @@ fn read_request(
             return Ok(None);
         }
         let mut buffer = [0; 4096];
-        let count = stdin.read(&mut buffer)?;
+        // Poll and read the same unbuffered stream. StdinLock's Read implementation
+        // can prefetch bytes that the next poll would never see.
+        let count = match rustix::io::read(stdin, &mut buffer[..]) {
+            Ok(count) => count,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        };
         if count == 0 {
             break;
         }

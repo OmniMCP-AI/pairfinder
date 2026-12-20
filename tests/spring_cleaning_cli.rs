@@ -222,12 +222,14 @@ impl NativeReview {
             .iter()
             .map(|(id, filename)| serde_json::json!({"id": id, "filename": filename}))
             .collect();
-        writeln!(
-            self.child.stdin.as_mut().unwrap(),
-            "{}",
-            serde_json::json!({"renames": renames})
-        )
-        .unwrap();
+        let mut request = serde_json::to_vec(&serde_json::json!({"renames": renames})).unwrap();
+        request.push(b'\n');
+        self.child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(&request)
+            .unwrap();
     }
 
     fn approve_renames(&mut self, review_id: &Value, selected: &[&Value], destinations: &Value) {
@@ -634,6 +636,44 @@ fn reviews_two_edited_destinations_and_undoes_them_as_one_batch() {
         b"delivery"
     );
     assert!(!root.join("Acme").exists());
+}
+
+#[test]
+fn returns_a_large_rename_preview_while_the_approval_pipe_stays_open() {
+    use std::os::fd::AsRawFd;
+    let (_fixture, root, journal) = approval_fixture();
+    for index in 0..20 {
+        fs::write(root.join(format!("Acme edit {index:02}.docx")), b"editable").unwrap();
+    }
+    let mut review = NativeReview::open(&root, &journal);
+    let filenames: Vec<_> = (0..20)
+        .map(|index| format!("{} {index}.docx", "new ".repeat(58)))
+        .collect();
+    let edits: Vec<_> = review
+        .moves()
+        .iter()
+        .take(20)
+        .zip(&filenames)
+        .map(|(step, filename)| (step["id"].clone(), filename.as_str()))
+        .collect();
+    let renames: Vec<_> = edits.iter().map(|(id, filename)| (id, *filename)).collect();
+    review.request_renames(&renames);
+
+    let mut output = libc::pollfd {
+        fd: review.output.get_ref().as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    assert_eq!(
+        unsafe { libc::poll(&mut output, 1, 5_000) },
+        1,
+        "Timed out while waiting for the revised plan"
+    );
+    let revised = review.next_message();
+    assert_eq!(revised["proposed_moves"].as_array().unwrap().len(), 20);
+    drop(review.child.stdin.take());
+    assert!(review.child.wait().unwrap().success());
+    assert!(!journal.exists());
 }
 
 #[test]
