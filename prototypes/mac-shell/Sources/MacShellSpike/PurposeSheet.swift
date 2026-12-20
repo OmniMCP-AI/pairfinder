@@ -12,10 +12,16 @@ private struct PurposeRecord: Decodable {
     let purpose: String
 }
 
+private struct InstructionRecord: Decodable {
+    let source: String
+    let instruction: String
+}
+
 private struct FolderMemoryRecord: Decodable {
     let folder: String
     let purpose: PurposeRecord?
     let keepDraftsAt: String?
+    let trustedInstruction: InstructionRecord?
 }
 
 struct PurposeSheet: View {
@@ -25,6 +31,8 @@ struct PurposeSheet: View {
         case forgetPurposes = "forget"
         case protectDrafts = "protect-drafts"
         case forgetDraftProtection = "forget-draft-protection"
+        case reviewInstruction = "review-instruction"
+        case trustInstruction = "trust-instruction"
     }
 
     let folder: String
@@ -32,6 +40,7 @@ struct PurposeSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var purpose = ""
     @State private var memory: FolderMemoryRecord?
+    @State private var instructionReview: InstructionRecord?
     @State private var error: String?
     @State private var busy = true
     @State private var confirmForget = false
@@ -55,7 +64,8 @@ struct PurposeSheet: View {
             }
             Divider()
             Text("Spring Cleaning Principles").font(.headline)
-            Text("Keep recognized drafts in place").font(.body)
+            Text(memory?.trustedInstruction?.instruction ?? "Keep recognized drafts in place")
+                .font(.body)
             Text("Applies to this folder and its subfolders in PairFinder’s built-in Spring Cleaning review.")
                 .foregroundStyle(.secondary)
             if let source = memory?.keepDraftsAt {
@@ -67,6 +77,21 @@ struct PurposeSheet: View {
                 }
             } else {
                 Button("Save Principle") { run(.protectDrafts) }.disabled(busy)
+            }
+            if let trusted = memory?.trustedInstruction {
+                Text("Trusted instruction from \(trusted.source)")
+                    .font(.caption).textSelection(.enabled)
+            }
+            if let review = instructionReview {
+                Text(review.source).font(.caption).textSelection(.enabled)
+                Text(review.instruction).textSelection(.enabled)
+                HStack {
+                    Button("Cancel Review") { instructionReview = nil }.disabled(busy)
+                    Button("Trust Instruction") { run(.trustInstruction, file: review.source) }
+                        .disabled(busy)
+                }
+            } else {
+                Button("Review Instruction File…", action: chooseInstructionFile).disabled(busy)
             }
             if let error { Text(error).foregroundColor(.red).textSelection(.enabled) }
             HStack {
@@ -84,14 +109,25 @@ struct PurposeSheet: View {
         .onAppear { run(.load) }
     }
 
-    private func run(_ action: Action, preservePurpose: Bool = false) {
+    private func chooseInstructionFile() {
+        let panel = NSOpenPanel()
+        panel.title = "Review Folder Instruction File"
+        panel.message = "Choose a text file directly in this folder. The supported instruction is “Keep recognized drafts in place.”"
+        panel.directoryURL = URL(fileURLWithPath: folder, isDirectory: true)
+        panel.resolvesAliases = false
+        guard panel.runModal() == .OK, let selected = panel.url else { return }
+        run(.reviewInstruction, file: selected.path)
+    }
+
+    private func run(_ action: Action, preservePurpose: Bool = false, file: String? = nil) {
         busy = true
         error = nil
         let text = purpose
         let folder = folder
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let data = try preparePurposeStorage(folder: URL(fileURLWithPath: folder), storage: purposeStorageDirectory(), create: action != .load)
+                let createStorage = action != .load && action != .reviewInstruction
+                let data = try preparePurposeStorage(folder: URL(fileURLWithPath: folder), storage: purposeStorageDirectory(), create: createStorage)
                 if action == .load && !FileManager.default.fileExists(atPath: data.path) {
                     DispatchQueue.main.async {
                         busy = false
@@ -103,7 +139,7 @@ struct PurposeSheet: View {
                 let executable = AdapterLocator.executable("pairfinder-purpose", override: "PAIRFINDER_PURPOSE")
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: executable)
-                process.arguments = [data.path, action.rawValue, folder]
+                process.arguments = [data.path, action.rawValue, folder] + (file.map { [$0] } ?? [])
                 let output = Pipe()
                 let input = Pipe()
                 let errors = Pipe()
@@ -120,13 +156,17 @@ struct PurposeSheet: View {
                 let decoder = JSONDecoder()
                 decoder.keyDecodingStrategy = .convertFromSnakeCase
                 let record = action == .load ? try decoder.decode(FolderMemoryRecord.self, from: result) : nil
+                let reviewed = action == .reviewInstruction ? try decoder.decode(InstructionRecord.self, from: result) : nil
                 DispatchQueue.main.async {
                     busy = false
                     if let record {
                         memory = record
                         if !preservePurpose { purpose = record.purpose?.purpose ?? suggestedPurpose ?? "" }
+                    } else if let reviewed {
+                        instructionReview = reviewed
                     } else {
-                        run(.load, preservePurpose: action == .protectDrafts || action == .forgetDraftProtection)
+                        if action == .trustInstruction { instructionReview = nil }
+                        run(.load, preservePurpose: action == .protectDrafts || action == .forgetDraftProtection || action == .trustInstruction)
                     }
                 }
             } catch {

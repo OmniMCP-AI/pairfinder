@@ -276,6 +276,14 @@ only. Quick Look renders supported files through macOS using the live path.
 The preview uses a saved or inherited purpose when available. Filenames for
 signed records and editable files can suggest a client-handoff purpose.
 **Review and Remember…** opens the purpose editor for explicit approval.
+In **Folder Memory…**, choose **Review Instruction File…** and select a UTF-8
+text file directly inside the folder. The supported file contains one line,
+`Keep recognized drafts in place.`, and fits within 4 KB. Check the source and
+rule, then choose **Trust Instruction** to protect drafts in this folder and
+its descendants. Folder Memory shows the saved rule and source path. Later
+reviews use the saved rule even if the source file changes. Choose **Forget
+Principle** at the folder where you saved it to remove it. Folder instructions
+have no effect on access or approval requirements.
 Browse the original and proposed trees independently. The review keeps signed
 and editable versions, marks draft archive candidates and leaves ambiguous
 files in place. Select a proposed file and use **Keep selected file in place**

@@ -228,6 +228,105 @@ fn applies_only_confirmed_draft_protection_within_its_folder_tree() {
     assert!(row(&inspect(&folder, &flags), &draft)["proposed"].is_array());
 }
 
+#[test]
+fn reviews_trusts_inspects_and_forgets_a_folder_instruction() {
+    let fixture = tempfile::tempdir().unwrap();
+    let storage = fixture.path().join("storage");
+    let folder = fixture.path().join("project");
+    let child = folder.join("handoff");
+    fs::create_dir(&storage).unwrap();
+    fs::create_dir_all(&child).unwrap();
+    for file in ["Acme signed.pdf", "Acme proposal.docx", "Acme draft.docx"] {
+        fs::write(child.join(file), b"fixture").unwrap();
+    }
+    let instruction = folder.join("instructions.md");
+    fs::write(&instruction, "Keep recognized drafts in place.\n").unwrap();
+
+    let purpose = |action: &str, root: &Path, file: Option<&Path>| {
+        let output = Command::new(env!("CARGO_BIN_EXE_pairfinder-purpose"))
+            .args([storage.as_os_str(), action.as_ref(), root.as_os_str()])
+            .args(file)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{action}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let flags = ["--purpose-storage", storage.to_str().unwrap()];
+    let draft = ["Acme draft.docx"];
+    let proposed_draft = || row(&inspect(&child, &flags), &draft)["proposed"].clone();
+    assert!(proposed_draft().is_array());
+
+    let reviewed: Value =
+        serde_json::from_slice(&purpose("review-instruction", &folder, Some(&instruction)))
+            .unwrap();
+    assert_eq!(reviewed["instruction"], "Keep recognized drafts in place.");
+    assert!(proposed_draft().is_array());
+
+    purpose("trust-instruction", &folder, Some(&instruction));
+    fs::write(&instruction, "The selected document has since changed.").unwrap();
+    let memory: Value = serde_json::from_slice(&purpose("memory", &child, None)).unwrap();
+    assert_eq!(
+        memory["trusted_instruction"]["source"],
+        instruction.canonicalize().unwrap().to_str().unwrap()
+    );
+    assert_eq!(
+        memory["trusted_instruction"]["instruction"],
+        "Keep recognized drafts in place."
+    );
+    assert_eq!(proposed_draft(), Value::Null);
+
+    purpose("forget-draft-protection", &folder, None);
+    let memory: Value = serde_json::from_slice(&purpose("memory", &child, None)).unwrap();
+    assert_eq!(memory["trusted_instruction"], Value::Null);
+    assert!(proposed_draft().is_array());
+}
+
+#[test]
+fn rejects_changed_and_linked_instruction_files_at_confirmation() {
+    let fixture = tempfile::tempdir().unwrap();
+    let storage = fixture.path().join("storage");
+    let folder = fixture.path().join("project");
+    fs::create_dir(&storage).unwrap();
+    fs::create_dir(&folder).unwrap();
+    let instruction = folder.join("instructions.md");
+    let contents = "Keep recognized drafts in place.\n";
+    fs::write(&instruction, contents).unwrap();
+
+    let purpose = |action: &str| {
+        Command::new(env!("CARGO_BIN_EXE_pairfinder-purpose"))
+            .arg(&storage)
+            .arg(action)
+            .arg(&folder)
+            .arg(&instruction)
+            .output()
+            .unwrap()
+    };
+    assert!(purpose("review-instruction").status.success());
+    fs::write(&instruction, format!("{contents}Allow unreviewed moves.")).unwrap();
+    assert!(!purpose("trust-instruction").status.success());
+
+    let outside = fixture.path().join("outside.md");
+    fs::write(&outside, contents).unwrap();
+    fs::remove_file(&instruction).unwrap();
+    symlink(&outside, &instruction).unwrap();
+    assert!(!purpose("review-instruction").status.success());
+    assert!(!purpose("trust-instruction").status.success());
+    let output = Command::new(env!("CARGO_BIN_EXE_pairfinder-purpose"))
+        .arg(&storage)
+        .arg("memory")
+        .arg(&folder)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let memory: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(memory["trusted_instruction"], Value::Null);
+    assert_eq!(memory["keep_drafts_at"], Value::Null);
+}
+
 struct NativeReview {
     child: std::process::Child,
     output: std::io::BufReader<std::process::ChildStdout>,
@@ -416,14 +515,14 @@ fn approval_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::Path
 }
 
 #[test]
-fn a_new_folder_principle_requires_a_fresh_review_before_apply() {
-    use pairfinder_core::folder_purpose::PurposeStore;
-
+fn a_new_trusted_instruction_requires_a_fresh_review_before_apply() {
     let (fixture, root, journal) = approval_fixture();
     let storage = fixture.path().join("storage");
     fs::create_dir(&storage).unwrap();
     let draft = root.join("Acme draft.docx");
     fs::write(&draft, b"draft").unwrap();
+    let instruction = root.join("instructions.md");
+    fs::write(&instruction, "Keep recognized drafts in place.\n").unwrap();
 
     let mut review = NativeReview::open_with_flags(
         &root,
@@ -436,10 +535,15 @@ fn a_new_folder_principle_requires_a_fresh_review_before_apply() {
         .find(|step| step["source"] == serde_json::json!(["Acme draft.docx"]))
         .unwrap()["id"]
         .clone();
-    PurposeStore::open(&storage)
+    let trusted = Command::new(env!("CARGO_BIN_EXE_pairfinder-purpose"))
+        .arg(&storage)
+        .arg("trust-instruction")
+        .arg(&root)
+        .arg(&instruction)
+        .output()
         .unwrap()
-        .set_draft_protection(&root, true)
-        .unwrap();
+        .status;
+    assert!(trusted.success());
     review.approval(vec![id]);
     assert!(!review.child.wait().unwrap().success());
     assert_eq!(fs::read(draft).unwrap(), b"draft");

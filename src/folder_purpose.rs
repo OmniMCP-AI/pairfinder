@@ -6,6 +6,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+const DRAFT_INSTRUCTION: &str = "Keep recognized drafts in place.";
+
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct EffectivePurpose {
     pub source: PathBuf,
@@ -13,10 +15,17 @@ pub struct EffectivePurpose {
 }
 
 #[derive(Serialize)]
+pub struct TrustedInstruction {
+    source: PathBuf,
+    instruction: &'static str,
+}
+
+#[derive(Serialize)]
 pub struct FolderMemory {
     pub folder: PathBuf,
     pub purpose: Option<EffectivePurpose>,
     pub keep_drafts_at: Option<PathBuf>,
+    pub trusted_instruction: Option<TrustedInstruction>,
     /// Paths relative to the reviewed folder. The empty path covers the whole review.
     #[serde(skip)]
     pub protected_draft_folders: BTreeSet<PathBuf>,
@@ -36,6 +45,8 @@ struct Records {
     purposes: BTreeMap<PathBuf, String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     keep_drafts: BTreeSet<PathBuf>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    draft_instruction_sources: BTreeMap<PathBuf, PathBuf>,
 }
 
 impl PurposeStore {
@@ -68,6 +79,15 @@ impl PurposeStore {
             .ancestors()
             .find(|path| records.keep_drafts.contains(*path))
             .map(Path::to_path_buf);
+        let trusted_instruction = keep_drafts_at.as_ref().and_then(|path| {
+            records
+                .draft_instruction_sources
+                .get(path)
+                .map(|name| TrustedInstruction {
+                    source: path.join(name),
+                    instruction: DRAFT_INSTRUCTION,
+                })
+        });
         let protected_draft_folders = if keep_drafts_at.is_some() {
             BTreeSet::from([PathBuf::new()])
         } else {
@@ -81,6 +101,7 @@ impl PurposeStore {
             folder,
             purpose,
             keep_drafts_at,
+            trusted_instruction,
             protected_draft_folders,
         })
     }
@@ -90,11 +111,25 @@ impl PurposeStore {
     pub fn set_draft_protection(&self, folder: impl AsRef<Path>, keep: bool) -> io::Result<()> {
         let folder = self.folder(folder.as_ref())?;
         self.update_records(|records| {
+            records.draft_instruction_sources.remove(&folder);
             if keep {
                 records.keep_drafts.insert(folder);
             } else {
                 records.keep_drafts.remove(&folder);
             }
+            Ok(())
+        })
+    }
+
+    /// Save the supported rule from a file explicitly selected for this folder.
+    /// Later reviews use the saved rule and never reopen the source document.
+    #[cfg(unix)]
+    pub fn trust_instruction(&self, folder: &Path, source: &Path) -> io::Result<()> {
+        let folder = self.folder(folder)?;
+        let source = read_draft_instruction(&folder, source)?;
+        self.update_records(|records| {
+            records.keep_drafts.insert(folder.clone());
+            records.draft_instruction_sources.insert(folder, source);
             Ok(())
         })
     }
@@ -178,6 +213,13 @@ impl PurposeStore {
                         .iter()
                         .any(|(p, v)| !p.is_absolute() || v.trim().is_empty())
                     || records.keep_drafts.iter().any(|path| !path.is_absolute())
+                    || records
+                        .draft_instruction_sources
+                        .iter()
+                        .any(|(folder, source)| {
+                            !records.keep_drafts.contains(folder)
+                                || source.file_name() != Some(source.as_os_str())
+                        })
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -233,4 +275,57 @@ impl PurposeStore {
             "purpose storage is not supported on this platform",
         ))
     }
+}
+
+/// Inspect a supported instruction without changing folder memory.
+#[cfg(unix)]
+pub fn review_instruction(folder: &Path, source: &Path) -> io::Result<TrustedInstruction> {
+    let folder = fs::canonicalize(folder)?;
+    let name = read_draft_instruction(&folder, source)?;
+    Ok(TrustedInstruction {
+        source: folder.join(name),
+        instruction: DRAFT_INSTRUCTION,
+    })
+}
+
+#[cfg(unix)]
+fn read_draft_instruction(folder: &Path, source: &Path) -> io::Result<PathBuf> {
+    use rustix::fs::{self as unix_fs, Mode, OFlags};
+
+    let outside_folder = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Choose a text file directly in this folder.",
+        )
+    };
+    let name = source.file_name().ok_or_else(outside_folder)?;
+    let parent = source.parent().ok_or_else(outside_folder)?;
+    if parent.canonicalize()? != folder {
+        return Err(outside_folder());
+    }
+    let directory = unix_fs::open(
+        folder,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let file = File::from(unix_fs::openat(
+        &directory,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    if !file.metadata()?.is_file() {
+        return Err(outside_folder());
+    }
+    const MAX_INSTRUCTION_BYTES: u64 = 4096;
+    let mut contents = String::new();
+    file.take(MAX_INSTRUCTION_BYTES + 1)
+        .read_to_string(&mut contents)?;
+    if contents.len() as u64 > MAX_INSTRUCTION_BYTES || contents.trim() != DRAFT_INSTRUCTION {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("The file must contain only “{DRAFT_INSTRUCTION}” and be 4 KB or smaller."),
+        ));
+    }
+    Ok(PathBuf::from(name))
 }
