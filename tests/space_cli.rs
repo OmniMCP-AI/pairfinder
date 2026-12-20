@@ -1,8 +1,11 @@
 #![cfg(unix)]
 
 use pairfinder_core::free_space::{Monitor, Status};
+use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::os::fd::AsRawFd;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
@@ -123,4 +126,196 @@ fn competing_processes_serialize_complete_updates() {
     let saved = Monitor::load(fs::File::open(state).unwrap()).unwrap();
     assert_eq!(saved.status("first", 100), Status::Low);
     assert_eq!(saved.status("second", 100), Status::Low);
+}
+
+const DAY: u64 = 86_400;
+const GB: u64 = 1_000_000_000;
+
+fn batch(state: &Path, now: u64, request: Value) -> Value {
+    let mut child = OwnedChild(Some(
+        Command::new(env!("CARGO_BIN_EXE_pairfinder-space"))
+            .arg(state)
+            .args(["batch", &now.to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    ));
+    let mut input = child.0.as_mut().unwrap().stdin.take().unwrap();
+    writeln!(input, "{request}").unwrap();
+    drop(input);
+    let output = child.0.take().unwrap().wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn counters(capacity: u64, free: u64) -> Value {
+    json!({"capacity": capacity * GB, "free": free * GB})
+}
+
+#[test]
+fn a_remounted_volume_starts_fresh_while_other_volumes_keep_their_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("space.json");
+    // Start with state from the existing single-volume command.
+    assert!(Command::new(env!("CARGO_BIN_EXE_pairfinder-space"))
+        .arg(&state)
+        .args(["sample", "startup", "0", "100000000000", "30000000000"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    for day in 1..=7 {
+        let result = batch(
+            &state,
+            day * DAY,
+            json!({"observations": {
+                "startup": counters(100, 30 - 2 * day),
+                "external": counters(100, 30 - 2 * day)
+            }}),
+        );
+        if day == 7 {
+            assert_eq!(
+                result["volumes"]["startup"]["message"],
+                "14.0 GB consumed in 7.0 days; reserve reached in about 3.0 days"
+            );
+            assert_eq!(
+                result["volumes"]["external"]["message"],
+                "12.0 GB consumed in 6.0 days; reserve reached in about 3.0 days"
+            );
+        }
+    }
+
+    let detached = batch(
+        &state,
+        7 * DAY + 1,
+        json!({"observations": {"startup": counters(100, 16), "external": null}}),
+    );
+    assert_eq!(
+        detached["volumes"]["external"]["message"],
+        "No recent reading"
+    );
+    assert_eq!(detached["volumes"]["startup"]["warning"], true);
+    let returned = batch(
+        &state,
+        7 * DAY + 2,
+        json!({"observations": {"startup": counters(100, 16), "external": counters(100, 16)}}),
+    );
+    assert_eq!(
+        returned["volumes"]["external"]["message"],
+        "No low-space warning"
+    );
+    assert_eq!(returned["volumes"]["startup"]["warning"], true);
+}
+
+#[test]
+fn controls_apply_to_all_volumes_and_survive_relaunch() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("space.json");
+    let observations = json!({"startup": counters(100, 20), "external": counters(100, 21)});
+
+    let reserved = batch(
+        &state,
+        DAY,
+        json!({
+            "observations": observations, "action": "reserve", "value": 22 * GB
+        }),
+    );
+    assert_eq!(reserved["reserve"], 22 * GB);
+    assert_eq!(reserved["volumes"]["startup"]["warning"], true);
+    assert_eq!(reserved["volumes"]["external"]["warning"], true);
+
+    batch(
+        &state,
+        DAY,
+        json!({
+            "observations": observations, "action": "snooze", "value": 2 * DAY
+        }),
+    );
+    let snoozed = batch(&state, DAY + 1, json!({"observations": observations}));
+    assert_eq!(snoozed["volumes"]["external"]["message"], "Alerts snoozed");
+    let unsnoozed = batch(&state, 2 * DAY, json!({"observations": observations}));
+    assert_eq!(unsnoozed["volumes"]["external"]["warning"], true);
+
+    batch(
+        &state,
+        2 * DAY,
+        json!({"observations": observations, "action": "disable"}),
+    );
+    let disabled = batch(&state, 2 * DAY + 1, json!({"observations": observations}));
+    assert_eq!(
+        disabled["volumes"]["startup"]["message"],
+        "Monitoring disabled"
+    );
+    assert_eq!(disabled["volumes"]["external"]["warning"], false);
+    let enabled = batch(
+        &state,
+        2 * DAY + 2,
+        json!({"observations": observations, "action": "enable"}),
+    );
+    assert_eq!(enabled["volumes"]["external"]["warning"], true);
+    assert_eq!(enabled["reserve"], 22 * GB);
+
+    let cleared = batch(
+        &state,
+        2 * DAY + 3,
+        json!({"observations": observations, "action": "clear"}),
+    );
+    assert_eq!(
+        cleared["volumes"]["startup"]["message"],
+        "No recent reading"
+    );
+    assert_eq!(
+        cleared["volumes"]["external"]["message"],
+        "No recent reading"
+    );
+    assert_eq!(cleared["reserve"], 22 * GB);
+}
+
+#[test]
+fn a_quick_remount_and_opt_out_both_discard_previous_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("space.json");
+    for day in 0..=3 {
+        let result = batch(
+            &state,
+            day * DAY,
+            json!({"observations": {
+                "remounted": counters(100, 30 - 2 * day), "removed": counters(100, 30 - 2 * day)
+            }}),
+        );
+        if day == 3 {
+            assert_eq!(result["volumes"]["remounted"]["warning"], true);
+            assert_eq!(result["volumes"]["removed"]["warning"], true);
+        }
+    }
+    let remount = batch(
+        &state,
+        3 * DAY + 1,
+        json!({
+            "observations": {"remounted": counters(100, 24)}, "reset": ["remounted"]
+        }),
+    );
+    assert_eq!(
+        remount["volumes"]["remounted"]["message"],
+        "No low-space warning"
+    );
+    assert!(remount["volumes"].get("removed").is_none());
+    let added_again = batch(
+        &state,
+        3 * DAY + 2,
+        json!({"observations": {
+            "remounted": counters(100, 24), "removed": counters(100, 24)
+        }}),
+    );
+    assert_eq!(
+        added_again["volumes"]["removed"]["message"],
+        "No low-space warning"
+    );
 }

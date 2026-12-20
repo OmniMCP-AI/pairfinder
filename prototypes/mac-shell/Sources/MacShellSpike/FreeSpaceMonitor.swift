@@ -3,116 +3,227 @@ import PaneNavigation
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct FreeSpaceReading {
-    let volume: String
-    let capacity: UInt64
-    let free: UInt64
-
-    func change(from earlier: Self) -> String {
-        guard volume == earlier.volume, capacity == earlier.capacity else {
-            return "The startup volume or its capacity changed. Take a new baseline."
-        }
-        guard free != earlier.free else { return "No measured change in startup volume free space." }
-        let bytes = free > earlier.free ? free - earlier.free : earlier.free - free
-        let formatted = ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
-        let direction = free > earlier.free ? "more" : "less"
-        return "Startup volume has \(formatted) \(direction) free since the baseline. This includes all volume activity."
-    }
-}
-
 final class SpaceModel: ObservableObject {
-    @Published var message = "Checking startup volume…"
-    @Published var capacity = ""
+    struct Volume: Identifiable {
+        let id: String
+        let name: String
+        let startup: Bool
+        let reading: LocalSpaceVolume.Counters?
+        let warning: Bool
+        let message: String
+
+        var pickerLabel: String {
+            if reading == nil { return "\(name) (Unavailable)" }
+            return warning ? "\(name) (Warning)" : name
+        }
+    }
+
+    @Published var selectedID: String?
     @Published var reserveGB = ""
-    @Published private(set) var warning = false
+    @Published private(set) var volumes: [Volume] = []
+    @Published private(set) var available: [LocalSpaceVolume] = []
     @Published private(set) var busy = false
-    @Published private(set) var reading: FreeSpaceReading?
+    @Published private(set) var error: String?
+    @Published private var baselines: [String: LocalSpaceVolume.Counters] = [:]
+    private static let selectionKey = "PairFinder.freeSpaceVolumes"
     private let queue = DispatchQueue(label: "pairfinder.space")
     private var timer: Timer?
-    private var wake: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
     private let state = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("PairFinder/free-space.json")
     private let executable = ProcessInfo.processInfo.environment["PAIRFINDER_SPACE"] ??
         URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("target/debug/pairfinder-space").path
     private var samplePending = false
+    private var lastReserve: UInt64?
+    private var mountPaths: [String: String] = [:]
+    private var unmountedPaths: Set<String> = []
+
+    private struct Request: Encodable {
+        let observations: [String: LocalSpaceVolume.Counters?]
+        let reset: [String]
+        let action: String?
+        let value: UInt64?
+    }
 
     private struct Response: Decodable {
-        let warning: Bool
-        let message: String
+        struct Notice: Decodable {
+            let warning: Bool
+            let message: String
+        }
+
+        let reserve: UInt64
+        let volumes: [String: Notice]
     }
 
     init() {
         sample()
         timer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.sample() }
-        wake = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.sample() }
+        let notifications = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+            observers.append(notifications.addObserver(forName: name, object: nil, queue: .main) { [weak self] event in
+                guard let self else { return }
+                if name == NSWorkspace.didUnmountNotification,
+                   let url = event.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL {
+                    self.unmountedPaths.insert(url.path)
+                }
+                self.sample()
+            })
+        }
     }
 
     deinit {
         timer?.invalidate()
-        if let wake { NSWorkspace.shared.notificationCenter.removeObserver(wake) }
+        observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
     }
 
-    func sample() { perform("sample") }
-    func action(_ action: String, value: UInt64? = nil) { perform(action, value: value) }
+    var selected: Volume? { volumes.first { $0.id == selectedID } }
+    var warning: Bool { volumes.contains(where: \.warning) }
+    var message: String {
+        if let error { return error }
+        let warnings = volumes.filter(\.warning)
+        if warnings.count > 1 { return "Free-space warnings on \(warnings.count) volumes" }
+        if let volume = warnings.first { return "\(volume.name) — \(volume.message)" }
+        return volumes.first?.message ?? "Checking volumes…"
+    }
+
+    var canAdd: Bool { selections.count < 31 }
+    var hasBaseline: Bool { selectedID.flatMap { baselines[$0] } != nil }
+
+    var measuredChange: String? {
+        guard let volume = selected, let reading = volume.reading, let baseline = baselines[volume.id] else { return nil }
+        guard reading.free != baseline.free else { return "No measured change in free space." }
+        let bytes = reading.free > baseline.free ? reading.free - baseline.free : baseline.free - reading.free
+        let formatted = ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+        let direction = reading.free > baseline.free ? "more" : "less"
+        return "\(formatted) \(direction) free since the baseline. This includes all volume activity."
+    }
+
+    private var selections: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: Self.selectionKey) as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: Self.selectionKey) }
+    }
+
+    func sample() { perform() }
+    func action(_ action: String, value: UInt64? = nil) { perform(action: action, value: value) }
+    func measureBaseline() { perform(measuring: selectedID) }
+
+    func add(_ volume: LocalSpaceVolume) {
+        guard !busy, canAdd else { return }
+        selections[volume.id] = volume.name
+        perform(selecting: volume.id)
+    }
+
+    func remove(_ id: String) {
+        guard !busy else { return }
+        selections.removeValue(forKey: id)
+        baselines.removeValue(forKey: id)
+        sample()
+    }
+
     func setReserve() {
         guard let value = Double(reserveGB), value.isFinite, value >= 0, value <= 1_000_000 else {
-            message = "Enter a valid reserve in GB."
+            error = "Enter a valid reserve in GB."
             return
         }
         action("reserve", value: UInt64(value * 1_000_000_000))
     }
 
-    private func perform(_ action: String, value: UInt64? = nil) {
+    private func perform(action: String? = nil, value: UInt64? = nil, measuring: String? = nil, selecting: String? = nil) {
         if busy {
-            if action == "sample" { samplePending = true }
+            if action == nil { samplePending = true }
             return
         }
         busy = true
+        let selections = self.selections
+        let previousMountPaths = mountPaths
+        let unmountedPaths = self.unmountedPaths
+        self.unmountedPaths.removeAll()
         queue.async { [self] in
+            let mounted = LocalSpaceVolume.mounted()
+            let byID = Dictionary(uniqueKeysWithValues: mounted.additional.map { ($0.id, $0) })
+            let mountPaths = byID.mapValues { $0.url.path }
+            let reset = Set(previousMountPaths.filter { unmountedPaths.contains($0.value) }.keys)
+                .union(mountPaths.filter { unmountedPaths.contains($0.value) }.keys)
+            var observations: [String: LocalSpaceVolume.Counters?] = [:]
+            for id in selections.keys { observations[id] = .some(byID[id]?.counters()) }
+            if let startup = mounted.startup { observations[startup.id] = .some(startup.counters()) }
             do {
-                let root = URL(fileURLWithPath: "/")
-                let id = try root.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
-                guard let id, !id.isEmpty else { throw NSError(domain: "PairFinder", code: 1, userInfo: [NSLocalizedDescriptionKey: "Volume identity unavailable"]) }
-                let attributes = try FileManager.default.attributesOfFileSystem(forPath: "/")
-                guard let total = attributes[.systemSize] as? NSNumber, let free = attributes[.systemFreeSize] as? NSNumber else {
-                    throw NSError(domain: "PairFinder", code: 2, userInfo: [NSLocalizedDescriptionKey: "Volume counters unavailable"])
-                }
-                try FileManager.default.createDirectory(at: state.deletingLastPathComponent(), withIntermediateDirectories: true)
-                let now = UInt64(Date().timeIntervalSince1970)
-                var args = [state.path, action, id, String(now)]
-                if action == "sample" { args += [total.stringValue, free.stringValue] }
-                else if let value { args.append(String(value)) }
-                args.append("--json")
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: executable)
-                process.arguments = args
-                let output = Pipe()
-                process.standardOutput = output
-                process.standardError = output
-                try process.run()
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                guard process.terminationStatus == 0 else {
-                    let output = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    throw NSError(domain: "PairFinder", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: output])
-                }
-                let result = try JSONDecoder().decode(Response.self, from: data)
+                let response = try run(Request(observations: observations, reset: Array(reset), action: action, value: value))
+                let startup = Self.volumeStatus(
+                    id: mounted.startup?.id ?? "startup", name: "Startup volume", startup: true,
+                    observations: observations, response: response
+                )
+                let added = selections.filter { $0.key != startup.id }.map { id, name in
+                    Self.volumeStatus(id: id, name: byID[id]?.name ?? name, startup: false,
+                                      observations: observations, response: response)
+                }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                let volumes = [startup] + added
+                let available = mounted.additional.filter { selections[$0.id] == nil }
                 DispatchQueue.main.async {
-                    self.capacity = String(format: "Startup volume: %.1f GB free of %.1f GB", free.doubleValue / 1e9, total.doubleValue / 1e9)
-                    self.reading = FreeSpaceReading(volume: id, capacity: total.uint64Value, free: free.uint64Value)
-                    self.message = result.message
-                    self.warning = result.warning
+                    self.error = nil
+                    self.volumes = volumes
+                    self.available = available
+                    self.mountPaths = mountPaths
+                    if self.lastReserve != response.reserve {
+                        self.lastReserve = response.reserve
+                        self.reserveGB = String(Double(response.reserve) / 1e9)
+                    }
+                    if action == "clear" { self.baselines.removeAll() }
+                    self.baselines = self.baselines.filter { id, baseline in
+                        !reset.contains(id) && volumes.first { $0.id == id }?.reading?.capacity == baseline.capacity
+                    }
+                    if let measuring { self.baselines[measuring] = volumes.first { $0.id == measuring }?.reading }
+                    if let selecting { self.selectedID = selecting }
+                    if self.selected == nil { self.selectedID = startup.id }
                     self.finish()
                 }
             } catch {
                 DispatchQueue.main.async {
-                    self.message = "Monitor unavailable: \(error.localizedDescription)"
-                    self.warning = false
-                    self.reading = nil
+                    self.error = "Monitor unavailable. \(error.localizedDescription)"
+                    self.unmountedPaths.formUnion(unmountedPaths)
+                    self.baselines.removeAll()
+                    self.volumes = self.volumes.map { volume in
+                        Volume(id: volume.id, name: volume.name, startup: volume.startup, reading: nil,
+                               warning: false, message: "Volume reading unavailable.")
+                    }
                     self.finish()
                 }
             }
         }
+    }
+
+    private static func volumeStatus(id: String, name: String, startup: Bool,
+                                     observations: [String: LocalSpaceVolume.Counters?], response: Response) -> Volume {
+        guard let reading = observations[id] ?? nil else {
+            return Volume(id: id, name: name, startup: startup, reading: nil, warning: false,
+                          message: "Volume unavailable. Check that it is mounted and accessible.")
+        }
+        let notice = response.volumes[id]
+        return Volume(id: id, name: name, startup: startup, reading: reading, warning: notice?.warning ?? false,
+                      message: notice?.message ?? "No recent reading")
+    }
+
+    private func run(_ request: Request) throws -> Response {
+        try FileManager.default.createDirectory(at: state.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(request)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = [state.path, "batch", String(UInt64(Date().timeIntervalSince1970))]
+        let input = Pipe()
+        let output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        input.fileHandleForWriting.write(data)
+        input.fileHandleForWriting.closeFile()
+        let result = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            let message = String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NSError(domain: "PairFinder", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        return try JSONDecoder().decode(Response.self, from: result)
     }
 
     private func finish() {
@@ -129,8 +240,6 @@ struct FreeSpaceView: View {
     @AppStorage("PairFinder.rememberFreeSpaceReview") private var rememberReview = false
     @AppStorage("PairFinder.lastFreeSpaceReview") private var lastReview = ""
     @AppStorage("PairFinder.dismissedFreeSpaceReview") private var dismissedReview = ""
-    @State private var baseline: FreeSpaceReading?
-    @State private var savingBaseline = false
     @State private var selectingFolder = false
     @State private var reviewFolder: SpringCleaningRequest?
     @State private var reviewError: String?
@@ -138,8 +247,31 @@ struct FreeSpaceView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(model.capacity).font(.headline)
-            Text(model.message).textSelection(.enabled)
+            HStack {
+                Picker("Volume", selection: $model.selectedID) {
+                    ForEach(model.volumes) { volume in
+                        Text(volume.pickerLabel).tag(Optional(volume.id))
+                    }
+                }
+                .disabled(model.volumes.isEmpty)
+                Menu("Add Volume") {
+                    ForEach(model.available) { volume in
+                        Button("\(volume.name) (\(volume.url.path))") { model.add(volume) }
+                    }
+                }
+                .disabled(model.busy || model.available.isEmpty || !model.canAdd)
+                if let volume = model.selected, !volume.startup {
+                    Button("Remove Volume") { model.remove(volume.id) }.disabled(model.busy)
+                }
+            }
+            if let volume = model.selected {
+                if let reading = volume.reading {
+                    Text(String(format: "%.1f GB free of %.1f GB", Double(reading.free) / 1e9, Double(reading.capacity) / 1e9))
+                        .font(.headline)
+                }
+                Text(volume.message).textSelection(.enabled)
+            }
+            if let error = model.error { Text(error).foregroundStyle(.secondary).textSelection(.enabled) }
             HStack {
                 Text("Reserve (GB)")
                 TextField("Reserve", text: $model.reserveGB).frame(width: 80)
@@ -148,16 +280,15 @@ struct FreeSpaceView: View {
             HStack {
                 Button("Refresh") { model.sample() }
                 Button("Snooze 1 day") { model.action("snooze", value: UInt64(Date().timeIntervalSince1970) + 86400) }
-                Button("Disable") { model.action("disable") }
-                Button("Enable") { model.action("enable") }
+                Button("Disable Alerts") { model.action("disable") }
+                Button("Enable Alerts") { model.action("enable") }
                 Button("Clear history") {
-                    baseline = nil
                     clearReviewHistory()
                     model.action("clear")
                 }
             }.disabled(model.busy)
             Toggle("Remember the last folder reviewed here", isOn: $rememberReview)
-            if model.warning && rememberReview && !lastReview.isEmpty && lastReview != dismissedReview {
+            if model.selected?.warning == true && rememberReview && !lastReview.isEmpty && lastReview != dismissedReview {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Folder from your last review")
@@ -167,8 +298,8 @@ struct FreeSpaceView: View {
                     Button("Dismiss Suggestion") { dismissedReview = lastReview }
                 }
             }
-            if let baseline, let reading = model.reading, !model.busy {
-                Text(reading.change(from: baseline)).textSelection(.enabled)
+            if let change = model.measuredChange, !model.busy {
+                Text(change).textSelection(.enabled)
                 Text("Moving files into Recovery on the same volume keeps them on that volume.")
                     .foregroundStyle(.secondary)
             }
@@ -177,18 +308,12 @@ struct FreeSpaceView: View {
                     reviewError = nil
                     selectingFolder = true
                 }
-                Button(baseline == nil ? "Measure Free Space Baseline" : "Reset Free Space Baseline") {
-                    savingBaseline = true
-                    model.sample()
-                }.disabled(model.busy)
+                Button(model.hasBaseline ? "Reset Free Space Baseline" : "Measure Free Space Baseline") {
+                    model.measureBaseline()
+                }.disabled(model.busy || model.selected?.reading == nil)
             }
             if let reviewError { Text(reviewError).foregroundStyle(.secondary).textSelection(.enabled) }
         }.padding().frame(minWidth: 520, minHeight: 160)
-        .onChange(of: model.busy) { busy in
-            guard !busy, savingBaseline else { return }
-            baseline = model.reading
-            savingBaseline = false
-        }
         .fileImporter(isPresented: $selectingFolder, allowedContentTypes: [.folder]) { result in
             do {
                 let folder = try result.get()

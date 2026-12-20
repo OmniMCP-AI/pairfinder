@@ -191,3 +191,66 @@ fn coalesces_repeated_readings_at_the_same_time() {
         .unwrap();
     assert_eq!(monitor.status("disk", DAY), Status::Low);
 }
+
+#[test]
+fn refresh_bursts_preserve_evidence_and_show_the_latest_reading() {
+    let mut monitor = Monitor::new(10 * GB);
+    for day in 0..=6 {
+        for offset in 0..300 {
+            monitor
+                .record_sample(
+                    "disk",
+                    Reading {
+                        at: day * DAY + offset,
+                        capacity: 100 * GB,
+                        free: (30 - 2 * day) * GB,
+                    },
+                )
+                .unwrap();
+        }
+    }
+    assert_eq!(
+        monitor.status("disk", 6 * DAY + 299),
+        Status::Forecast {
+            interval: 6 * DAY,
+            consumed: 12 * GB,
+            seconds_to_reserve: 4 * DAY,
+        }
+    );
+    monitor
+        .record_sample(
+            "disk",
+            Reading {
+                at: 6 * DAY + 300,
+                capacity: 100 * GB,
+                free: 9 * GB,
+            },
+        )
+        .unwrap();
+    assert_eq!(monitor.status("disk", 6 * DAY + 300), Status::Low);
+}
+
+#[test]
+fn a_fresh_reading_after_a_long_sleep_suppresses_the_old_forecast() {
+    let mut monitor = Monitor::new(10 * GB);
+    for (day, free) in [(0, 30), (1, 28), (2, 26), (5, 20)] {
+        monitor
+            .record_sample(
+                "disk",
+                Reading {
+                    at: day * DAY,
+                    capacity: 100 * GB,
+                    free: free * GB,
+                },
+            )
+            .unwrap();
+        if day == 2 {
+            assert!(matches!(
+                monitor.status("disk", 2 * DAY),
+                Status::Forecast { .. }
+            ));
+            assert_eq!(monitor.status("disk", 5 * DAY), Status::Unavailable);
+        }
+    }
+    assert_eq!(monitor.status("disk", 5 * DAY), Status::Normal);
+}

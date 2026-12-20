@@ -3,6 +3,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 
 const DAY: u64 = 86_400;
+const HOUR: u64 = 3_600;
 const MAX_READINGS: usize = 256;
 const MAX_VOLUMES: usize = 32;
 
@@ -45,6 +46,10 @@ impl Monitor {
         }
     }
 
+    pub fn reserve(&self) -> u64 {
+        self.reserve
+    }
+
     pub fn set_reserve(&mut self, reserve: u64) {
         self.reserve = reserve;
     }
@@ -59,6 +64,10 @@ impl Monitor {
     }
     pub fn volume_unavailable(&mut self, volume: &str) {
         self.volumes.remove(volume);
+    }
+
+    pub fn retain_volumes(&mut self, mut selected: impl FnMut(&str) -> bool) {
+        self.volumes.retain(|id, _| selected(id));
     }
 
     pub fn save(&self, writer: impl io::Write) -> io::Result<()> {
@@ -99,6 +108,15 @@ impl Monitor {
     }
 
     pub fn record(&mut self, volume: &str, reading: Reading) -> io::Result<()> {
+        self.record_reading(volume, reading, false)
+    }
+
+    /// Keep the latest observation in each hour so refresh bursts cannot evict a week's evidence.
+    pub fn record_sample(&mut self, volume: &str, reading: Reading) -> io::Result<()> {
+        self.record_reading(volume, reading, true)
+    }
+
+    fn record_reading(&mut self, volume: &str, reading: Reading, coalesce: bool) -> io::Result<()> {
         if volume.is_empty()
             || volume.len() > 1024
             || reading.capacity == 0
@@ -125,7 +143,7 @@ impl Monitor {
             }
             if reading.capacity != last.capacity {
                 history.clear();
-            } else if reading.at == last.at {
+            } else if reading.at == last.at || (coalesce && reading.at / HOUR == last.at / HOUR) {
                 history.pop_back();
             }
         }

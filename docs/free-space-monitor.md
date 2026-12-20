@@ -19,22 +19,28 @@ The shell must provide controls, coalesce repeat notices, and connect Review to 
 planning flow. This core alone does not sample volumes or issue notifications.
 
 Build `pairfinder-space` with Cargo and run the macOS shell from the repository root, or set
-`PAIRFINDER_SPACE` to the built executable. The app samples the startup volume at launch, hourly,
-after wake and after file operations. The **Free Space** toolbar icon changes when the reserve
-warning is active. Its window shows available space and exposes reserve, snooze, disable and clear
-controls. The app stores history locally under Application Support. Windows share one monitor
-and coalesce samples while a request is running. The state adapter serializes updates across app
-instances using an app-owned lock file beside the state.
+`PAIRFINDER_SPACE` to the built executable. The app samples the startup volume and any volumes you choose through **Add Volume** at launch,
+hourly, after wake, on mount changes and after file operations. Additional choices are limited
+to mounted, visible local volumes that macOS identifies by UUID. Your selections persist across
+launches. An unavailable volume stays in the picker so you can reconnect or remove it. An
+observed detach, a failed counter read, a capacity change or removal from the picker clears that
+volume's previous readings.
+
+The **Free Space** toolbar icon signals a warning on any monitored volume. The window shows
+each volume's available space, warning and forecast evidence. Reserve, snooze, alert enablement
+and clear history apply to all monitored volumes. The app stores history locally under
+Application Support. Windows share one monitor and combine refreshes during a request. The
+history keeps the latest observation per hour, and the state adapter saves all volume readings
+in one update under an app-owned lock file.
 
 **Review a Folder** opens a no-write Spring Cleaning preview for a folder you select. To measure
 the net free-space change, record a baseline, then refresh after the operation you want to check.
-Both readings must refer to the same startup volume and capacity. The delta includes background
-volume activity. A same-volume move into Recovery leaves the file on that volume and is credited
-with no reclaimed space. The baseline is held in the open monitor window and clears with its history.
+Both readings must refer to the same volume and capacity. The delta includes background volume
+activity. A same-volume move into Recovery leaves the file on that volume and is credited with
+no reclaimed space. Measurement baselines are held for the app session and clear with the
+corresponding volume's history.
 
 Enable **Remember the last folder reviewed here** to see that folder suggested alongside a
 warning. The monitor remembers the most recent completed review launched from its window.
 **Dismiss Suggestion** persists across relaunch. Review always asks you to choose a folder and
 uses that selection for the scan. Turn the setting off or clear history to forget the suggestion.
-
-Other volumes and system notifications remain open.
