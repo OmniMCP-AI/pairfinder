@@ -33,6 +33,7 @@ private final class PaneModel: ObservableObject {
     @Published private(set) var items: [Item] = []
     @Published var selection: Set<String> = []
     @Published var error: String?
+    @Published private(set) var listingError: String?
     @Published var loading = false
     @Published var waiting = false
     private(set) var generation = 0
@@ -45,6 +46,19 @@ private final class PaneModel: ObservableObject {
     @Published private var smbMount: (root: Data, host: String)?
 
     var navigation: PaneNavigation { tabState.navigation }
+    var filenameFilter: String {
+        get { tabState.filenameFilter }
+        set {
+            guard newValue != tabState.filenameFilter else { return }
+            rowOrder += 1
+            selection = []
+            tabState.filenameFilter = newValue
+        }
+    }
+    var visibleItems: [Item] {
+        let query = filenameFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty ? items : items.filter { $0.name.localizedStandardContains(query) }
+    }
     var selectedItem: Item? {
         guard !selection.isEmpty else { return nil }
         return items.first { selection.contains($0.id) }
@@ -123,6 +137,7 @@ private final class PaneModel: ObservableObject {
         unpublishedItems.removeAll()
         loading = true
         error = nil
+        listingError = nil
         rowOrder += 1
         items = []
         partialRecord = Data()
@@ -156,8 +171,8 @@ private final class PaneModel: ObservableObject {
             self.publication = nil
             switch result {
             case .success:
-                if !self.partialRecord.isEmpty { self.error = "Incomplete listing: invalid output." }
-            case .failure(let error): self.error = "Incomplete listing: \(error.localizedDescription)"
+                if !self.partialRecord.isEmpty { self.listingError = "Incomplete listing: invalid output." }
+            case .failure(let error): self.listingError = "Incomplete listing: \(error.localizedDescription)"
             }
             let items = self.items + self.unpublishedItems
             self.unpublishedItems.removeAll()
@@ -306,6 +321,7 @@ private struct ShellView: View {
     @State private var restoredTabs = false
     @State private var focus: Pane?
     @FocusState private var pathFocus: Pane?
+    @FocusState private var filterFocus: Pane?
     @State private var keyMonitor: Any?
     @State private var window: NSWindow?
     @State private var previewOpen = false
@@ -705,6 +721,11 @@ private struct ShellView: View {
         }
         .onChange(of: focus) { lastActive.record($0) }
         .onChange(of: pathFocus) { lastActive.record($0) }
+        .onChange(of: filterFocus) { pane in
+            guard let pane else { return }
+            lastActive.record(pane)
+            focus = pane
+        }
         .onChange(of: lastActive.active) { storedActivePane = $0 }
         .onChange(of: launchFolder) { folder in openLaunchFolder(folder) }
         .onReceive(left.$tabState) { tabs in
@@ -731,6 +752,7 @@ private struct ShellView: View {
                 let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
                 let character = event.charactersIgnoringModifiers?.lowercased()
                 if modifiers == .command, character == "l" {
+                    filterFocus = nil
                     pathFocus = lastActive.active
                     return nil
                 }
@@ -934,6 +956,7 @@ private struct ShellView: View {
         right.restore(workspace.rightTabs)
         lastActive.record(workspace.focus)
         pathFocus = nil
+        filterFocus = nil
         focus = workspace.focus
     }
 
@@ -950,11 +973,13 @@ private struct ShellView: View {
     private func focusPane(_ pane: Pane) {
         lastActive.record(pane)
         pathFocus = nil
+        filterFocus = nil
         focus = pane
     }
 
     private func pane(_ title: String, model: PaneModel, pane: Pane) -> some View {
-        let isFocused = (pathFocus ?? focus) == pane
+        let isFocused = (filterFocus ?? pathFocus ?? focus) == pane
+        let visibleItems = model.visibleItems
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("\(title)\(isFocused ? " — Active" : "")").font(.headline)
@@ -984,15 +1009,33 @@ private struct ShellView: View {
                       onDone: { pathFocus = nil; focus = pane })
                 .id(model.tabState.activeTabID)
                 .padding(.horizontal, 8)
+            TextField("Filter by name", text: Binding(get: { model.filenameFilter }, set: { model.filenameFilter = $0 }))
+                .accessibilityLabel("Filter \(title) pane by name")
+                .focused($filterFocus, equals: pane)
+                .padding(.horizontal, 8)
             if let host = model.smbHost {
                 Label(host, systemImage: "network").font(.caption).padding(.horizontal, 8)
             }
             if model.loading { ProgressView(model.waiting ? "Waiting for previous listing to stop or finish…" : "Listing incomplete — loading…").padding(8) }
             if let error = model.error { Text(error).foregroundColor(.red).textSelection(.enabled).padding(8) }
+            if let error = model.listingError {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(error).foregroundColor(.red).textSelection(.enabled)
+                    HStack {
+                        Button("Retry") { model.reload() }
+                            .accessibilityLabel("Retry listing \(title) pane")
+                        if model.items.isEmpty && model.navigation.rawPath != Data(NSHomeDirectory().utf8) {
+                            Button("Open Home") { model.open(NSHomeDirectory()) }
+                        }
+                    }
+                }.padding(8)
+            } else if !model.loading && visibleItems.isEmpty && !model.items.isEmpty {
+                Text("No matching items.").foregroundStyle(.secondary).padding(.horizontal, 8)
+            }
             PaneTable(
-                label: "\(title) pane", rows: model.items, order: model.rowOrder, selection: model.selection,
+                label: "\(title) pane", rows: visibleItems, order: model.rowOrder, selection: model.selection,
                 rowHeight: browserPreferences.experience.rowHeight,
-                wantsFocus: focus == pane && pathFocus == nil,
+                wantsFocus: focus == pane && pathFocus == nil && filterFocus == nil,
                 onFocus: { focusPane(pane) },
                 onSelect: { model.selection = $0 },
                 onOpen: { item in

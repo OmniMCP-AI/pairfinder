@@ -34,6 +34,7 @@ func checkReopeningRestoresTabOrderAndHistory() throws {
     tabs.newTab()
     let second = tabs.activeTabID
     tabs.navigation.open("/second")
+    tabs.filenameFilter = "invoice"
     tabs.newTab()
     let third = tabs.activeTabID
 
@@ -50,6 +51,7 @@ func checkReopeningRestoresTabOrderAndHistory() throws {
     try expect(tabs.tabs.map(\.id) == [first, second, third], "reopen should restore the tab order")
     try expect(tabs.activeTabID == second && tabs.navigation.path == "/second",
                "reopen should restore the tab's current location")
+    try expect(tabs.filenameFilter == "invoice", "reopen should restore the closed tab's filename filter")
     tabs.navigation.back()
     try expect(tabs.navigation.path == "/start", "reopen should restore the tab's back history")
     try expect(!tabs.canReopenClosedTab, "each tab should reopen only once")
@@ -158,11 +160,15 @@ func checkWorkspaceRestoresTabsBesideLegacySaves(at file: URL) throws {
     let first = left.activeTabID
     left.navigation.open(rawPath: unavailable)
     left.navigation.back()
+    left.filenameFilter = "draft"
     left.newTab()
+    try expect(left.filenameFilter.isEmpty, "new tabs should start with their own empty filter")
     left.navigation.open("/left/active")
+    left.filenameFilter = "notes"
     var right = PaneTabs(navigation: PaneNavigation(path: "/right"))
     right.newTab()
     right.navigation.open("/right/active")
+    right.filenameFilter = "photos"
     try WorkspaceLibrary(file: file).save(name: "Tabbed", leftTabs: left, rightTabs: right, focus: .left)
 
     let saved = try WorkspaceLibrary(file: file).list()
@@ -174,6 +180,8 @@ func checkWorkspaceRestoresTabsBesideLegacySaves(at file: URL) throws {
     var oldLeft = older.leftTabs
     try expect(oldLeft.tabs.count == 1 && oldLeft.navigation.path == "/after" && older.focus == .right,
                "a legacy workspace should restore as one tab per pane")
+    try expect(oldLeft.filenameFilter.isEmpty && preGroup.leftTabs.filenameFilter.isEmpty,
+               "older workspace tabs should restore with no filename filter")
     oldLeft.navigation.back()
     try expect(oldLeft.navigation.path == "/before", "the legacy tab should keep its history")
     try expect(preGroup.leftTabs.visibleTabs.map { $0.navigation.path } == ["/before", "/after"] &&
@@ -184,8 +192,11 @@ func checkWorkspaceRestoresTabsBesideLegacySaves(at file: URL) throws {
                "saving should preserve tab order and active tab")
     try expect(tabbed.left.path == "/left/active" && tabbed.right.path == "/right/active" && tabbed.focus == .left,
                "both panes should reopen their own active tab and restore focus")
+    try expect(tabbed.leftTabs.filenameFilter == "notes" && tabbed.rightTabs.filenameFilter == "photos",
+               "both panes should restore their own filename filters")
     var restoredLeft = tabbed.leftTabs
     restoredLeft.select(first)
+    try expect(restoredLeft.filenameFilter == "draft", "switching to an inactive saved tab should restore its filter")
     restoredLeft.navigation.forward()
     try expect(restoredLeft.navigation.rawPath == unavailable, "an inactive tab should retain raw history after saving")
     var restoredRight = tabbed.rightTabs
@@ -260,7 +271,8 @@ func checkRelativeLocationsRestoreFromAnotherWorkingDirectory(in directory: URL)
 
 @MainActor
 func checkUnavailableLocationKeepsTheOtherPaneUsable(in directory: URL, adapter: String) throws {
-    let gone = Data(directory.appendingPathComponent("disconnected-").path.utf8) + Data([255])
+    let disconnected = directory.appendingPathComponent("disconnected")
+    let gone = Data(disconnected.path.utf8)
     let available = directory.appendingPathComponent("available")
     try FileManager.default.createDirectory(at: available, withIntermediateDirectories: false)
     let file = available.appendingPathComponent("visible.txt")
@@ -297,6 +309,20 @@ func checkUnavailableLocationKeepsTheOtherPaneUsable(in directory: URL, adapter:
         throw NSError(domain: "the unavailable pane should report an error while the other pane lists its location", code: 1)
     }
     try expect(rows == Data("f\(file.path)\0".utf8), "the available pane should show its own file")
+
+    try FileManager.default.createDirectory(at: disconnected, withIntermediateDirectories: false)
+    let recovered = disconnected.appendingPathComponent("recovered.txt")
+    try Data().write(to: recovered)
+    leftListing = nil
+    leftWorker.submit(executable: adapter, rawPath: workspace.left.rawPath) { leftListing = $0 }
+    let recoveryDeadline = Date().addingTimeInterval(5)
+    while leftListing == nil && Date() < recoveryDeadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+    }
+    guard case .success(let recoveredRows)? = leftListing else {
+        throw NSError(domain: "retry should list the restored location once available", code: 1)
+    }
+    try expect(recoveredRows == Data("f\(recovered.path)\0".utf8), "retry should reopen the original path")
 }
 
 @MainActor
