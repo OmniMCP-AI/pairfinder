@@ -69,7 +69,7 @@ pub enum LineEnding {
 }
 
 #[cfg(unix)]
-const MAX_FILE_BYTES: usize = 512 * 1024;
+pub(crate) const MAX_FILE_BYTES: usize = 512 * 1024;
 #[cfg(unix)]
 const MAX_LINES: usize = 2_000;
 #[cfg(unix)]
@@ -112,6 +112,24 @@ pub fn diff_files(
 #[cfg(unix)]
 pub(crate) fn read_text(path: &Path, cancel: &AtomicBool) -> Result<String, String> {
     let expected = fs::symlink_metadata(path).map_err(read_failure)?;
+    check_text_file(&expected)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(read_failure)?;
+    let text = read_open_text(file, &expected, cancel)?;
+    if !same_state(
+        &expected,
+        &fs::symlink_metadata(path).map_err(read_failure)?,
+    ) {
+        return Err("File changed while reading.".into());
+    }
+    Ok(text)
+}
+
+#[cfg(unix)]
+fn check_text_file(expected: &Metadata) -> Result<(), String> {
     if !expected.is_file() {
         return Err(
             "Expected a regular file. Folders, links and special files are skipped.".into(),
@@ -123,12 +141,19 @@ pub(crate) fn read_text(path: &Path, cancel: &AtomicBool) -> Result<String, Stri
             expected.len()
         ));
     }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(read_failure)?;
-    if !same_state(&expected, &file.metadata().map_err(read_failure)?) {
+    Ok(())
+}
+
+/// Read an already opened regular file using the same limits as text diff and the wiki.
+/// The caller is responsible for safely opening and revalidating its directory entry.
+#[cfg(unix)]
+pub(crate) fn read_open_text(
+    mut file: fs::File,
+    expected: &Metadata,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    check_text_file(expected)?;
+    if !same_state(expected, &file.metadata().map_err(read_failure)?) {
         return Err("File changed before reading.".into());
     }
 
@@ -152,11 +177,7 @@ pub(crate) fn read_text(path: &Path, cancel: &AtomicBool) -> Result<String, Stri
         }
     }
     if bytes.len() as u64 != expected.len()
-        || !same_state(&expected, &file.metadata().map_err(read_failure)?)
-        || !same_state(
-            &expected,
-            &fs::symlink_metadata(path).map_err(read_failure)?,
-        )
+        || !same_state(expected, &file.metadata().map_err(read_failure)?)
     {
         return Err("File changed while reading.".into());
     }

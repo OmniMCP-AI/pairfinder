@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::ffi::OsStr;
 use std::io;
 
 fn main() {
@@ -9,7 +11,7 @@ fn main() {
 
 #[cfg(unix)]
 fn run() -> io::Result<()> {
-    use pairfinder_core::folder_query::{find, inspect};
+    use pairfinder_core::folder_query::{find, inspect, sources};
     use std::io::Write;
     use std::path::Path;
 
@@ -18,7 +20,7 @@ fn run() -> io::Result<()> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "expected: find folder name [from until] | inspect folder basename",
+            "expected: find folder name [from until] | inspect folder basename | scope folder | answer folder scope question | passage folder scope relative-path line",
         )
     };
     let date = |value: &std::ffi::OsStr| {
@@ -28,6 +30,23 @@ fn run() -> io::Result<()> {
             .ok_or_else(invalid)
     };
     let result = match args.as_slice() {
+        [action, root] if action == "scope" => {
+            serde_json::to_writer(&mut out, &sources::source_scope(Path::new(root))?)
+        }
+        [action, root, scope, question] if action == "answer" => serde_json::to_writer(
+            &mut out,
+            &sources::answer(Path::new(root), utf8(scope)?, utf8(question)?)?,
+        ),
+        [action, root, scope, path, line] if action == "passage" => {
+            let line = line
+                .to_str()
+                .and_then(|text| text.parse().ok())
+                .ok_or_else(invalid)?;
+            serde_json::to_writer(
+                &mut out,
+                &sources::passage(Path::new(root), utf8(scope)?, Path::new(path), line)?,
+            )
+        }
         [action, root, name] if action == "inspect" => {
             serde_json::to_writer(&mut out, &inspect(Path::new(root), name)?)
         }
@@ -52,4 +71,11 @@ fn run() -> io::Result<()> {
         io::ErrorKind::Unsupported,
         "Local folder questions are unavailable on this platform.",
     ))
+}
+
+#[cfg(unix)]
+fn utf8(value: &OsStr) -> io::Result<&str> {
+    value
+        .to_str()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Expected UTF-8 input."))
 }

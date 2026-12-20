@@ -334,12 +334,12 @@ private struct ShellView: View {
             }
         }
         .sheet(item: $questionRequest) { request in
-            FolderQuestionSheet(request: request, onFileChange: {
+            let model = request.pane == .left ? left : right
+            FolderQuestionSheet(request: request, folderIsCurrent: model.navigation.rawPath == request.root, onFileChange: {
                 left.reload()
                 right.reload()
                 space.sample()
             }) { parent in
-                let model = request.pane == .left ? left : right
                 guard model.generation == request.generation else { return false }
                 if !parent.isEmpty {
                     var path = request.root
