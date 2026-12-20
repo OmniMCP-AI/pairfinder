@@ -53,7 +53,13 @@ internal sealed class RecoveryPaths : IDisposable
 
     public static void Rename(SafeFileHandle source, string destination)
     {
-        byte[] fileName = Encoding.Unicode.GetBytes(@"\\?\" + destination + "\0");
+        string extendedDestination = @"\\?\" + destination;
+        // Windows can accept a rename onto an existing hard link to the same
+        // file even when ReplaceIfExists is false.
+        if (Path.Exists(extendedDestination))
+            throw DestinationExists(destination);
+
+        byte[] fileName = Encoding.Unicode.GetBytes(extendedDestination + "\0");
         int nameOffset = Marshal.OffsetOf<RenameInfo>(nameof(RenameInfo.FileName)).ToInt32();
         int size = nameOffset + fileName.Length;
         nint buffer = Marshal.AllocHGlobal(size);
@@ -68,7 +74,7 @@ internal sealed class RecoveryPaths : IDisposable
             {
                 var error = new Win32Exception(Marshal.GetLastPInvokeError());
                 if (error.NativeErrorCode is 80 or 183)
-                    throw new IOException($"A file or folder already exists at {destination}. Choose another location.");
+                    throw DestinationExists(destination);
                 throw new IOException($"Could not move the file to {destination}. {error.Message}", error);
             }
         }
@@ -114,6 +120,9 @@ internal sealed class RecoveryPaths : IDisposable
         var error = new Win32Exception(Marshal.GetLastPInvokeError());
         return new IOException($"{action} failed at {path}. {error.Message}", error);
     }
+
+    private static IOException DestinationExists(string path) =>
+        new($"A file or folder already exists at {path}. Choose another location.");
 
     [StructLayout(LayoutKind.Sequential)]
     private struct AttributeInfo

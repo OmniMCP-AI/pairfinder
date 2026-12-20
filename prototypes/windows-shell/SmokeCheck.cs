@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -64,8 +65,14 @@ internal static class SmokeCheck
             Expect(File.ReadAllText(source) == "second version", "Restore should preserve the file contents.");
             Expect(reopened.List().Length == 0, "A restored file should leave the Recovery list.");
 
+            string sameFile = Path.Combine(nested.FullName, "existing hard link.txt");
+            if (!CreateHardLinkW(sameFile, source, 0))
+                throw new Win32Exception(Marshal.GetLastPInvokeError());
             recovery.Move(source);
             item = reopened.List().Single();
+            ExpectRefused(() => reopened.Restore(item.Id, sameFile), "Restore must refuse an existing hard link.");
+            Expect(File.ReadAllText(sameFile) == "second version", "A refused restore changed the hard link.");
+            Expect(reopened.List().Single().Id == item.Id, "An existing hard link should leave the item in Recovery.");
             File.WriteAllText(source, "new occupant");
             ExpectRefused(() => reopened.Restore(item.Id), "Restore must refuse an occupied original path.");
             Expect(File.ReadAllText(source) == "new occupant", "Restoration changed the existing file.");
@@ -137,4 +144,8 @@ internal static class SmokeCheck
         if (!passed)
             throw new InvalidOperationException(message);
     }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string link, string existingFile, nint security);
 }
