@@ -20,6 +20,20 @@ private struct RecoveryReceipt: Decodable {
     let id: String
 }
 
+private struct RecoverySelectionIdentity: Encodable {
+    let device: UInt64
+    let inode: UInt64
+    let kind: UInt32
+    let birth: [Int]
+
+    init(_ identity: FinderTransfer.FileIdentity) {
+        device = UInt64(bitPattern: Int64(identity.device))
+        inode = identity.inode
+        kind = UInt32(identity.kind)
+        birth = [identity.birthSeconds, identity.birthNanoseconds]
+    }
+}
+
 struct RecoverySheet: View {
     let selectedItems: [Data]
     @Binding var root: Data?
@@ -36,6 +50,7 @@ struct RecoverySheet: View {
     @State private var confirmMove = false
     @State private var stopRequested = false
     @State private var moved = Set<Data>()
+    @State private var reviewedSelection: [Data: FinderTransfer.FileIdentity]?
     @State private var notice: String?
     @State private var results: [String] = []
     @State private var listingError: String?
@@ -45,6 +60,8 @@ struct RecoverySheet: View {
         return selectedItems.map { $0.first == 47 ? $0 : Data((currentDirectory + "/").utf8) + $0 }
             .filter { !moved.contains($0) }
     }
+
+    private var reviewedSources: [Data] { sources.filter { reviewedSelection?[$0] != nil } }
 
     private var restoreSteps: [RecoveryStep] {
         (records ?? []).compactMap { record in
@@ -74,7 +91,13 @@ struct RecoverySheet: View {
                         .lineLimit(1).truncationMode(.middle)
                     Spacer()
                     Button(sources.count == 1 ? "Move Item to Recovery…" : "Move Selected Items to Recovery…") { confirmMove = true }
-                        .disabled(records == nil || progress != nil)
+                        .disabled(records == nil || progress != nil || reviewedSources.isEmpty)
+                }
+                if reviewedSelection == nil {
+                    Text("Checking the selected items…").foregroundStyle(.secondary)
+                } else if reviewedSources.count < sources.count {
+                    Text("\(sources.count - reviewedSources.count) unavailable or unsupported items will stay in place.")
+                        .foregroundStyle(.secondary)
                 }
                 if sources.count > 1 {
                     DisclosureGroup("Review selected paths") {
@@ -174,20 +197,54 @@ struct RecoverySheet: View {
             visible = true
             if root != nil { load() }
         }
+        .task { await reviewSelection() }
         .onDisappear {
             visible = false
             if !mutating { worker.cancel() }
         }
         .onChange(of: selectedIDs) { _ in alternate = "" }
-        .alert(sources.count == 1 ? "Move this item to Recovery?" : "Move \(sources.count) items to Recovery?", isPresented: $confirmMove) {
+        .alert(reviewedSources.count == 1 ? "Move this item to Recovery?" : "Move \(reviewedSources.count) items to Recovery?", isPresented: $confirmMove) {
             Button("Cancel", role: .cancel) {}
-            Button("Move to Recovery") {
-                change("move", steps: sources.map { RecoveryStep(path: $0, arguments: [$0]) })
-            }
+            Button("Move to Recovery", action: moveSelection)
         } message: {
             if let root {
                 Text("PairFinder will move the selected items and any folder contents to \(display(root)). The contents stay on this volume, so moving them reclaims 0 bytes of their space.")
             }
+        }
+    }
+
+    @MainActor
+    private func reviewSelection() async {
+        let paths = sources
+        let review = Task.detached(priority: .userInitiated) {
+            var snapshots: [Data: FinderTransfer.FileIdentity] = [:]
+            for path in paths {
+                guard !Task.isCancelled else { break }
+                if let identity = FinderTransfer.movableIdentity(at: path) {
+                    snapshots[path] = identity
+                }
+            }
+            return snapshots
+        }
+        let snapshots = await withTaskCancellationHandler {
+            await review.value
+        } onCancel: {
+            review.cancel()
+        }
+        if !Task.isCancelled { reviewedSelection = snapshots }
+    }
+
+    private func moveSelection() {
+        let encoder = JSONEncoder()
+        do {
+            let steps: [RecoveryStep] = try sources.compactMap { path in
+                guard let identity = reviewedSelection?[path] else { return nil }
+                let snapshot = try encoder.encode(RecoverySelectionIdentity(identity))
+                return RecoveryStep(path: path, arguments: [path, snapshot])
+            }
+            change("move-reviewed", steps: steps)
+        } catch {
+            notice = "The selected items could not be prepared for Recovery. Open Recovery again to review them."
         }
     }
 
@@ -276,7 +333,7 @@ struct RecoverySheet: View {
             return
         }
         let step = steps[index]
-        let moving = action == "move"
+        let moving = action == "move-reviewed"
         progress = "\(moving ? "Moving to Recovery" : "Restoring"): \(index + 1) of \(steps.count)…"
         submit(root: root, [Data(action.utf8)] + step.arguments) { result in
             guard visible else { return }

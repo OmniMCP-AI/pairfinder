@@ -10,6 +10,9 @@ The CLI exposes single-item moves, listing and restore. In the
 to move them or several records to restore their original locations. The app
 shows per-item results and can stop after the active item. Restore a conflicted
 record individually to choose a different destination.
+On macOS, the native selection uses `move-reviewed` to check the item's device,
+inode, type and birth time again before moving. A path observed to contain a
+replacement requires a new review. In-place edits keep the same identity.
 
 The [Windows prototype](../prototypes/windows-shell/README.md) provides its own
 per-user NTFS Recovery store and restores individual files through the Windows

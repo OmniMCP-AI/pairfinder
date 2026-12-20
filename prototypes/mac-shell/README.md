@@ -849,6 +849,8 @@ Choose **Recovery** in the toolbar, then select an existing private folder on
 the same volume as the items with no extended ACL. **Move Item to Recovery…**
 confirms the active pane's selected file or folder and shows the recovery ID
 after moving it. With multiple items selected, review the paths and move the selection.
+The review records each item's identity when the sheet opens. A replacement at
+the same path stays in place and can be selected in a new review.
 Reopen the same Recovery folder to restore one or more saved items to their
 original locations. Select one record to enter an alternate absolute path. Stop
 a batch after the active item and check each result in the sheet. Restore preserves any

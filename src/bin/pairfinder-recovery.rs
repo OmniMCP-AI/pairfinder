@@ -14,6 +14,7 @@ mod local_destination;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const USAGE: &str = "Usage:
   pairfinder-recovery ROOT move SOURCE
+  pairfinder-recovery ROOT move-reviewed SOURCE IDENTITY_JSON
   pairfinder-recovery ROOT list
   pairfinder-recovery ROOT restore ID DESTINATION
 
@@ -68,6 +69,16 @@ fn run(mut args: &[std::ffi::OsString]) -> io::Result<()> {
             validate(root)?;
             validate(source)?;
             let id = Recovery::open(root)?.move_item(source)?;
+            json!({ "id": id })
+        }
+        [root, action, source, identity] if action == "move-reviewed" => {
+            validate(root)?;
+            validate(source)?;
+            let identity =
+                serde_json::from_slice(identity.as_os_str().as_bytes()).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "invalid reviewed identity")
+                })?;
+            let id = Recovery::open(root)?.move_reviewed_item(source, identity)?;
             json!({ "id": id })
         }
         [root, action] if action == "list" => {

@@ -4,7 +4,10 @@ use serde_json::Value;
 use std::ffi::CString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+use std::os::unix::{
+    fs::{MetadataExt, PermissionsExt},
+    process::CommandExt,
+};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -13,6 +16,22 @@ fn recovery_command(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_pairfinder-recovery"));
     command.arg(root);
     command
+}
+
+fn review_identity(source: &Path) -> String {
+    let metadata = fs::metadata(source).unwrap();
+    #[cfg(target_os = "macos")]
+    let birth = {
+        let stat = rustix::fs::stat(source).unwrap();
+        Some([stat.st_birthtime, stat.st_birthtime_nsec])
+    };
+    #[cfg(target_os = "linux")]
+    let birth: Option<[i64; 2]> = None;
+    serde_json::json!({
+        "device": metadata.dev(), "inode": metadata.ino(),
+        "kind": metadata.mode() & u32::from(libc::S_IFMT), "birth": birth
+    })
+    .to_string()
 }
 
 #[test]
@@ -31,8 +50,9 @@ fn recover_folder_after_restart_and_preserve_a_conflicting_folder() {
 
     let moved = json_output(
         recovery_command(&recovery)
-            .arg("move")
+            .arg("move-reviewed")
             .arg(&folder)
+            .arg(review_identity(&folder))
             .output()
             .unwrap(),
     );
@@ -155,6 +175,49 @@ fn safe_delete_and_restore_across_cli_invocations() {
     assert_eq!(fs::read(restored).unwrap(), b"old contents");
     let items = json_output(recovery_command(&root).arg("list").output().unwrap());
     assert!(items.as_array().unwrap().is_empty());
+}
+
+#[test]
+fn reviewed_safe_delete_skips_replacements_and_allows_edits_to_the_same_file() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("recovery");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let source = fixture.path().join("selected.txt");
+    let original = fixture.path().join("original.txt");
+    fs::write(&source, b"selected").unwrap();
+    let identity = review_identity(&source);
+    let move_reviewed = || {
+        recovery_command(&root)
+            .arg("move-reviewed")
+            .arg(&source)
+            .arg(&identity)
+            .output()
+            .unwrap()
+    };
+
+    fs::rename(&source, &original).unwrap();
+    fs::write(&source, b"replacement").unwrap();
+    let rejected = move_reviewed();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("selection changed"));
+    assert_eq!(fs::read(&source).unwrap(), b"replacement");
+    assert_eq!(fs::read(&original).unwrap(), b"selected");
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+
+    fs::rename(&original, &source).unwrap();
+    fs::write(&source, b"edited in place").unwrap();
+    let receipt = json_output(move_reviewed());
+    assert!(!source.exists());
+    let id = receipt["id"].as_str().unwrap();
+    json_output(
+        recovery_command(&root)
+            .args(["restore", id])
+            .arg(&source)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fs::read(&source).unwrap(), b"edited in place");
 }
 
 #[test]

@@ -114,6 +114,39 @@ pub struct Recovery {
     after_rename: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
+/// The identity captured when the user opened the move review.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryIdentity {
+    device: u64,
+    inode: u64,
+    kind: u32,
+    birth: Option<[i64; 2]>,
+}
+
+impl RecoveryIdentity {
+    fn verify(&self, file: &File) -> io::Result<()> {
+        let meta = file.metadata()?;
+        #[cfg(target_os = "macos")]
+        let birth = {
+            let stat = rustix::fs::fstat(file)?;
+            Some([stat.st_birthtime, stat.st_birthtime_nsec])
+        };
+        #[cfg(not(target_os = "macos"))]
+        let birth = None;
+        if self.device != meta.dev()
+            || self.inode != meta.ino()
+            || self.kind != meta.mode() & u32::from(libc::S_IFMT)
+            || self.birth != birth
+        {
+            return Err(io::Error::other(
+                "the selection changed after review; open Recovery again to review this item",
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
@@ -396,6 +429,15 @@ impl Recovery {
     /// Folders are moved as entries without traversing the contents.
     pub fn move_item(&self, source: impl AsRef<Path>) -> io::Result<String> {
         self.move_item_checked(source.as_ref(), |_, _| Ok(()))
+    }
+
+    /// Move the reviewed file or directory while allowing in-place edits to it.
+    pub fn move_reviewed_item(
+        &self,
+        source: impl AsRef<Path>,
+        identity: RecoveryIdentity,
+    ) -> io::Result<String> {
+        self.move_item_checked(source.as_ref(), |_, file| identity.verify(file))
     }
 
     pub(crate) fn move_item_checked(
