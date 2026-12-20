@@ -525,6 +525,12 @@ async fn client_can_cancel_running_disk_tools_and_the_reviewed_skill() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn saved_skill_move_needs_local_approval_and_can_be_undone_from_history() {
+    check_saved_skill_move(false).await;
+    check_saved_skill_move(true).await;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn check_saved_skill_move(portable_customer_skill: bool) {
     use pairfinder_core::{cleaning_plan, mcp::SpringCleaningV1Grant};
     use std::sync::{atomic::AtomicBool, atomic::Ordering, Mutex};
 
@@ -533,12 +539,46 @@ async fn saved_skill_move_needs_local_approval_and_can_be_undone_from_history() 
     let journal = fixture.path().canonicalize().unwrap().join("journal");
     std::fs::create_dir(&root).unwrap();
     let source = root.join("Example draft.docx");
-    let destination = root.join("Drafts/Example/Example draft.docx");
+    let (destination_parts, creates) = if portable_customer_skill {
+        (
+            ["Example", "Drafts", "Example draft.docx"],
+            serde_json::json!([["Example"], ["Example", "Drafts"]]),
+        )
+    } else {
+        (
+            ["Drafts", "Example", "Example draft.docx"],
+            serde_json::json!([["Drafts"], ["Drafts", "Example"]]),
+        )
+    };
+    let destination = root.join(destination_parts.iter().collect::<std::path::PathBuf>());
+    let new_folder = root.join(destination_parts[0]);
     std::fs::write(&source, b"private draft").unwrap();
     std::fs::write(root.join("Example signed.pdf"), b"signed agreement").unwrap();
     let access = Arc::new(Access::default());
     access.grant(&root, false).unwrap();
-    let grant = SpringCleaningV1Grant::approve(&root).unwrap();
+    let grant = if portable_customer_skill {
+        let document = fixture.path().join("SKILL.md");
+        std::fs::write(
+            &document,
+            include_bytes!("fixtures/spring-cleaning-skill/customer/SKILL.md"),
+        )
+        .unwrap();
+        let grant = SpringCleaningV1Grant::approve_export(
+            &root,
+            &document,
+            "customer-draft-review",
+            "customer",
+        )
+        .unwrap();
+        std::fs::write(
+            &document,
+            include_bytes!("fixtures/spring-cleaning-skill/together/SKILL.md"),
+        )
+        .unwrap();
+        grant
+    } else {
+        SpringCleaningV1Grant::approve(&root).unwrap()
+    };
     let approve = Arc::new(AtomicBool::new(false));
     let change_source = Arc::new(AtomicBool::new(false));
     let decisions = Arc::new(Mutex::new(Vec::new()));
@@ -587,15 +627,15 @@ async fn saved_skill_move_needs_local_approval_and_can_be_undone_from_history() 
         .unwrap();
     assert_eq!(refused.is_error, Some(true));
     assert!(source.exists());
-    assert!(!root.join("Drafts").exists());
+    assert!(!new_folder.exists());
     assert!(!journal.exists());
     assert_eq!(
         *decisions.lock().unwrap(),
         [serde_json::json!({
             "root": root,
             "source": ["Example draft.docx"],
-            "destination": ["Drafts", "Example", "Example draft.docx"],
-            "creates": [["Drafts"], ["Drafts", "Example"]],
+            "destination": destination_parts,
+            "creates": creates,
         })],
     );
 
@@ -609,7 +649,7 @@ async fn saved_skill_move_needs_local_approval_and_can_be_undone_from_history() 
         .unwrap();
     assert_eq!(stale.is_error, Some(true));
     assert_eq!(std::fs::read(&source).unwrap(), b"edited after review");
-    assert!(!root.join("Drafts").exists());
+    assert!(!new_folder.exists());
     assert!(!journal.exists());
 
     let applied = client
@@ -636,7 +676,7 @@ async fn saved_skill_move_needs_local_approval_and_can_be_undone_from_history() 
     assert_eq!(applied["batch_id"], batch.id);
     cleaning_plan::undo(&journal, &batch.id).unwrap();
     assert_eq!(std::fs::read(&source).unwrap(), b"edited after review");
-    assert!(!root.join("Drafts").exists());
+    assert!(!new_folder.exists());
     client.cancel().await.unwrap();
     running.cancel().await.unwrap();
 }

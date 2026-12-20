@@ -4,6 +4,9 @@ pub use crate::mcp_server::Server;
 #[cfg(unix)]
 #[path = "mcp_disk.rs"]
 mod disk;
+#[cfg(unix)]
+#[path = "mcp_skill_export.rs"]
+mod skill_export;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "mcp_spring_cleaning.rs"]
 mod spring_cleaning_moves;
@@ -172,30 +175,62 @@ pub(crate) struct AuthorizedRead {
     scan_directories: disk::ScanDirectories,
 }
 
-/// One client session may run the fixed Spring Cleaning v1 review on this folder.
+/// One client session may run an approved Spring Cleaning v1 review on this folder.
 #[cfg(unix)]
 #[derive(Clone)]
-pub struct SpringCleaningV1Grant(Arc<Grant>);
+pub struct SpringCleaningV1Grant {
+    scope: Arc<Grant>,
+    portable: Option<skill_export::SpringCleaningExportV1>,
+}
 
 #[cfg(unix)]
 impl SpringCleaningV1Grant {
+    /// Approve the built-in recipe, which groups drafts together.
     pub fn approve(root: impl AsRef<Path>) -> io::Result<Self> {
-        let grant = Grant::open(root.as_ref(), false)?;
-        crate::spring_cleaning::check_local_root(&grant.dir)?;
-        Ok(Self(Arc::new(grant)))
+        let scope = Grant::open(root.as_ref(), false)?;
+        crate::spring_cleaning::check_local_root(&scope.dir)?;
+        Ok(Self {
+            scope: Arc::new(scope),
+            portable: None,
+        })
+    }
+
+    /// Approve the exact v1 export matching the name and grouping reviewed by the user.
+    /// The grant retains that configuration for the lifetime of the connection.
+    pub fn approve_export(
+        root: impl AsRef<Path>,
+        document: impl AsRef<Path>,
+        name: &str,
+        grouping: &str,
+    ) -> io::Result<Self> {
+        let portable =
+            skill_export::SpringCleaningExportV1::verify(document.as_ref(), name, grouping)?;
+        let mut grant = Self::approve(root)?;
+        grant.portable = Some(portable);
+        Ok(grant)
     }
 
     pub fn revoke(&self) {
-        self.0.active.store(false, Ordering::Release);
+        self.scope.active.store(false, Ordering::Release);
     }
 
     pub(crate) fn is_active(&self) -> bool {
-        self.0.check_active().is_ok()
+        self.scope.check_active().is_ok()
+    }
+
+    pub(crate) fn export_name(&self) -> Option<&str> {
+        self.portable.as_ref().map(|export| export.name.as_str())
+    }
+
+    pub(crate) fn drafts_with_customers(&self) -> bool {
+        self.portable
+            .as_ref()
+            .is_some_and(|export| export.drafts_with_customers)
     }
 
     pub(crate) fn authorize(&self) -> io::Result<AuthorizedRead> {
-        self.0.check_active()?;
-        Ok(AuthorizedRead::new(self.0.clone(), PathBuf::new()))
+        self.scope.check_active()?;
+        Ok(AuthorizedRead::new(self.scope.clone(), PathBuf::new()))
     }
 }
 

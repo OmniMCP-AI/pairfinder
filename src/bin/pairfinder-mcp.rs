@@ -36,6 +36,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args.next() != Some(OsString::from("--root")) {
         return Err(concat!(
             "usage: pairfinder-mcp --root PATH [--allow-duplicates] [--allow-spring-cleaning-v1]",
+            " [--allow-spring-cleaning-skill-v1 SKILL.md NAME GROUPING]",
             " [--allow-spring-cleaning-move-v1 JOURNAL (macOS)]"
         )
         .into());
@@ -43,6 +44,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::path::PathBuf::from(args.next().ok_or("missing root")?);
     let mut allow_duplicates = false;
     let mut allow_spring_cleaning_v1 = false;
+    let mut portable = None;
     #[cfg(target_os = "macos")]
     let mut move_journal = None;
     while let Some(flag) = args.next() {
@@ -50,6 +52,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             Some("--allow-duplicates") if !allow_duplicates => allow_duplicates = true,
             Some("--allow-spring-cleaning-v1") if !allow_spring_cleaning_v1 => {
                 allow_spring_cleaning_v1 = true;
+            }
+            Some("--allow-spring-cleaning-skill-v1") if portable.is_none() => {
+                let document = std::path::PathBuf::from(args.next().ok_or("missing SKILL.md")?);
+                let name = args
+                    .next()
+                    .and_then(|arg| arg.into_string().ok())
+                    .ok_or("missing or invalid skill name")?;
+                let grouping = args
+                    .next()
+                    .and_then(|arg| arg.into_string().ok())
+                    .ok_or("missing or invalid skill grouping")?;
+                portable = Some((document, name, grouping));
             }
             #[cfg(target_os = "macos")]
             Some("--allow-spring-cleaning-move-v1") if move_journal.is_none() => {
@@ -61,6 +75,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             _ => return Err("unknown argument".into()),
         }
     }
+    if portable.is_some() && allow_spring_cleaning_v1 {
+        return Err("Choose either the built-in recipe or one exported skill.".into());
+    }
     #[cfg(target_os = "macos")]
     let allow_spring_cleaning_v1 = allow_spring_cleaning_v1 || move_journal.is_some();
     let access = Arc::new(Access::default());
@@ -69,9 +86,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         access.grant(&root, false)?;
     }
-    let skill_grant = allow_spring_cleaning_v1
-        .then(|| SpringCleaningV1Grant::approve(&root))
-        .transpose()?;
+    let skill_grant = match portable {
+        Some((document, name, grouping)) => Some(SpringCleaningV1Grant::approve_export(
+            &root, &document, &name, &grouping,
+        )?),
+        None => allow_spring_cleaning_v1
+            .then(|| SpringCleaningV1Grant::approve(&root))
+            .transpose()?,
+    };
     let mut server = Server::new(access.clone());
     if let Some(grant) = &skill_grant {
         server = server.with_spring_cleaning_v1(grant.clone());

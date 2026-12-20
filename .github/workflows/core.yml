@@ -112,7 +112,8 @@ jobs:
           TMPDIR="$check_dir" "$check_dir/text-merge-check" "$PWD/target/debug/pairfinder-diff"
           swiftc -target "$target" prototypes/mac-shell/Sources/MacShellSpike/SpringCleaningSkill.swift \
             prototypes/mac-shell/Checks/SpringCleaningSkill/main.swift -o "$check_dir/skill-check"
-          TMPDIR="$check_dir" "$check_dir/skill-check" "$PWD/target/debug/pairfinder-cleaning"
+          TMPDIR="$check_dir" "$check_dir/skill-check" "$PWD/target/debug/pairfinder-cleaning" \
+            "$PWD/tests/fixtures/spring-cleaning-skill"
           swiftc -target "$target" prototypes/mac-shell/Sources/MacShellSpike/SpringCleaningPreferences.swift \
             prototypes/mac-shell/Checks/SpringCleaningPreferences/main.swift -o "$check_dir/grouping-preferences-check"
           TMPDIR="$check_dir" "$check_dir/grouping-preferences-check"
