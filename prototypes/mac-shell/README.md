@@ -33,8 +33,12 @@ open -a "$PWD/target/macos/PairFinder.app" "$PWD/docs"
 open -a "$PWD/target/macos/PairFinder.app" "$PWD/docs" "$PWD/prototypes"
 ```
 
-One folder opens in a new browser window. Two folders open a comparison in the
-order supplied. macOS receives PairFinder as an alternate folder viewer.
+Pass `--release` before the destination directory to build an optimized app
+and optimized Rust adapters for performance checks.
+
+A single-folder request at startup opens in the initial browser. A request
+received while the app is running opens another browser window. Two folders
+open a comparison in the order supplied. macOS receives PairFinder as an alternate folder viewer.
 Choose the app explicitly to keep Finder as your usual handler.
 [Apple’s handler rank documentation](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundledocumenttypes/lshandlerrank)
 

@@ -1,8 +1,15 @@
 #!/bin/bash
 set -euo pipefail
 
+configuration=debug
+cargo_profile=dev
+if [[ ${1:-} == "--release" ]]; then
+    configuration=release
+    cargo_profile=release
+    shift
+fi
 if [[ $# -ne 1 ]]; then
-    printf 'Usage: bash %s EXISTING_DESTINATION_DIRECTORY\n' "$0" >&2
+    printf 'Usage: bash %s [--release] EXISTING_DESTINATION_DIRECTORY\n' "$0" >&2
     exit 2
 fi
 
@@ -22,14 +29,14 @@ mkdir -p "$contents/MacOS" "$contents/Resources/Helpers"
 
 (
     cd "$project_root"
-    CARGO_TARGET_DIR="$scratch/rust" cargo build --bins
+    CARGO_TARGET_DIR="$scratch/rust" cargo build --profile "$cargo_profile" --bins
 )
-swift build --package-path "$shell_root" --scratch-path "$scratch/swift" --product MacShellSpike
-swift_products="$(swift build --package-path "$shell_root" --scratch-path "$scratch/swift" --show-bin-path)"
+swift build --package-path "$shell_root" --scratch-path "$scratch/swift" --configuration "$configuration" --product MacShellSpike
+swift_products="$(swift build --package-path "$shell_root" --scratch-path "$scratch/swift" --configuration "$configuration" --show-bin-path)"
 
 cp "$shell_root/Info.plist" "$contents/Info.plist"
 cp "$swift_products/MacShellSpike" "$contents/MacOS/PairFinder"
-for helper in "$scratch/rust/debug"/pairfinder-*; do
+for helper in "$scratch/rust/$configuration"/pairfinder-*; do
     if [[ -f "$helper" && -x "$helper" ]]; then
         cp "$helper" "$contents/Resources/Helpers/"
     fi
