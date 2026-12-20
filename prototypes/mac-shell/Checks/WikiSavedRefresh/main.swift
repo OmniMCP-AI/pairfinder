@@ -1,4 +1,5 @@
 import Foundation
+import PaneNavigation
 
 @main
 struct WikiSavedRefreshChecks {
