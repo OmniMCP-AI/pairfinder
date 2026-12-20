@@ -44,6 +44,21 @@ Right-click a row to open it, choose a compatible macOS application for a file,
 reveal the item in Finder, or open the system share menu. The app chooser
 queries Launch Services and leaves the system default unchanged.
 
+Choose **Browse ZIP Contents…** from a ZIP file's row menu to see member
+paths, sizes and modification times. Select a member and choose **Preview Text**
+to read an unencrypted UTF-8 text file up to 128 KiB using stored or Deflate
+compression. PairFinder reads the archive in place and leaves its contents
+untouched. Reopen the browser if the archive changes. Set `PAIRFINDER_ZIP`
+to use a custom adapter path.
+
+Choose **Finder Tags…** from a row's menu to see tag names and colors on that
+item or the selected files and folders. Enter a tag name, choose **Add**,
+**Remove**, or **Change Color**, then choose **Apply**. **Reveal in Finder**
+opens the selection there, and **Refresh** rereads tags after a Finder edit.
+**Undo Last Tag Edit** reverses the latest tag edit from this window during the
+current session. It preserves later changes to other tags and reports conflicts
+if the edited tag or item changed. The editor supports modern Finder tags.
+
 Use **New File** in the toolbar. From a row, choose **Rename**, **Copy to Other
 Pane**, or **Move to Other Pane**. The sheet shows the destination and allows
 skipping a collision or keeping both items. Select multiple rows to review a
