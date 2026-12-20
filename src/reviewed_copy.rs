@@ -5,7 +5,7 @@ use rustix::fs::{self, Access, AtFlags, FileType, Mode, OFlags, RenameFlags, Sta
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{File, FileTimes};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
@@ -193,6 +193,7 @@ impl ReviewedCopy {
             Mode::RUSR | Mode::WUSR,
         )?);
         crate::stage_file_data(&input, &staged)?;
+        staged.set_times(FileTimes::new().set_modified(input.metadata()?.modified()?))?;
         crate::finish_staged_file(&staged, self.file.mode)?;
         self.source.open_parent(path)?;
         self.destination.open_parent(path)?;

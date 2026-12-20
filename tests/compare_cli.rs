@@ -115,6 +115,10 @@ fn selected_copy_preserves_concurrent_edits_and_unselected_entries() -> std::io:
     assert_eq!(apply("nested/copy")?["status"], "copied");
     assert_eq!(apply("right-only")?["status"], "copied");
     assert_eq!(fs::read(right.join("nested/copy"))?, b"copy");
+    assert_eq!(
+        fs::metadata(left.join("nested/copy"))?.modified()?,
+        fs::metadata(right.join("nested/copy"))?.modified()?
+    );
     assert_eq!(fs::read(left.join("right-only"))?, b"right");
     assert_eq!(
         fs::read(right.join("nested/collision"))?,
