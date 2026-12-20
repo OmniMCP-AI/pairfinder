@@ -26,6 +26,9 @@ internal static class WindowSmokeCheck
                     case "open":
                         Open(window, fixture);
                         break;
+                    case "explorer":
+                        Reveal(window, fixture);
+                        break;
                     case "exercise":
                         Exercise(window, fixture);
                         break;
@@ -50,11 +53,10 @@ internal static class WindowSmokeCheck
         return 1;
     }
 
-    private static void Open(BrowserWindow window, string fixture)
+    private static (ListBox Entries, string Source) SelectAssociatedFile(BrowserWindow window, string fixture)
     {
         string folder = Path.Combine(fixture, "open files");
         string source = Directory.EnumerateFiles(folder).Single();
-        string receipt = Path.Combine(fixture, "received.txt");
         var leftPane = Find<GroupBox>(window, pane => pane.Text == "Left pane");
         var address = Find<TextBox>(leftPane, box => box.AccessibleName == "Folder path");
         var entries = Find<ListBox>(leftPane, box => box.AccessibleName == "Left pane entries");
@@ -62,13 +64,20 @@ internal static class WindowSmokeCheck
         Key(address, Keys.Enter);
         Expect(entries.Items.Count == 1 && entries.Items[0].ToString() == Path.GetFileName(source),
             "The pane should display the associated file.");
+        entries.SelectedIndex = 0;
+        return (entries, source);
+    }
+
+    private static void Open(BrowserWindow window, string fixture)
+    {
+        var (entries, source) = SelectAssociatedFile(window, fixture);
+        string receipt = Path.Combine(fixture, "received.txt");
 
         string[] verbs = new ProcessStartInfo(source).Verbs;
         Expect(verbs.Contains("open", StringComparer.OrdinalIgnoreCase),
             "Windows should list an Open verb for the fixture file.");
         Console.WriteLine($"Registered Windows shell verbs for {Path.GetExtension(source)}: {string.Join(", ", verbs)}");
         Expect(!File.Exists(receipt), "The receiver must not run before Open.");
-        entries.SelectedIndex = 0;
         Key(entries, Keys.Enter);
         var status = Find<StatusStrip>(window, _ => true);
         Expect(SpinWait.SpinUntil(() => File.Exists(receipt), TimeSpan.FromSeconds(10)),
@@ -77,6 +86,15 @@ internal static class WindowSmokeCheck
         Expect(arguments is [var pid, var openedPath] && int.TryParse(pid, out _) && openedPath == source,
             "The default handler should receive the full selected path, including Unicode and spaces.");
         Console.WriteLine($"Windows launched the default Open handler, process {arguments[0]}, for {arguments[1]}.");
+    }
+
+    private static void Reveal(BrowserWindow window, string fixture)
+    {
+        var (entries, source) = SelectAssociatedFile(window, fixture);
+        Key(entries, Keys.E, controlPressed: true);
+        var status = Find<StatusStrip>(window, _ => true);
+        Expect(string.IsNullOrEmpty(status.Items[0].Text), $"Show in Explorer failed: {status.Items[0].Text}");
+        Console.WriteLine($"PairFinder requested an Explorer selection via Ctrl+E for {source}.");
     }
 
     private static void Exercise(BrowserWindow window, string fixture)

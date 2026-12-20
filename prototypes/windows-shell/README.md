@@ -33,7 +33,9 @@ The job also launches the WinForms prototype twice with a private fixture and Re
 
 In a separate step, CI registers a disposable extension and Open handler under the runner account. A targeted Enter message opens the selected fixture file through the Windows shell. The check logs the registered shell verbs and requires the handler to report the exact received path, including spaces and Unicode. It removes its two registry keys and temporary files and stops any fixture processes still running. The temporary extension leaves existing file associations untouched.
 
-The interactive checks cover physical keyboard and mouse input, drag and drop between applications, launching an existing default app, and Explorer selection, context menus and Send To targets.
+The Explorer CI step uses Ctrl+E on another disposable fixture and checks the selection in a newly opened Explorer window. Windows Shell automation lists the selected item's verbs and invokes a fixture context-menu verb. The receiver must acknowledge the exact path. The check logs the runner OS and Explorer window handle and closes the window it opened.
+
+The interactive checks cover physical keyboard and mouse input, drag and drop between applications, launching an existing default app, and Explorer's visual context menus and Send To targets.
 
 ## Interactive conformance for [PF-805](https://github.com/OmniMCP-AI/pairfinder/issues/38)
 
