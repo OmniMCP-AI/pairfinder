@@ -452,7 +452,7 @@ and `Work Team Drive`. For a restricted team folder, configure a Shared Drive
 remote with the team account and set its root folder ID to the authorized
 folder. See the [rclone Google Drive setup guide](https://rclone.org/drive/).
 PairFinder discovers configured Drive remote names through `rclone listremotes
---long`. rclone handles sign-in and token refresh. PairFinder browses the chosen
+--json`. rclone handles sign-in and token refresh. PairFinder browses the chosen
 folder one level at a time and never synchronizes a drive.
 
 Pick a remote, optionally enter a relative folder path, and choose **Browse**.
@@ -470,7 +470,7 @@ that supports hard links. **Cancel Request** discards an unpublished download.
 An abrupt process kill can leave a private `.pairfinder-cloud-*` staging
 directory in the selected download folder.
 
-Use a current rclone in `PATH`, `/opt/homebrew/bin`, or `/usr/local/bin`. Set
+Use rclone 1.68 or later in `PATH`, `/opt/homebrew/bin`, or `/usr/local/bin`. Set
 `PAIRFINDER_RCLONE` to an absolute executable path for another installation.
 `PAIRFINDER_CLOUD` can point to a custom PairFinder adapter. Tests use a local
 fixture for account switching, revoked access, and interrupted downloads.

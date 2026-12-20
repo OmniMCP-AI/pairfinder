@@ -18,16 +18,19 @@ impl Fixture {
             &executable,
             r#"#!/bin/sh
 case "$1:$2" in
-listremotes:--long)
-    printf 'Personal:           drive  Personal Drive\nTeam Work:          drive  Restricted Team Drive\nBackups:            s3     Other provider\n'
+listremotes:--json)
+    printf '%s' '[{"name":"Personal","type":"drive"},{"name":"Team Work","type":"drive"},{"name":"工作+user@team","type":"drive"},{"name":"Backups","type":"s3","description":"Example\nFake: drive"}]'
     ;;
-lsjson:'Personal:')
+lsjson:'Personal:'|lsjson:'工作+user@team:')
     printf '[{"Name":"Personal.txt","ID":"personal","IsDir":false,"Size":4}]'
     ;;
 lsjson:'Team Work:Reports')
     if [ "${MOCK_MODE:-}" = revoked ]; then
         printf 'private diagnostics with credential details\n' >&2
         exit 1
+    fi
+    if [ "${MOCK_MODE:-}" = oversized-list ]; then
+        exec /usr/bin/head -c 2097153 /dev/zero
     fi
     printf '[{"Name":"Status.txt","ID":"team","IsDir":false,"Size":5,"MimeType":"text/plain","Hashes":{"sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}}]'
     ;;
@@ -41,6 +44,8 @@ cat:'Team Work:Reports')
     case "${MOCK_MODE:-}" in
     interrupted) printf 'he'; exit 1 ;;
     changed) printf 'wrong' ;;
+    oversized-file) printf 'hello world' ;;
+    collision) printf 'competitor' > "$MOCK_COLLISION"; printf 'hello' ;;
     waiting) printf '%s' "$$" > "$MOCK_PID_FILE"; exec /bin/sleep 20 ;;
     *) printf 'hello' ;;
     esac
@@ -74,9 +79,14 @@ esac
 fn browses_only_the_selected_drive_and_folder() {
     let fixture = Fixture::new();
     let (_, accounts) = fixture.run(&["accounts"], "");
-    assert_eq!(accounts, json!({"accounts": ["Personal", "Team Work"]}));
+    assert_eq!(
+        accounts,
+        json!({"accounts": ["Personal", "Team Work", "工作+user@team"]})
+    );
     let (_, personal) = fixture.run(&["list", "Personal", ""], "");
     assert_eq!(personal["entries"][0]["name"], "Personal.txt");
+    let (_, unicode) = fixture.run(&["list", "工作+user@team", ""], "");
+    assert_eq!(unicode["remote"], "工作+user@team");
     let (_, team) = fixture.run(&["list", "Team Work", "Reports"], "");
     assert_eq!(team["entries"].as_array().unwrap().len(), 1);
     assert_eq!(team["entries"][0]["name"], "Status.txt");
@@ -91,6 +101,8 @@ fn browses_only_the_selected_drive_and_folder() {
     assert!(revoked["error"].as_str().unwrap().contains("access"));
     assert!(revoked["entries"].is_null());
     assert!(output.stderr.is_empty());
+    let (_, oversized) = fixture.run(&["list", "Team Work", "Reports"], "oversized-list");
+    assert!(oversized["error"].as_str().unwrap().contains("size limit"));
 }
 
 #[test]
@@ -103,11 +115,24 @@ fn previews_and_verifies_a_reviewed_file_without_overwriting() {
     let (_, preview) = fixture.run(&[&["preview"][..], &args].concat(), "");
     assert_eq!(preview["preview"], "hello");
     let download = [&["download"][..], &args, &[destination.to_str().unwrap()]].concat();
-    for mode in ["interrupted", "changed", "revoked"] {
+    for mode in ["interrupted", "changed", "revoked", "oversized-file"] {
         let (_, failed) = fixture.run(&download, mode);
         assert!(failed["error"].is_string(), "{mode}: {failed}");
         assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
     }
+    let output = fixture
+        .command(&download, "collision")
+        .env("MOCK_COLLISION", &target)
+        .output()
+        .unwrap();
+    let collision: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(collision["error"]
+        .as_str()
+        .unwrap()
+        .contains("already exists"));
+    assert_eq!(fs::read(&target).unwrap(), b"competitor");
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
+    fs::remove_file(&target).unwrap();
     let (_, completed) = fixture.run(&download, "");
     assert_eq!(
         completed["downloaded"],

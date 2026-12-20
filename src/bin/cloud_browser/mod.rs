@@ -44,6 +44,13 @@ struct DriveRow {
     hashes: BTreeMap<String, String>,
 }
 
+#[derive(Deserialize)]
+struct ConfiguredRemote {
+    name: String,
+    #[serde(rename = "type")]
+    backend: String,
+}
+
 #[derive(Serialize)]
 struct Entry {
     name: String,
@@ -147,18 +154,27 @@ impl Bridge {
 
     async fn accounts(&mut self) -> Result<BTreeSet<String>, &'static str> {
         let mut bytes = Vec::new();
-        self.read(&["listremotes", "--long"], None, MAX_METADATA, &mut bytes, Duration::from_secs(8))
-            .await.map_err(|error| if error == ACCESS {
+        self.read(
+            &["listremotes", "--json"],
+            None,
+            MAX_METADATA,
+            &mut bytes,
+            Duration::from_secs(8),
+        )
+        .await
+        .map_err(|error| {
+            if error == ACCESS {
                 "Can’t read configured remotes. Check your rclone setup and update rclone if needed."
-            } else { error })?;
-        let output = std::str::from_utf8(&bytes).map_err(|_| INVALID_RESPONSE)?;
-        Ok(output
-            .lines()
-            .filter_map(|line| {
-                let (name, rest) = line.split_once(':')?;
-                (rest.split_whitespace().next() == Some("drive") && valid_remote(name))
-                    .then(|| name.to_owned())
-            })
+            } else {
+                error
+            }
+        })?;
+        let remotes: Vec<ConfiguredRemote> =
+            serde_json::from_slice(&bytes).map_err(|_| INVALID_RESPONSE)?;
+        Ok(remotes
+            .into_iter()
+            .filter(|remote| remote.backend == "drive" && valid_remote(&remote.name))
+            .map(|remote| remote.name)
             .collect())
     }
 
@@ -431,8 +447,8 @@ fn valid_remote(name: &str) -> bool {
         && !name.starts_with('-')
         && name.trim() == name
         && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._- ".contains(&byte))
+            .chars()
+            .all(|character| character.is_alphanumeric() || "._-+@ ".contains(character))
 }
 
 fn valid_leaf(name: &str) -> bool {

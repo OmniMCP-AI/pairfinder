@@ -121,9 +121,10 @@ private final class CloudBrowser: ObservableObject {
         request = (token, process)
         self.activity = activity
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let data = output.fileHandleForReading.readDataToEndOfFile()
+            let data = Self.readReply(from: output.fileHandleForReading)
+            if data == nil && process.isRunning { process.terminate() }
             process.waitUntilExit()
-            let reply = try? JSONDecoder().decode(CloudReply.self, from: data)
+            let reply = data.flatMap { try? JSONDecoder().decode(CloudReply.self, from: $0) }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.request?.token == token else { return }
                 self.request = nil
@@ -140,6 +141,22 @@ private final class CloudBrowser: ObservableObject {
                     receive(reply)
                 }
             }
+        }
+    }
+
+    private nonisolated static func readReply(from handle: FileHandle) -> Data? {
+        defer { try? handle.close() }
+        // Allow room for the adapter’s normalized JSON around up to 2 MiB of metadata.
+        let maxReplyBytes = 4 * 1024 * 1024
+        var reply = Data()
+        do {
+            while let chunk = try handle.read(upToCount: 64 * 1024), !chunk.isEmpty {
+                guard chunk.count <= maxReplyBytes - reply.count else { return nil }
+                reply.append(chunk)
+            }
+            return reply
+        } catch {
+            return nil
         }
     }
 }
