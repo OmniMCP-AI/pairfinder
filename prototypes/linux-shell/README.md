@@ -18,6 +18,35 @@ Both panes start in your home directory. Pass `--left` and `--right` with absolu
 - Drag a regular file row to another app that accepts file drops. GTK offers a copy, and the receiving app decides how to use it.
 - **Volumes** shows local mounts announced by GIO. You can enter a mount path directly when the desktop doesn't list it. If GIO reports that the volume you're browsing was removed, the affected pane returns home.
 
+## Open folders from the desktop
+
+After building the Rust helpers, register PairFinder for your user account. The
+desktop entry points to this checkout and the built helpers. Keep both in place
+or remove the entry and register it again after moving either location.
+
+```sh
+/usr/bin/python3 prototypes/linux-shell/install-desktop.py --core-dir target/debug
+```
+
+Choose **PairFinder** in the application launcher or the desktop's **Open With**
+menu. One selected local folder opens in the left pane. Two folders open in the
+order supplied by the desktop. PairFinder also accepts absolute folder paths or
+local `file:` URLs after `--` on its command line. [Desktop Entry Specification](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html)
+
+Registration does not edit your MIME defaults. On desktops that support
+`xdg-mime`, you can explicitly choose PairFinder as the default for folders.
+First record the previous desktop entry ID. Skip the switch if the query returns
+an empty value and you want a simple way to restore the current handler.
+
+```sh
+xdg-mime query default inode/directory
+xdg-mime default ai.omnimcp.PairFinder.desktop inode/directory
+```
+
+To restore the previous handler, run `xdg-mime default` with the recorded ID and
+`inode/directory`. To unregister PairFinder, remove the desktop entry printed by
+the installer. [Default application rules](https://specifications.freedesktop.org/mime-apps/latest/default.html)
+
 ## Safe Delete and Recovery
 
 Create a dedicated owner-only directory on the same volume as the files. For example, when both are on your home volume, run the following commands once to set up the directory and launch the shell.
@@ -57,4 +86,4 @@ Ubuntu 24.04.5 LTS on ARM64 ran Xfce 4.18.3 with Xfwm4 on an X11 virtual display
 - Safe Delete removed the original file. Recovery reopened the record after the PairFinder process exited and restarted. Restore returned the original bytes. Restoring over an occupied name preserved the replacement and the Recovery copy.
 - The shared listing and Recovery suites passed with `--no-default-features` on Ubuntu and macOS using `--test listing --test listing_cli --test recovery --test recovery_cli`.
 
-This prototype supports local paths and regular-file drag out. GNOME and KDE sessions, Wayland, drag in, cross-pane drops, network volumes and desktop-wide file-manager registration are outside the tested scope. The shared JSON listing omits names with invalid UTF-8. The shell loads each folder as a whole and targets small local directories.
+This prototype supports local paths and regular-file drag out. GNOME and KDE sessions, Wayland, drag in, cross-pane drops, and network volumes are outside the tested scope. The shared JSON listing omits names with invalid UTF-8. The shell loads each folder as a whole and targets small local directories.

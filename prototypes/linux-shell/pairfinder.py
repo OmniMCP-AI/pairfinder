@@ -4,7 +4,9 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
+from urllib.parse import unquote_to_bytes, urlsplit
 
 import gi
 
@@ -37,6 +39,26 @@ def local_path(path):
     if not os.path.isabs(path):
         raise ValueError("Enter an absolute local folder path.")
     return os.path.normpath(path)
+
+
+def desktop_folder(value):
+    try:
+        if value.startswith("file:"):
+            if any(ord(char) < 32 or ord(char) == 127 for char in value) or "?" in value or "#" in value:
+                raise ValueError("Choose a valid local file URL.")
+            uri = urlsplit(value)
+            if uri.netloc not in ("", "localhost") or re.search(r"%(?![0-9a-fA-F]{2})", uri.path):
+                raise ValueError("Choose a local folder.")
+            value = unquote_to_bytes(uri.path).decode("utf-8")
+        value.encode("utf-8")
+        if "\0" in value or not os.path.isabs(value) or value.startswith("//"):
+            raise ValueError("Choose a local absolute folder path.")
+        path = local_path(value)
+        if not os.path.isdir(path):
+            raise ValueError("The selected folder is unavailable.")
+        return path
+    except (OSError, ValueError) as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
 
 
 class Pane(Gtk.Box):
@@ -401,7 +423,15 @@ def main():
     parser.add_argument("--right", type=local_path, default=str(Path.home()))
     parser.add_argument("--recovery-root", type=local_path,
                         help="existing private same-volume Recovery folder")
+    parser.add_argument("folders", nargs="*", type=desktop_folder,
+                        help="one or two local folders or file URLs from the desktop")
     options = parser.parse_args()
+    if len(options.folders) > 2:
+        parser.error("Choose one or two folders.")
+    if options.folders:
+        options.left = options.folders[0]
+    if len(options.folders) == 2:
+        options.right = options.folders[1]
     options.core_dir = options.core_dir.resolve()
     for name in ("pairfinder-list", "pairfinder-recovery"):
         if not os.access(options.core_dir / name, os.X_OK):
