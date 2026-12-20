@@ -22,8 +22,7 @@ the connected stdio client. The tool `spring_cleaning_review_v1` takes no inputs
 and returns relative names, file sizes, review reasons, and suggested locations
 based on filenames and metadata. It visits at most 1,000 entries across six
 levels and reports up to 100 entries within a 16 KiB path budget. Review results
-identify scan limits and omitted details. Applying file changes remains a native
-Spring Cleaning action.
+identify scan limits and omitted details.
 
 For an embedded connection, create a `SpringCleaningV1Grant` with the explicitly
 approved folder and attach it to that client's `Server` using
@@ -31,6 +30,37 @@ approved folder and attach it to that client's `Server` using
 and invalidates its calls. `SIGUSR1` revokes both grants on the stdio host. The
 approval is specific to this version and workflow. A later version or new
 capability requires its own explicit approval.
+
+On macOS, add `--allow-spring-cleaning-move-v1 JOURNAL` to grant the same
+client permission to request one draft move at a time. This flag also enables
+the v1 review. Use an absolute journal path outside the granted tree. To see
+the batches in the app's **Spring Cleaning History**, use
+`$HOME/Library/Application Support/PairFinder Spring Cleaning`. Folder creation
+requires the journal on the same volume as the granted tree.
+
+The `spring_cleaning_propose_move_v1` tool accepts a root-relative source such
+as `{"source":["Example draft.docx"]}`. PairFinder checks the saved recipe and
+shows the exact source, destination and folders to create in a native macOS
+dialog. This works in a logged-in desktop session with MCP over stdio,
+including clients launched without a terminal. The dialog defaults to
+**Decline** and expires after two minutes. Only selecting **Approve Move**
+permits the checked move. The tool can propose moving a draft to
+`Drafts/<customer>/<original filename>`.
+
+Declining, cancelling, or revoking the grant while approval is pending leaves
+the reviewed tree and journal untouched. Changed files or destinations require
+another proposal. PairFinder journals an approved batch and checks for
+cancellation and revocation between steps. A step already underway may finish.
+The response includes the batch ID and reports `completed` or `incomplete`.
+If the connection closes during execution, inspect History for the outcome.
+Use **Undo Completed Steps** in History or
+`pairfinder-cleaning --undo JOURNAL BATCH_ID` locally to undo the batch.
+The MCP client has no approval or Undo tool.
+
+On macOS and Linux, an embedding host can enable the same proposal capability
+with `Server::with_spring_cleaning_v1_moves`. Supply a trusted local callback
+that displays the proposed changes, waits for explicit approval, and observes
+the supplied stop signal. The CLI's approval dialog is macOS-only.
 
 Enable exact duplicate detection explicitly with
 `pairfinder-mcp --root PATH --allow-duplicates`, or call
@@ -84,7 +114,8 @@ requests into that volume. Search and disk scans from the granted root skipped
 its contents.
 
 The SDK tests exercise list, search, metadata preview, disk usage, duplicate
-detection, and revocation over stdio. They also exercise partial results, denied
-roots and cancellation. Embedders using `Server::with_reader` must supply a
+detection, and revocation over stdio. They also exercise partial results,
+denied roots, cancellation, and the move approval and undo flow. Embedders
+using `Server::with_reader` must supply a
 trusted reader that enforces its own authorization and limits. The disk tools
 require a server built with `Access` grants.
