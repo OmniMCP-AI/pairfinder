@@ -17,7 +17,9 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 mod download;
+#[cfg(test)]
 use download::download;
+use download::{download_into, selected_file, DownloadTarget};
 mod upload;
 use upload::{Upload, UploadActivity, UploadPreview, UploadReport};
 
@@ -49,6 +51,7 @@ enum Reply<'a> {
     Listing(&'a Listing),
     Transfer(Transfer),
     TransferProgress(TransferProgress),
+    DownloadPreview(Option<DownloadPreview>),
     UploadPreview(UploadPreview<'a>),
     Uploading(&'a [u8]),
     UploadResult(UploadReport),
@@ -116,6 +119,12 @@ enum Request {
     Download {
         download: DownloadRequest,
     },
+    ReviewDownload {
+        review_download: DownloadRequest,
+    },
+    ConfirmDownload {
+        confirm_download: bool,
+    },
     PrepareUpload {
         prepare_upload: PrepareUpload,
     },
@@ -140,6 +149,18 @@ struct DownloadRequest {
     protected: Vec<Vec<u8>>,
     #[serde(default)]
     progress: bool,
+}
+
+struct DownloadReview {
+    request: DownloadRequest,
+    target: DownloadTarget,
+}
+
+#[derive(Serialize)]
+struct DownloadPreview {
+    directory: Vec<u8>,
+    name: Vec<u8>,
+    destination: Vec<u8>,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -408,8 +429,10 @@ async fn browse(
 ) -> Result<(), &'static str> {
     let mut current = None;
     let mut pending_upload = None;
+    let mut pending_download: Option<DownloadReview> = None;
     let mut request = Request::Browse(b".".to_vec());
     loop {
+        let download_review = pending_download.take();
         let reply = match request {
             Request::Browse(path) => {
                 pending_upload = None;
@@ -426,6 +449,35 @@ async fn browse(
                     Err(error) => Reply::Error(error),
                 }
             }
+            Request::ReviewDownload { review_download } => {
+                pending_upload = None;
+                match prepare_download(current.as_ref(), review_download) {
+                    Ok(review) => {
+                        let preview = DownloadPreview {
+                            directory: review.request.directory.clone(),
+                            name: review.request.name.clone(),
+                            destination: review.target.destination.as_os_str().as_bytes().to_vec(),
+                        };
+                        pending_download = Some(review);
+                        Reply::DownloadPreview(Some(preview))
+                    }
+                    Err(error) => Reply::Error(error),
+                }
+            }
+            Request::ConfirmDownload {
+                confirm_download: false,
+            } => Reply::DownloadPreview(None),
+            Request::ConfirmDownload {
+                confirm_download: true,
+            } => match (current.as_ref(), download_review) {
+                (Some(listing), Some(review)) => {
+                    match apply_download(sftp, listing, review, &emit).await {
+                        Ok(status) => Reply::Transfer(status),
+                        Err(error) => Reply::Error(error),
+                    }
+                }
+                _ => Reply::Error("Review the source and destination before downloading."),
+            },
             Request::PrepareUpload { prepare_upload } => {
                 pending_upload = None;
                 match Upload::prepare(
@@ -477,9 +529,19 @@ async fn confirmed_download(
     request: DownloadRequest,
     emit: impl Fn(Reply<'_>) -> io::Result<()>,
 ) -> Result<Transfer, &'static str> {
+    let review = prepare_download(listing, request)?;
+    let listing = listing.ok_or("Select a file from the current SSH directory.")?;
+    apply_download(sftp, listing, review, emit).await
+}
+
+fn prepare_download(
+    listing: Option<&Listing>,
+    request: DownloadRequest,
+) -> Result<DownloadReview, &'static str> {
     let listing = listing
         .filter(|listing| listing.path == request.directory)
         .ok_or("Select a file from the current SSH directory.")?;
+    selected_file(listing, &request.name)?;
     let local_path =
         |bytes: &[u8]| bytes.len() <= MAX_PATH && bytes.starts_with(b"/") && !bytes.contains(&0);
     if !local_path(&request.folder)
@@ -494,12 +556,22 @@ async fn confirmed_download(
         .iter()
         .map(|bytes| Path::new(OsStr::from_bytes(bytes)))
         .collect();
-    download(
+    let target = DownloadTarget::prepare(folder, &request.name, &protected)?;
+    Ok(DownloadReview { request, target })
+}
+
+async fn apply_download(
+    sftp: &Sftp,
+    listing: &Listing,
+    review: DownloadReview,
+    emit: impl Fn(Reply<'_>) -> io::Result<()>,
+) -> Result<Transfer, &'static str> {
+    let DownloadReview { request, target } = review;
+    download_into(
         sftp,
         listing,
         &request.name,
-        folder,
-        &protected,
+        target,
         || emit(Reply::Transfer(Transfer::Downloading)),
         |update| emit_progress(&emit, request.progress, update),
     )
