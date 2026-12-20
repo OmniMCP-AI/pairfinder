@@ -1,11 +1,12 @@
 use futures_util::StreamExt;
-use openssh_sftp_client::{error::SftpErrorKind, Error, Sftp};
-use serde::Serialize;
+use openssh_sftp_client::{error::SftpErrorKind, metadata::MetaData, Error, Sftp};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::future::Future;
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -15,10 +16,14 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+mod download;
+use download::download;
+
 #[cfg(test)]
 mod tests;
 
 const MAX_PATH: usize = 4096;
+const MAX_REQUEST: usize = 128 * 1024;
 const TIMELIMIT: Duration = Duration::from_secs(30);
 const CONNECTION_ERROR: &str = "The SSH connection failed or closed.";
 
@@ -26,6 +31,8 @@ const CONNECTION_ERROR: &str = "The SSH connection failed or closed.";
 struct Entry {
     name: Vec<u8>,
     kind: &'static str,
+    #[serde(skip)]
+    metadata: MetaData,
 }
 
 #[derive(Serialize)]
@@ -36,9 +43,33 @@ struct Listing {
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Reply {
-    Listing(Listing),
+enum Reply<'a> {
+    Listing(&'a Listing),
+    Transfer(Transfer),
     Error(&'static str),
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Transfer {
+    Downloading,
+    Downloaded,
+    Skipped,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Request {
+    Browse(Vec<u8>),
+    Download { download: DownloadRequest },
+}
+
+#[derive(Deserialize)]
+struct DownloadRequest {
+    directory: Vec<u8>,
+    name: Vec<u8>,
+    folder: Vec<u8>,
+    protected: Vec<Vec<u8>>,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -213,14 +244,14 @@ async fn run_session(command: Command) -> Result<(), &'static str> {
         let mut stdin = stdin.lock();
         loop {
             let mut line = Vec::new();
-            let mut reader = (&mut stdin).take((MAX_PATH * 4 + 3) as u64);
+            let mut reader = (&mut stdin).take(MAX_REQUEST as u64);
             if reader.read_until(b'\n', &mut line).is_err() || line.last() != Some(&b'\n') {
                 break;
             }
-            let Ok(path) = serde_json::from_slice::<Vec<u8>>(&line) else {
+            let Ok(request) = serde_json::from_slice::<Request>(&line) else {
                 break;
             };
-            if requests_tx.try_send(path).is_err() {
+            if requests_tx.try_send(request).is_err() {
                 break;
             }
         }
@@ -242,7 +273,7 @@ async fn run_session(command: Command) -> Result<(), &'static str> {
 
 async fn serve(
     command: Command,
-    requests: mpsc::Receiver<Vec<u8>>,
+    requests: mpsc::Receiver<Request>,
     stop: impl Future<Output = ()>,
 ) -> Result<(), &'static str> {
     let mut transport = Transport::spawn(command).map_err(|_| "Can’t start OpenSSH.")?;
@@ -276,23 +307,60 @@ async fn serve(
     result
 }
 
-async fn browse(sftp: &Sftp, mut requests: mpsc::Receiver<Vec<u8>>) -> Result<(), &'static str> {
-    let mut path = b".".to_vec();
+async fn browse(sftp: &Sftp, mut requests: mpsc::Receiver<Request>) -> Result<(), &'static str> {
+    let mut current = None;
+    let mut request = Request::Browse(b".".to_vec());
     loop {
-        let reply = match timeout(TIMELIMIT, list(sftp, &path)).await {
-            Ok(Ok(listing)) => Reply::Listing(listing),
-            Ok(Err(error)) => Reply::Error(error),
-            Err(_) => return Err("The SSH directory request timed out."),
+        let reply = match request {
+            Request::Browse(path) => match timeout(TIMELIMIT, list(sftp, &path)).await {
+                Ok(Ok(listing)) => Reply::Listing(current.insert(listing)),
+                Ok(Err(error)) => Reply::Error(error),
+                Err(_) => return Err("The SSH directory request timed out."),
+            },
+            Request::Download { download } => {
+                match confirmed_download(sftp, current.as_ref(), download).await {
+                    Ok(status) => Reply::Transfer(status),
+                    Err(error) => Reply::Error(error),
+                }
+            }
         };
         send(reply).map_err(|_| "The SSH browser closed.")?;
         let Some(next) = requests.recv().await else {
             return Ok(());
         };
-        path = next;
+        request = next;
     }
 }
 
-fn send(reply: Reply) -> io::Result<()> {
+async fn confirmed_download(
+    sftp: &Sftp,
+    listing: Option<&Listing>,
+    request: DownloadRequest,
+) -> Result<Transfer, &'static str> {
+    let listing = listing
+        .filter(|listing| listing.path == request.directory)
+        .ok_or("Select a file from the current SSH directory.")?;
+    let local_path =
+        |bytes: &[u8]| bytes.len() <= MAX_PATH && bytes.starts_with(b"/") && !bytes.contains(&0);
+    if !local_path(&request.folder)
+        || request.protected.len() > 4
+        || request.protected.iter().any(|bytes| !local_path(bytes))
+    {
+        return Err("The selected local destination is invalid.");
+    }
+    let folder = Path::new(OsStr::from_bytes(&request.folder));
+    let protected: Vec<_> = request
+        .protected
+        .iter()
+        .map(|bytes| Path::new(OsStr::from_bytes(bytes)))
+        .collect();
+    download(sftp, listing, &request.name, folder, &protected, || {
+        send(Reply::Transfer(Transfer::Downloading))
+    })
+    .await
+}
+
+fn send(reply: Reply<'_>) -> io::Result<()> {
     let mut output = io::stdout().lock();
     serde_json::to_writer(&mut output, &reply)?;
     output.write_all(b"\n")?;
@@ -322,12 +390,7 @@ async fn list(sftp: &Sftp, path: &[u8]) -> Result<Listing, &'static str> {
     while let Some(result) = stream.next().await {
         let entry = result.map_err(listing_error)?;
         let name = entry.filename().as_os_str().as_bytes();
-        if name.is_empty()
-            || name == b"."
-            || name == b".."
-            || name.contains(&b'/')
-            || name.contains(&0)
-        {
+        if !valid_leaf(name) {
             continue;
         }
         names_size += name.len();
@@ -340,15 +403,23 @@ async fn list(sftp: &Sftp, path: &[u8]) -> Result<Listing, &'static str> {
             Some(kind) if kind.is_symlink() => "link",
             _ => "other",
         };
-        entries.insert(name.to_vec(), kind);
+        entries.insert(name.to_vec(), (kind, entry.metadata()));
     }
     Ok(Listing {
         path: path.to_vec(),
         entries: entries
             .into_iter()
-            .map(|(name, kind)| Entry { name, kind })
+            .map(|(name, (kind, metadata))| Entry {
+                name,
+                kind,
+                metadata,
+            })
             .collect(),
     })
+}
+
+fn valid_leaf(name: &[u8]) -> bool {
+    !name.is_empty() && name != b"." && name != b".." && !name.contains(&b'/') && !name.contains(&0)
 }
 
 fn listing_error(error: Error) -> &'static str {

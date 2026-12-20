@@ -35,16 +35,29 @@ private final class PaneModel: ObservableObject {
     @Published var error: String?
     @Published var loading = false
     @Published var waiting = false
-    private var generation = 0
+    private(set) var generation = 0
     private var partialRecord = Data()
     private var sorting: Task<Void, Never>?
     private let worker = ListingWorker()
+    @Published private var smbMount: (root: Data, host: String)?
 
     var selectedItem: Item? { items.first { selection.contains($0.id) } }
     var selectedItems: [Item] { items.filter { selection.contains($0.id) } }
+    var smbHost: String? {
+        guard let smbMount else { return nil }
+        let path = navigation.rawPath
+        return path == smbMount.root || path.starts(with: smbMount.root + Data([47])) ? smbMount.host : nil
+    }
 
     init(path: String) { navigation = PaneNavigation(path: path); reload() }
     func open(_ path: String) { navigation.open(path); reload() }
+    func openSMBMount(_ path: String, host: String) {
+        smbMount = (Data(path.utf8), host)
+        open(path)
+    }
+    func clearSMBMount(_ url: URL) {
+        if smbMount?.root == Data(url.path.utf8) { smbMount = nil }
+    }
     func open(rawPath: Data) { navigation.open(rawPath: rawPath); reload() }
     func restore(_ navigation: PaneNavigation) { self.navigation = navigation; reload() }
     func back() { guard navigation.canGoBack else { return }; navigation.back(); reload() }
@@ -155,6 +168,11 @@ private struct ShellView: View {
     @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var space: SpaceModel
     private typealias Pane = PreviewPaneFocus.Pane
+    private struct SMBConnectRequest: Identifiable {
+        let id = UUID()
+        let pane: Pane
+        let generation: Int
+    }
     @StateObject private var left = PaneModel(path: NSHomeDirectory())
     @StateObject private var right = PaneModel(path: NSHomeDirectory())
     @FocusState private var focus: Pane?
@@ -169,15 +187,18 @@ private struct ShellView: View {
     @State private var cleaningWorker = ListingWorker()
     @State private var compareOpen = false
     @State private var sshBrowserOpen = false
+    @State private var smbConnectRequest: SMBConnectRequest?
     @State private var duplicateRequest: ExactDuplicatesRequest?
     @State private var textDiffRequest: TextDiffRequest?
     @State private var textDiffWorker = ListingWorker()
     @StateObject private var imageOverlay = ImageOverlayModel()
     @State private var openWithItem: Item?
     @State private var zipItem: Item?
+    @State private var videoItem: Item?
     @State private var finderTagSelection: FinderTagSelection?
     @State private var finderTagUndo: FinderTagUndo?
     @State private var recoveryRequest: RecoveryRequest?
+    @State private var recoveryFolder: Data?
     @State private var fileAction: FileAction?
     @State private var fileTransfer: FileTransfer?
     @State private var incomingTransfer: UUID?
@@ -227,6 +248,9 @@ private struct ShellView: View {
             .help("Review the active folder using local filenames and metadata")
             Button("Compare") { compareOpen = true }
             Button("SSH…") { sshBrowserOpen = true }
+            Button("SMB…") {
+                smbConnectRequest = SMBConnectRequest(pane: lastActive.active, generation: activeModel.generation)
+            }
             Button("Exact Duplicates…") {
                 duplicateRequest = ExactDuplicatesRequest(root: activeModel.navigation.rawPath)
             }
@@ -272,7 +296,20 @@ private struct ShellView: View {
             )
         }
         .sheet(isPresented: $sshBrowserOpen) {
-            SSHBrowserSheet()
+            SSHBrowserSheet(localFolder: activeModel.navigation.rawPath, recoveryFolder: recoveryFolder) {
+                left.reload()
+                right.reload()
+                space.sample()
+            }
+        }
+        .sheet(item: $smbConnectRequest) { request in
+            SMBConnectSheet(target: request.pane == .left ? "left" : "right") { path, host in
+                let model = request.pane == .left ? left : right
+                guard smbConnectRequest?.id == request.id, model.generation == request.generation else { return false }
+                if let host { model.openSMBMount(path, host: host) }
+                else { model.open(path) }
+                return true
+            }
         }
         .sheet(isPresented: $workspacesOpen, onDismiss: restoreSelectedWorkspace) {
             WorkspaceSheet(left: left.navigation, right: right.navigation, focus: lastActive.active) {
@@ -288,8 +325,11 @@ private struct ShellView: View {
         .sheet(item: $zipItem) { item in
             ZIPBrowserSheet(path: item.path, name: item.name)
         }
+        .sheet(item: $videoItem) { item in
+            VideoInspectionSheet(file: item.fileURL)
+        }
         .sheet(item: $recoveryRequest) { request in
-            RecoverySheet(selectedFiles: request.selectedFiles) {
+            RecoverySheet(selectedFiles: request.selectedFiles, root: $recoveryFolder) {
                 left.reload()
                 right.reload()
                 space.sample()
@@ -314,6 +354,12 @@ private struct ShellView: View {
         }
         .onChange(of: focus) { lastActive.record($0) }
         .onChange(of: pathFocus) { lastActive.record($0) }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)
+            .receive(on: DispatchQueue.main)) { notification in
+            guard let url = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+            left.clearSMBMount(url)
+            right.clearSMBMount(url)
+        }
         .onAppear {
             focus = lastActive.active
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -452,6 +498,9 @@ private struct ShellView: View {
                       onOpen: model.open,
                       onDone: { pathFocus = nil; focus = pane })
                 .padding(.horizontal, 8)
+            if let host = model.smbHost {
+                Label(host, systemImage: "network").font(.caption).padding(.horizontal, 8)
+            }
             if model.loading { ProgressView(model.waiting ? "Waiting for previous listing to stop or finish…" : "Listing incomplete — loading…").padding(8) }
             if let error = model.error { Text(error).foregroundColor(.red).textSelection(.enabled).padding(8) }
             List(model.items, selection: Binding(get: { model.selection }, set: { model.selection = $0; lastActive.record(pane); focus = pane })) { item in
@@ -472,6 +521,10 @@ private struct ShellView: View {
                     }
                     if !item.directory {
                         Button("Open With…") { openWithItem = item }
+                    }
+                    if selected.count == 1, !item.directory, String(data: item.path, encoding: .utf8) != nil,
+                       LocalVideoInspector.supports(filename: item.name) {
+                        Button("Inspect Video Details…") { videoItem = item }
                     }
                     Button("Finder Tags…") {
                         finderTagSelection = FinderTagSelection(targets: selected.map {

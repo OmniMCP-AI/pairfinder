@@ -227,7 +227,8 @@ fn directory_names(_: &File) -> io::Result<Vec<String>> {
     ))
 }
 
-pub(crate) fn private_directory_metadata(dir: &File) -> io::Result<Metadata> {
+/// Check that an open directory is owner-only and has no extended ACL on macOS.
+pub fn private_directory_metadata(dir: &File) -> io::Result<Metadata> {
     let metadata = dir.metadata()?;
     if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
         return Err(io::Error::new(

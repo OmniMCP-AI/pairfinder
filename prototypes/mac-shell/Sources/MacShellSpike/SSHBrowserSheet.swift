@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import SwiftUI
@@ -22,9 +23,21 @@ private struct SSHListing: Decodable {
 }
 
 private final class SSHBrowserModel: ObservableObject {
+    struct DownloadRequest: Encodable {
+        let directory: [UInt8]
+        let name: [UInt8]
+        let folder: [UInt8]
+        let protected: [[UInt8]]
+    }
+
+    private struct ConfirmedDownload: Encodable {
+        let download: DownloadRequest
+    }
+
     private struct Reply: Decodable {
         let listing: SSHListing?
         let error: String?
+        let transfer: String?
     }
 
     @Published private(set) var host: String?
@@ -32,6 +45,9 @@ private final class SSHBrowserModel: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var disconnecting = false
     @Published private(set) var error: String?
+    @Published private(set) var notice: String?
+    @Published private(set) var downloadStage: String?
+    var downloaded: (() -> Void)?
     private var input: FileHandle?
     private var process: Process?
     private var output = Data()
@@ -66,6 +82,7 @@ private final class SSHBrowserModel: ObservableObject {
         host = alias
         loading = true
         error = nil
+        notice = nil
         output.removeAll()
         outputPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
@@ -75,17 +92,37 @@ private final class SSHBrowserModel: ObservableObject {
     }
 
     func open(_ path: [UInt8]) {
+        send(path)
+    }
+
+    func download(_ request: DownloadRequest) {
+        guard !loading, let listing, listing.path == request.directory,
+              listing.entries.contains(where: { $0.name == request.name && $0.kind == "file" }),
+              input != nil else { return }
+        downloadStage = "Checking the SSH file and local destination…"
+        send(ConfirmedDownload(download: request))
+    }
+
+    private func send(_ request: some Encodable) {
         guard !loading, let input else { return }
         loading = true
         error = nil
+        notice = nil
         do {
-            var data = try JSONEncoder().encode(path)
+            var data = try JSONEncoder().encode(request)
             data.append(10)
             try input.write(contentsOf: data)
         } catch {
+            let wasDownloading = downloadStage != nil
+            downloadStage = nil
             disconnect()
-            self.error = "The SSH connection closed."
+            self.error = wasDownloading ? "The SSH download was interrupted." : "The SSH connection closed."
         }
+    }
+
+    func showDestinationError() {
+        notice = nil
+        error = "PairFinder couldn’t verify its protected local folders."
     }
 
     func disconnect() {
@@ -99,7 +136,13 @@ private final class SSHBrowserModel: ObservableObject {
 
     private func receive(_ bytes: Data) {
         if bytes.isEmpty {
-            if !disconnecting, error == nil { error = "The SSH connection closed." }
+            if downloadStage != nil {
+                if disconnecting { notice = "Download canceled." }
+                else if error == nil { error = "The SSH download was interrupted." }
+            } else if !disconnecting, error == nil {
+                error = "The SSH connection closed."
+            }
+            downloadStage = nil
             try? input?.close()
             input = nil
             process = nil
@@ -110,7 +153,7 @@ private final class SSHBrowserModel: ObservableObject {
             output.removeAll()
             return
         }
-        guard !disconnecting else { return }
+        guard !disconnecting || downloadStage != nil else { return }
         output.append(bytes)
         guard output.count <= 5 * 1024 * 1024 else {
             disconnect()
@@ -122,7 +165,20 @@ private final class SSHBrowserModel: ObservableObject {
             do {
                 let reply = try JSONDecoder().decode(Reply.self, from: output.prefix(upTo: newline))
                 if let listing = reply.listing { self.listing = listing }
-                error = reply.error
+                if reply.transfer == "downloading" {
+                    downloadStage = "Downloading to the selected folder…"
+                    continue
+                }
+                switch reply.transfer {
+                case "downloaded":
+                    notice = "Download complete."
+                    downloaded?()
+                case "skipped":
+                    notice = "Skipped. An item already exists at the destination."
+                default:
+                    error = reply.error
+                }
+                downloadStage = nil
                 loading = false
             } catch {
                 disconnect()
@@ -134,9 +190,20 @@ private final class SSHBrowserModel: ObservableObject {
 }
 
 struct SSHBrowserSheet: View {
+    private struct DownloadSelection {
+        let host: String
+        let directory: [UInt8]
+        let name: [UInt8]
+        let folder: [UInt8]
+    }
+
+    let localFolder: Data
+    let recoveryFolder: Data?
+    let onFileChange: () -> Void
     @Environment(\.dismiss) private var dismiss
     @StateObject private var browser = SSHBrowserModel()
     @State private var alias = ""
+    @State private var pendingDownload: DownloadSelection?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -145,9 +212,9 @@ struct SSHBrowserSheet: View {
                 Label(host, systemImage: "network")
                     .accessibilityLabel("SSH host \(host)")
                 if browser.disconnecting {
-                    ProgressView("Disconnecting…")
+                    ProgressView(browser.downloadStage == nil ? "Disconnecting…" : "Canceling download…")
                 } else if browser.loading {
-                    ProgressView(browser.listing == nil ? "Connecting to \(host)…" : "Reading directory…")
+                    ProgressView(browser.downloadStage ?? (browser.listing == nil ? "Connecting to \(host)…" : "Reading directory…"))
                 }
             } else {
                 HStack {
@@ -161,6 +228,24 @@ struct SSHBrowserSheet: View {
             if let error = browser.error {
                 Text(error).foregroundStyle(.red).textSelection(.enabled)
             }
+            if let notice = browser.notice {
+                Text(notice).foregroundStyle(.secondary)
+            }
+            if let selection = pendingDownload {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Download this file?").font(.headline)
+                    Text("From \(selection.host) · OpenSSH account configured for this host")
+                    Text(display(join(selection.directory, selection.name))).textSelection(.enabled)
+                    Text("To this Mac")
+                    Text(display(join(selection.folder, selection.name))).textSelection(.enabled)
+                    Text("PairFinder skips the download if the destination already exists.")
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Button("Back") { pendingDownload = nil }
+                        Button("Download") { confirmDownload(selection) }
+                    }
+                }
+            }
             if let listing = browser.listing {
                 HStack {
                     Text(display(listing.path)).lineLimit(1).truncationMode(.middle)
@@ -173,7 +258,7 @@ struct SSHBrowserSheet: View {
                         .disabled(listing.path == [47])
                     Button("Refresh") { browser.open(listing.path) }
                 }
-                .disabled(browser.loading)
+                .disabled(browser.loading || pendingDownload != nil)
                 if listing.entries.isEmpty {
                     Text("This directory is empty.").foregroundStyle(.secondary)
                     Spacer()
@@ -186,7 +271,15 @@ struct SSHBrowserSheet: View {
                                 Label(display(entry.name), systemImage: entry.icon).lineLimit(1)
                             }
                             .buttonStyle(.plain)
-                            .disabled(browser.loading)
+                            .disabled(browser.loading || pendingDownload != nil)
+                        } else if entry.kind == "file" {
+                            HStack {
+                                Label(display(entry.name), systemImage: entry.icon).lineLimit(1)
+                                Spacer()
+                                Button("Download…") { chooseDestination(directory: listing.path, name: entry.name) }
+                                    .accessibilityLabel("Download \(display(entry.name))")
+                            }
+                            .disabled(browser.loading || pendingDownload != nil)
                         } else {
                             Label(display(entry.name), systemImage: entry.icon).lineLimit(1)
                         }
@@ -198,15 +291,67 @@ struct SSHBrowserSheet: View {
             HStack {
                 Spacer()
                 if browser.host != nil {
-                    Button(browser.loading ? "Cancel" : "Disconnect", action: browser.disconnect)
-                        .disabled(browser.disconnecting)
+                    Button(browser.downloadStage != nil ? "Cancel Download" : (browser.loading ? "Cancel" : "Disconnect")) {
+                        pendingDownload = nil
+                        browser.disconnect()
+                    }
+                    .disabled(browser.disconnecting)
                 }
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
         .padding(16)
         .frame(minWidth: 540, minHeight: 400)
+        .onAppear { browser.downloaded = onFileChange }
+        .onChange(of: browser.host) { _ in pendingDownload = nil }
         .onDisappear(perform: browser.disconnect)
+    }
+
+    private func chooseDestination(directory: [UInt8], name: [UInt8]) {
+        guard let host = browser.host else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Choose a local download folder"
+        panel.prompt = "Review Download"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.resolvesAliases = false
+        let path = localFolder.map { CChar(bitPattern: $0) } + [0]
+        panel.directoryURL = path.withUnsafeBufferPointer { buffer in
+            buffer.baseAddress.map { URL(fileURLWithFileSystemRepresentation: $0, isDirectory: true, relativeTo: nil) }
+        }
+        panel.begin { response in
+            guard response == .OK, browser.host == host, browser.listing?.path == directory,
+                  let folder = panel.url.flatMap(pathBytes) else { return }
+            pendingDownload = DownloadSelection(host: host, directory: directory, name: name, folder: folder)
+        }
+    }
+
+    private func confirmDownload(_ selection: DownloadSelection) {
+        pendingDownload = nil
+        guard browser.host == selection.host else { return }
+        guard let journal = try? FileOperations.journalURL(),
+              let journalPath = pathBytes(journal),
+              let appPath = pathBytes(journal.deletingLastPathComponent().appendingPathComponent("PairFinder"))
+        else {
+            browser.showDestinationError()
+            return
+        }
+        var protected = [journalPath, appPath]
+        if let recoveryFolder { protected.append(Array(recoveryFolder)) }
+        browser.download(.init(directory: selection.directory, name: selection.name,
+                               folder: selection.folder, protected: protected))
+    }
+
+    private func pathBytes(_ url: URL) -> [UInt8]? {
+        url.withUnsafeFileSystemRepresentation { pointer in
+            pointer.map { Array(Data(bytes: $0, count: strlen($0))) }
+        }
+    }
+
+    private func join(_ directory: [UInt8], _ leaf: [UInt8]) -> [UInt8] {
+        directory + (directory.last == 47 ? [] : [47]) + leaf
     }
 
     private func connect() {

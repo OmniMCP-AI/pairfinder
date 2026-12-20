@@ -133,3 +133,125 @@ async fn openssh_uses_configured_identity_and_requires_a_known_host() {
     assert!(ssh_command("-oProxyCommand=anything").is_err());
     assert!(ssh_command("other@host").is_err());
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn confirmed_download_copies_the_literal_file_and_skips_a_collision() {
+    let fixture = tempfile::tempdir().unwrap();
+    let local = fixture.path().join("local");
+    std::fs::create_dir(&local).unwrap();
+    let name = b"- payload *\nline";
+    let source = fixture.path().join(OsStr::from_bytes(name));
+    let destination = local.join(OsStr::from_bytes(name));
+    let payload: Vec<u8> = (0..131_083).map(|index| (index % 113) as u8).collect();
+    std::fs::write(&source, &payload).unwrap();
+    let mut command = Command::new("/usr/libexec/sftp-server");
+    command.arg("-R").current_dir(fixture.path());
+    let mut transport = Transport::spawn(command).unwrap();
+    let results = timeout(Duration::from_secs(3), async {
+        let sftp = transport.connect().await.unwrap();
+        let listing = list(&sftp, b".").await.unwrap();
+        let request = DownloadRequest {
+            directory: listing.path.clone(),
+            name: name.to_vec(),
+            folder: local.as_os_str().as_bytes().to_vec(),
+            protected: vec![],
+        };
+        let status = confirmed_download(&sftp, Some(&listing), request).await;
+        assert_eq!(status, Ok(Transfer::Downloaded));
+        assert_eq!(std::fs::read(&destination).unwrap(), payload);
+        std::fs::remove_file(&destination).unwrap();
+        let status = download(&sftp, &listing, name, &local, &[], || {
+            std::fs::write(&destination, b"existing local file")
+        })
+        .await;
+        assert_eq!(status, Ok(Transfer::Skipped));
+    })
+    .await;
+    transport.stop().await;
+    results.expect("local transfer should finish promptly");
+    assert_eq!(std::fs::read(&source).unwrap(), payload);
+    assert_eq!(std::fs::read(&destination).unwrap(), b"existing local file");
+    assert_eq!(std::fs::read_dir(local).unwrap().count(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn rejects_a_remote_row_replaced_by_a_symlink_and_a_protected_folder() {
+    let fixture = tempfile::tempdir().unwrap();
+    let local = fixture.path().join("local");
+    let protected = local.join("private");
+    std::fs::create_dir_all(&protected).unwrap();
+    let source = fixture.path().join("source");
+    std::fs::write(&source, "original").unwrap();
+    let mut command = Command::new("/usr/libexec/sftp-server");
+    command.arg("-R").current_dir(fixture.path());
+    let mut transport = Transport::spawn(command).unwrap();
+    let results = timeout(Duration::from_secs(3), async {
+        let sftp = transport.connect().await.unwrap();
+        let listing = list(&sftp, b".").await.unwrap();
+        let status = download(
+            &sftp,
+            &listing,
+            b"source",
+            &protected,
+            &[&protected],
+            || Ok(()),
+        )
+        .await;
+        assert_eq!(status, Err("The local destination is protected."));
+        std::fs::rename(&source, fixture.path().join("original")).unwrap();
+        std::os::unix::fs::symlink("original", &source).unwrap();
+        let status = download(&sftp, &listing, b"source", &local, &[], || Ok(())).await;
+        assert_eq!(
+            status,
+            Err("The SSH file changed or is no longer a regular file.")
+        );
+    })
+    .await;
+    transport.stop().await;
+    results.expect("local transfer checks should finish promptly");
+    assert!(!local.join("source").exists());
+    assert_eq!(std::fs::read_dir(&protected).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read(fixture.path().join("original")).unwrap(),
+        b"original"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn cancelling_the_stalled_download_removes_its_stage_and_preserves_source() {
+    let fixture = tempfile::tempdir().unwrap();
+    let local = fixture.path().join("local");
+    std::fs::create_dir(&local).unwrap();
+    let source = fixture.path().join("source");
+    std::fs::write(&source, "payload").unwrap();
+    let mut command = Command::new("/usr/libexec/sftp-server");
+    command.arg("-R").current_dir(fixture.path());
+    let mut transport = Transport::spawn(command).unwrap();
+    let pid = transport.group;
+
+    let results = timeout(Duration::from_secs(3), async {
+        let sftp = transport.connect().await.unwrap();
+        let listing = list(&sftp, b".").await.unwrap();
+        let (started, staged) = oneshot::channel();
+        let operation = download(&sftp, &listing, b"source", &local, &[], || {
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+            let _ = started.send(());
+            Ok(())
+        });
+        // The session similarly drops the transfer future when SSH or the browser closes.
+        tokio::select! {
+            _ = staged => {}
+            result = operation => panic!("stalled transfer completed: {result:?}"),
+        }
+    })
+    .await;
+    transport.stop().await;
+    results.expect("local transfer should reach the staging phase promptly");
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    assert_eq!(std::fs::read_dir(&local).unwrap().count(), 0);
+    assert_eq!(std::fs::read(source).unwrap(), b"payload");
+}

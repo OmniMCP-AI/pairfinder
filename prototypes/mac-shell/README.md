@@ -65,6 +65,16 @@ Right-click a row to open it, choose a compatible macOS application for a file,
 reveal the item in Finder, or open the system share menu. The app chooser
 queries Launch Services and leaves the system default unchanged.
 
+Choose **Inspect Video Details…** from an MP4, M4V or MOV row. The sheet shows
+the chosen executable and why it was selected. Choose **Inspect** to read
+duration and resolution from the local clip. PairFinder searches `PATH`
+and standard package-manager paths for `ffprobe`. The macOS Spotlight command
+`mdls` can supply those properties for indexed files. Choose a preferred tool
+or **Unix tools only** to exclude Spotlight. If an explicit preference cannot
+be used, select an available alternative in the sheet. Inspection requires a
+downloaded file on a local volume and times out after five seconds.
+Installation is managed outside PairFinder.
+
 Choose **Browse ZIP Contents…** from a ZIP file's row menu to see member
 paths, sizes and modification times. Select a member and choose **Preview Text**
 to read an unencrypted UTF-8 text file up to 128 KiB using stored or Deflate
@@ -133,13 +143,44 @@ one tree per request and streams results. Comparing historical scans to
 attribute growth to subtrees is still open.
 
 Choose **SSH…**, enter an existing OpenSSH host alias and choose **Connect**.
-The read-only browser starts in the remote login directory. Select a folder to
-open it, or use **Up** and **Refresh**. The alias stays visible while connected.
-OpenSSH uses the configured identity, agent and known-hosts files. The host key
-must already be trusted and authentication must work without a prompt. Use
-**Cancel** to stop a connection or listing in progress. **Disconnect** and
-closing the sheet also stop the SSH session. Copies in either direction require
-further work. Set `PAIRFINDER_SFTP` to use a custom adapter path.
+The browser starts in the remote login directory. Select a folder to open it, or
+use **Up** and **Refresh**. OpenSSH uses the configured account, identity, agent
+and known-hosts files. The host key must already be trusted and authentication
+must work without a prompt.
+
+Choose **Download…** beside a regular file, pick a local folder and review the
+remote path and local destination before choosing **Download**. The picker starts
+in the active local pane. PairFinder stages the file on the destination volume
+and skips any existing item at the destination, including one that appears
+during the copy. Publication requires a filesystem that supports hard links.
+**Cancel Download** ends the SSH connection. Cancellation and disconnect before
+publication discard the stage and preserve the source. For an ordinary local
+folder, an abrupt process kill can leave a hidden owner-only
+`.pairfinder-download-*` staging directory. Keep the selected folder and its
+ancestors under your control during the download.
+
+Use a trusted, consistent SFTP server and a stable source path. PairFinder checks
+the regular-file type and available metadata at listing, on the opened handle
+and on the pathname before publication, then checks the byte count. SFTP v3
+exposes neither a no-follow open flag nor stable inode identity, so a live path
+can change between those operations and a same-metadata replacement or edit can
+go undetected. See the [SFTP v3 protocol draft](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-02).
+Set `PAIRFINDER_SFTP` to use a custom adapter path.
+
+Choose **SMB…**, enter an address like `smb://server/share`, then choose
+**Connect**. Enter account details in the macOS sign-in prompt if it appears.
+Use **Cancel** to stop a pending connection. PairFinder opens the mounted share
+in the pane selected when you opened the dialog. For a share already mounted
+through macOS, you can also open it using **Volumes**.
+
+The mounted path is browsed on demand. Press Space on a selected file to
+preview it. Open a local folder in the other pane and choose **Copy to Other
+Pane…** to copy a regular file there. PairFinder shows when a copy is running
+and reports the outcome. Use Finder to eject a mounted share.
+If a share becomes unavailable, use **Refresh** after reconnecting or navigate
+back to another folder. The SMB fixture checks addresses and mount outcomes
+without connecting to a server. Authentication, permission changes, disconnects
+during copy, and previews on a real share still require a macOS test with a NAS.
 
 Choose **Exact Duplicates…** to scan the active pane’s local folder and
 subfolders. The scan groups files by size and sampled content, then compares
