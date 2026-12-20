@@ -131,7 +131,7 @@ impl ReviewedRenames {
             )
         {
             return Err(failure(
-                "Approval must match the reviewed rename destinations.",
+                "Approval must match the reviewed move destinations.",
             ));
         }
         self.batch.check_reviewed_moves(journal)?;
@@ -378,41 +378,70 @@ impl Plan {
 
     /// Prepare filename edits for selected moves without creating folders or changing files.
     pub fn review_renames(
-        mut self,
+        self,
         renames: Vec<(usize, String)>,
+        journal: &Path,
+    ) -> io::Result<ReviewedRenames> {
+        let moves = renames
+            .into_iter()
+            .map(|(id, filename)| {
+                let step = self.moves.get(id).ok_or_else(|| failure("Select a reviewed move."))?;
+                if !valid_edited_filename(&filename, name(&step.destination)) {
+                    return Err(failure(
+                        "Enter a different filename without separators or a leading dot (up to 255 bytes).",
+                    ));
+                }
+                let mut destination = parent(&step.destination).to_vec();
+                destination.push(filename);
+                Ok((id, destination))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        self.review_destinations(moves, journal)
+    }
+
+    /// Preview exactly the selected moves, including those whose destinations stayed the same.
+    pub fn review_destinations(
+        mut self,
+        moves: Vec<(usize, Relative)>,
         journal: &Path,
     ) -> io::Result<ReviewedRenames> {
         if self.root.to_str().is_none() {
             return Err(failure(
-                "The full rename destination cannot be shown as UTF-8.",
+                "The full move destination cannot be shown as UTF-8.",
             ));
         }
-        if renames.is_empty() || renames.len() > MAX_SELECTED {
-            return Err(failure(
-                "Select between 1 and 100 reviewed moves to rename.",
-            ));
+        if moves.is_empty() || moves.len() > MAX_SELECTED {
+            return Err(failure("Select between 1 and 100 reviewed moves."));
         }
         let mut selected = BTreeSet::new();
-        for (id, filename) in renames {
+        for (id, destination) in moves {
             let step = self
                 .moves
                 .get_mut(id)
                 .filter(|step| step.id == id && selected.insert(id))
-                .ok_or_else(|| failure("Select each reviewed move to rename exactly once."))?;
-            if !valid_edited_filename(&filename, name(&step.destination)) {
+                .ok_or_else(|| failure("Select each reviewed move exactly once."))?;
+            if !valid(&destination)
+                || (name(&destination) != name(&step.destination)
+                    && !valid_edited_component(name(&destination)))
+                || (parent(&destination) != parent(&step.destination)
+                    && !parent(&destination)
+                        .iter()
+                        .all(|name| valid_edited_component(name)))
+            {
                 return Err(failure(
-                    "Enter a different filename without separators or a leading dot (up to 255 bytes).",
+                    "Enter relative folder and file names without leading dots or unsupported characters (up to 255 bytes each).",
                 ));
             }
-            *step.destination.last_mut().unwrap() = filename;
-            if is_excluded(
-                &step.destination.iter().collect::<PathBuf>(),
-                &self.exclusions,
-            ) {
-                return Err(failure(
-                    "The rename destination was left out of this review.",
-                ));
+            let relative = destination.iter().collect::<PathBuf>();
+            if is_excluded(&relative, &self.exclusions) {
+                return Err(failure("The move destination was left out of this review."));
             }
+            protect(&self.root.join(relative), journal)?;
+            step.creates = prefixes(&destination)
+                .filter(|path| !self.folders.contains_key(*path))
+                .map(<[String]>::to_vec)
+                .collect();
+            step.destination = destination;
         }
         let batch = self.prepare_batch(&selected)?;
         batch.check_reviewed_moves(journal)?;
@@ -603,23 +632,25 @@ fn prefixes(path: &[String]) -> impl Iterator<Item = &[String]> {
 }
 
 fn valid(path: &[String]) -> bool {
-    !path.is_empty()
-        && path.iter().all(|name| {
-            !name.is_empty()
-                && name != "."
-                && name != ".."
-                && !name.starts_with('.')
-                && !name.contains(['/', '\0'])
-                && !name.chars().any(char::is_control)
-        })
+    !path.is_empty() && path.iter().all(|name| valid_component(name))
+}
+
+fn valid_component(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains(['/', '\0'])
+        && !name.chars().any(char::is_control)
+}
+
+fn valid_edited_component(component: &str) -> bool {
+    !component.trim().is_empty()
+        && component.len() <= 255
+        && !component.contains(['\\', ':'])
+        && valid_component(component)
 }
 
 fn valid_edited_filename(filename: &str, original: &str) -> bool {
-    filename != original
-        && !filename.trim().is_empty()
-        && filename.len() <= 255
-        && !filename.contains(['\\', ':'])
-        && valid(&[filename.to_owned()])
+    filename != original && valid_edited_component(filename)
 }
 
 fn protect(root: &Path, journal: &Path) -> io::Result<()> {
@@ -857,11 +888,15 @@ impl Batch {
 
     fn check_reviewed_moves(&self, journal: &Path) -> io::Result<()> {
         protect(&self.root(), journal)?;
-        let folders: BTreeSet<_> = self
-            .directories
-            .iter()
-            .map(|dir| folded(&dir.path))
-            .collect();
+        let mut folders = BTreeSet::new();
+        let mut new_folders = BTreeSet::new();
+        for dir in &self.directories {
+            let key = folded(&dir.path);
+            if dir.created && !new_folders.insert(key.clone()) {
+                return Err(failure("Reviewed moves have conflicting folder names."));
+            }
+            folders.insert(key);
+        }
         let mut destinations = BTreeSet::new();
         for step in &self.steps {
             let Action::Move {

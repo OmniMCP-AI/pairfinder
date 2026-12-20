@@ -118,16 +118,16 @@ func fixture() throws {
     try reject(uncertainPreview, "Preview accepted a replacement at the reviewed root path.")
 }
 
-func reviewedRenames(includeDelivery: Bool) throws {
+func reviewedDestinations(includeDelivery: Bool) throws {
     let files = FileManager.default
-    let directory = files.temporaryDirectory.appendingPathComponent("cleaning-rename-\(UUID())", isDirectory: true)
+    let directory = files.temporaryDirectory.appendingPathComponent("cleaning-destination-\(UUID())", isDirectory: true)
     let root = directory.appendingPathComponent("original", isDirectory: true)
     let journal = directory.appendingPathComponent("journal", isDirectory: true)
     try files.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? files.removeItem(at: directory) }
-    var edits = [(source: "Acme proposal.docx", filename: "Editable master.docx", contents: Data("editable original".utf8))]
+    var edits = [(source: "Acme proposal.docx", destination: ["Acme", "Masters", "Editable master.docx"], contents: Data("editable original".utf8))]
     if includeDelivery {
-        edits.append(("Acme approved delivery.zip", "Approved delivery.zip", Data("original delivery".utf8)))
+        edits.append(("Acme approved delivery.zip", ["Acme", "Acme approved delivery.zip"], Data("original delivery".utf8)))
     }
     for edit in edits { try edit.contents.write(to: root.appendingPathComponent(edit.source)) }
     let signed = root.appendingPathComponent("Acme signed.pdf")
@@ -167,20 +167,20 @@ func reviewedRenames(includeDelivery: Bool) throws {
     }
 
     let report = try readMessage(CleaningReport.self)
-    let renames = try edits.map { edit -> CleaningRenameRequest.Rename in
+    let moves = try edits.map { edit -> CleaningDestinationRequest.Move in
         guard let move = report.plan?.moves.first(where: { $0.source == [edit.source] }) else {
             throw CocoaError(.fileReadUnknown)
         }
-        return .init(id: move.id, filename: edit.filename)
+        return .init(id: move.id, destination: edit.destination)
     }
-    let request = CleaningRenameRequest(renames: renames)
+    let request = CleaningDestinationRequest(moves: moves)
     try input.write(contentsOf: request.message())
-    let revised = try readMessage(CleaningRenamePreview.self)
-    try check(Set(revised.moves.map(\.destination)) == Set(edits.map { ["Acme", $0.filename] }),
+    let revised = try readMessage(CleaningDestinationPreview.self)
+    try check(Set(revised.proposedMoves.map(\.destination)) == Set(edits.map(\.destination)),
               "Review did not return the edited paths.")
     try check(!files.fileExists(atPath: journal.path) && edits.allSatisfy {
         files.fileExists(atPath: root.appendingPathComponent($0.source).path)
-    }, "Reviewing renames must leave files and journal untouched.")
+    }, "Reviewing destinations must leave files and journal untouched.")
 
     try input.write(contentsOf: JSONEncoder().encode(revised.selection))
     try input.close()
@@ -188,7 +188,7 @@ func reviewedRenames(includeDelivery: Bool) throws {
     waitFor { completion != nil }
     try check(try completion?.get() != nil, "Approval did not complete.")
     for edit in edits {
-        try check(try Data(contentsOf: root.appendingPathComponent("Acme/\(edit.filename)")) == edit.contents,
+        try check(try Data(contentsOf: root.appendingPathComponent(edit.destination.joined(separator: "/"))) == edit.contents,
                   "Approval did not move the original bytes to the reviewed destination.")
     }
     try check(try Data(contentsOf: signed) == signedContents, "Approval changed the deselected signed record.")
@@ -196,9 +196,9 @@ func reviewedRenames(includeDelivery: Bool) throws {
 
 do {
     try fixture()
-    try reviewedRenames(includeDelivery: false)
-    try reviewedRenames(includeDelivery: true)
-    print("Spring Cleaning original preview, Cold Storage selection and reviewed rename validation passed")
+    try reviewedDestinations(includeDelivery: false)
+    try reviewedDestinations(includeDelivery: true)
+    print("Spring Cleaning original preview, Cold Storage selection and reviewed destination validation passed")
 } catch {
     FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
     exit(1)

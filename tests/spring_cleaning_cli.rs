@@ -324,6 +324,20 @@ impl NativeReview {
         .unwrap();
     }
 
+    fn request_destinations(&mut self, moves: &[(&Value, Value)]) {
+        use std::io::Write;
+        let moves: Vec<_> = moves
+            .iter()
+            .map(|(id, destination)| serde_json::json!({"id": id, "destination": destination}))
+            .collect();
+        writeln!(
+            self.child.stdin.as_mut().unwrap(),
+            "{}",
+            serde_json::json!({"moves": moves})
+        )
+        .unwrap();
+    }
+
     fn next_message(&mut self) -> Value {
         use std::io::BufRead;
         let mut result = String::new();
@@ -822,6 +836,172 @@ fn handoff_move_ids(review: &NativeReview) -> (Value, Value) {
             .clone()
     };
     (id("Acme approved delivery.zip"), id("Acme proposal.docx"))
+}
+
+#[test]
+fn reviews_an_edited_draft_folder_and_unchanged_move_then_undoes_the_batch() {
+    let (_fixture, root, journal) = approval_fixture();
+    let draft = "Acme draft 2.docx";
+    fs::create_dir(root.join("Acme")).unwrap();
+    fs::write(root.join(draft), b"draft").unwrap();
+    fs::write(root.join("scan-017.pdf"), b"ambiguous").unwrap();
+    let mut review = NativeReview::open(&root, &journal);
+    let move_id = |name| {
+        review
+            .moves()
+            .iter()
+            .find(|item| item["source"] == serde_json::json!([name]))
+            .unwrap()["id"]
+            .clone()
+    };
+    let draft_id = move_id(draft);
+    let editable_id = move_id("Acme proposal.docx");
+    let destinations = serde_json::json!([
+        ["Acme", "New Drafts", draft],
+        ["Acme", "Acme proposal.docx"]
+    ]);
+    review.request_destinations(&[
+        (&draft_id, destinations[0].clone()),
+        (&editable_id, destinations[1].clone()),
+    ]);
+    let revised = review.next_message();
+    assert_eq!(revised["proposed_moves"][0]["destination"], destinations[0]);
+    assert_eq!(
+        revised["proposed_moves"][0]["creates"],
+        serde_json::json!([["Acme", "New Drafts"]])
+    );
+    assert_eq!(revised["proposed_moves"][1]["destination"], destinations[1]);
+    assert!(!journal.exists());
+    assert!(!root.join("Acme/New Drafts").exists());
+    assert_eq!(fs::read(root.join(draft)).unwrap(), b"draft");
+
+    review.approve_renames(&revised["id"], &[&draft_id, &editable_id], &destinations);
+    let batch = review.result();
+    assert_eq!(batch["steps"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        fs::read(root.join("Acme/New Drafts").join(draft)).unwrap(),
+        b"draft"
+    );
+    assert_eq!(
+        fs::read(root.join("Acme/Acme proposal.docx")).unwrap(),
+        b"proposal"
+    );
+    assert_eq!(fs::read(root.join("scan-017.pdf")).unwrap(), b"ambiguous");
+    assert!(!root.join("Drafts").exists());
+
+    cleaning_history(&journal, batch["id"].as_str());
+    assert_eq!(fs::read(root.join(draft)).unwrap(), b"draft");
+    assert_eq!(
+        fs::read(root.join("Acme proposal.docx")).unwrap(),
+        b"proposal"
+    );
+    assert_eq!(fs::read(root.join("scan-017.pdf")).unwrap(), b"ambiguous");
+    assert_eq!(fs::read_dir(root.join("Acme")).unwrap().count(), 0);
+}
+
+#[test]
+fn refuses_unsafe_destination_folders_before_preview() {
+    let (fixture, root, journal) = approval_fixture();
+    fs::create_dir(root.join("Excluded")).unwrap();
+    fs::create_dir(root.join("Occupied")).unwrap();
+    fs::write(root.join("Occupied/master.docx"), b"existing").unwrap();
+    symlink(fixture.path(), root.join("Outside")).unwrap();
+
+    for component in [
+        "..",
+        ".",
+        "",
+        "Name/child",
+        "/Absolute",
+        "Hidden\\name",
+        ".Trash",
+        "Excluded",
+        "Occupied",
+        "Outside",
+    ] {
+        let mut review = NativeReview::open_with_flags(&root, &journal, &["--exclude", "excluded"]);
+        let id = review.moves()[0]["id"].clone();
+        review.request_destinations(&[(&id, serde_json::json!([component, "master.docx"]))]);
+        // A validated edit responds before stdin closes. An invalid edit exits without a preview.
+        let mut output = String::new();
+        std::io::BufRead::read_line(&mut review.output, &mut output).unwrap();
+        assert!(output.is_empty(), "{component:?}");
+        assert!(!review.child.wait().unwrap().success(), "{component:?}");
+    }
+    assert!(!journal.exists());
+    assert!(!fixture.path().join("master.docx").exists());
+    assert_eq!(
+        fs::read(root.join("Occupied/master.docx")).unwrap(),
+        b"existing"
+    );
+    assert_eq!(
+        fs::read(root.join("Acme proposal.docx")).unwrap(),
+        b"proposal"
+    );
+}
+
+#[test]
+fn edited_destination_folders_require_exact_approval_and_reviewed_parents() {
+    let (fixture, root, journal) = approval_fixture();
+    let folder = root.join("Masters");
+    fs::create_dir(&folder).unwrap();
+    let destination = serde_json::json!(["Masters", "master.docx"]);
+    for change in [
+        "different folder",
+        "replaced parent",
+        "occupied destination",
+    ] {
+        let mut review = NativeReview::open(&root, &journal);
+        let id = review.moves()[0]["id"].clone();
+        review.request_destinations(&[(&id, destination.clone())]);
+        let revised = review.next_message();
+        let mut approval = serde_json::json!([destination]);
+        match change {
+            "different folder" => approval[0][0] = "Somewhere Else".into(),
+            "replaced parent" => {
+                fs::rename(&folder, root.join("Previous")).unwrap();
+                symlink(fixture.path(), &folder).unwrap();
+            }
+            _ => fs::write(folder.join("master.docx"), b"new arrival").unwrap(),
+        }
+        review.approve_renames(&revised["id"], &[&id], &approval);
+        assert!(!review.child.wait().unwrap().success(), "{change}");
+        assert!(!journal.exists(), "{change}");
+        assert_eq!(
+            fs::read(root.join("Acme proposal.docx")).unwrap(),
+            b"proposal"
+        );
+        if change == "replaced parent" {
+            fs::remove_file(&folder).unwrap();
+            fs::rename(root.join("Previous"), &folder).unwrap();
+            assert!(!fixture.path().join("master.docx").exists());
+        }
+    }
+    assert_eq!(
+        fs::read(folder.join("master.docx")).unwrap(),
+        b"new arrival"
+    );
+}
+
+#[test]
+fn edited_folders_cannot_conflict_with_other_selected_paths() {
+    let (_fixture, root, journal) = approval_fixture();
+    fs::write(root.join("Acme approved delivery.zip"), b"delivery").unwrap();
+    let first = serde_json::json!(["Acme", "Approved"]);
+    for second in [
+        serde_json::json!(["Acme", "Approved"]),
+        serde_json::json!(["Acme", "approved", "Master.docx"]),
+    ] {
+        let mut review = NativeReview::open(&root, &journal);
+        let (delivery, editable) = handoff_move_ids(&review);
+        review.request_destinations(&[(&delivery, first.clone()), (&editable, second)]);
+        let mut output = String::new();
+        std::io::BufRead::read_line(&mut review.output, &mut output).unwrap();
+        assert!(output.is_empty());
+        assert!(!review.child.wait().unwrap().success());
+    }
+    assert!(!journal.exists());
+    assert!(!root.join("Acme").exists());
 }
 
 #[test]
