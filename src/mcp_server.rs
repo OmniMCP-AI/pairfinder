@@ -369,7 +369,9 @@ impl Server {
             .clone()
             .try_acquire_owned()
             .map_err(|_| "server busy")?;
-        let token = ctx.ct.clone();
+        let token = ctx.ct.child_token();
+        // The transport can drop a handler without sending a cancellation request.
+        let _cancel_worker_on_drop = token.clone().drop_guard();
         let worker = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             if token.is_cancelled() {
@@ -396,5 +398,52 @@ fn render(result: Result<String, String>) -> CallToolResult {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rmcp::{model::RequestId, ServiceExt};
+    use std::time::{Duration, Instant};
+    use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn dropping_the_handler_stops_its_worker() {
+        let server = Server::with_capacity(Arc::new(Access::default()), 1);
+        let (server_io, client_io) = tokio::io::duplex(8192);
+        let serve = tokio::spawn(server.clone().serve(server_io));
+        let client = ().serve(client_io).await.unwrap();
+        let running = serve.await.unwrap().unwrap();
+        let ctx = RequestContext::new(RequestId::Number(1), running.peer().clone());
+        let parent_token = ctx.ct.clone();
+        let (started_tx, started_rx) = oneshot::channel();
+        let (stopped_tx, stopped_rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            server
+                .worker(&ctx, move |stopped| {
+                    started_tx.send(()).unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !stopped() && Instant::now() < deadline {
+                        std::thread::park_timeout(Duration::from_millis(5));
+                    }
+                    let _ = stopped_tx.send(stopped());
+                    Ok(())
+                })
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), started_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!parent_token.is_cancelled());
+        assert!(tokio::time::timeout(Duration::from_secs(6), stopped_rx)
+            .await
+            .unwrap()
+            .unwrap());
+        client.cancel().await.unwrap();
+        running.cancel().await.unwrap();
     }
 }
