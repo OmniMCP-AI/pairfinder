@@ -105,8 +105,10 @@ struct TeachInterfaceSheet: View {
     @State private var request = ""
     @State private var draftLabel: String?
     @State private var unsupportedRequest = false
+    @State private var importing = false
     @State private var exporting = false
-    @State private var exportError: String?
+    @State private var exportDocument: InterfaceFeatureDocument?
+    @State private var fileError: String?
 
     private var description: String { request.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -127,6 +129,7 @@ struct TeachInterfaceSheet: View {
                                 preferences.rollbackSelectionDuration()
                             }
                             .disabled(!preferences.canRollBackSelectionDuration)
+                            Button("Export Field…") { exportField(field.label) }
                             Button("Remove", role: .destructive) {
                                 draftLabel = nil
                                 preferences.removeSelectionDuration()
@@ -150,14 +153,20 @@ struct TeachInterfaceSheet: View {
                             if draftLabel != nil, let field = preferences.selectionDurationField { draftLabel = field.label }
                         }
                         .disabled(description.isEmpty)
-                        Button("Export Request…") { exporting = true }
-                            .disabled(description.isEmpty)
+                        Button("Import Field…") {
+                            fileError = nil
+                            importing = true
+                        }
+                        Button("Export Request…") {
+                            export(Data(description.utf8), as: .plainText)
+                        }
+                        .disabled(description.isEmpty)
                     }
                     if unsupportedRequest {
                         Text("This version can add a status field that totals video duration. Export your request to share another feature idea.")
                             .foregroundStyle(.secondary)
                     }
-                    if let exportError { Text(exportError).foregroundStyle(.red) }
+                    if let fileError { Text(fileError).foregroundStyle(.red) }
                 }
                 if let draftLabel {
                     let label = draftLabel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -187,27 +196,67 @@ struct TeachInterfaceSheet: View {
         }
         .padding()
         .frame(width: 650, height: 480)
-        .fileExporter(isPresented: $exporting, document: InterfaceFeatureRequest(text: description),
-                      contentType: .plainText, defaultFilename: "PairFinder Feature Request") { result in
-            if case .failure(let error) = result { exportError = error.localizedDescription }
-            else { exportError = nil }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json], onCompletion: importField)
+        .fileExporter(isPresented: $exporting, document: exportDocument, contentType: exportDocument?.contentType ?? .plainText,
+                      defaultFilename: exportDocument?.contentType == .json ? "PairFinder Status Field" : "PairFinder Feature Request") { result in
+            if case .failure(let error) = result { fileError = error.localizedDescription }
         }
+    }
+
+    private func importField(_ result: Result<URL, Error>) {
+        do {
+            let url = try result.get()
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            let data = try file.read(upToCount: SelectionDurationDefinition.maximumFileSize + 1) ?? Data()
+            let definition = try SelectionDurationDefinition(data: data)
+            draftLabel = definition.label
+            unsupportedRequest = false
+        } catch {
+            fileError = error.localizedDescription
+        }
+    }
+
+    private func exportField(_ label: String) {
+        guard let definition = SelectionDurationDefinition(label: label) else {
+            fileError = "Edit the status field's display name before exporting it."
+            return
+        }
+        do {
+            export(try definition.encoded(), as: .json)
+        } catch {
+            fileError = error.localizedDescription
+        }
+    }
+
+    private func export(_ data: Data, as contentType: UTType) {
+        fileError = nil
+        exportDocument = InterfaceFeatureDocument(data: data, contentType: contentType)
+        exporting = true
     }
 }
 
-private struct InterfaceFeatureRequest: FileDocument {
-    static let readableContentTypes = [UTType.plainText]
-    var text: String
+private struct InterfaceFeatureDocument: FileDocument {
+    static let readableContentTypes = [UTType.plainText, .json]
+    let data: Data
+    let contentType: UTType
 
-    init(text: String) { self.text = text }
+    init(data: Data, contentType: UTType) {
+        self.data = data
+        self.contentType = contentType
+    }
 
     init(configuration: ReadConfiguration) throws {
-        guard let data = configuration.file.regularFileContents, let text = String(data: data, encoding: .utf8)
-        else { throw CocoaError(.fileReadCorruptFile) }
-        self.text = text
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        self.init(data: data, contentType: configuration.contentType)
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: Data(text.utf8))
+        FileWrapper(regularFileWithContents: data)
     }
 }
