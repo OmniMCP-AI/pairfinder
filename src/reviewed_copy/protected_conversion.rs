@@ -1,0 +1,546 @@
+//! One local conversion: UTF-8 plain text to RTF using macOS textutil.
+
+use super::{
+    directory_flags, identity, open_directory, require_missing, CopyConfirmation, DirectoryPath,
+    FileState, Stage,
+};
+use rustix::fd::{AsRawFd, OwnedFd};
+use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RenameFlags};
+use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{self, Read, Seek, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const UTILITY: &str = "/usr/bin/textutil";
+const SANDBOX: &str = "/usr/bin/sandbox-exec";
+const MAX_INPUT: u64 = 2 * 1024 * 1024;
+const MAX_OUTPUT: u64 = 32 * 1024 * 1024;
+// The output is the only writable file descriptor and is opened by PairFinder.
+// The staged input gets a literal read permission. Allow macOS libraries and
+// fonts while overriding system.sb's filesystem, XPC and network permissions.
+const PROFILE: &str = r#"
+(version 1)
+(deny default)
+(import "system.sb")
+(deny file*)
+(deny file-test-existence)
+(deny process-fork)
+(deny process-exec*)
+(deny network*)
+(deny mach-lookup)
+(allow process-exec (literal "/usr/bin/textutil"))
+(allow file-read-metadata file-test-existence (path-ancestors (param "INPUT")))
+(allow file-read* file-test-existence
+    (subpath "/System/Library") (subpath "/usr/lib") (subpath "/usr/share")
+    (literal "/usr/bin/textutil") (literal "/dev/null") (literal (param "INPUT")))
+"#;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtectedConversion {
+    source: DirectoryPath,
+    source_name: String,
+    file: FileState,
+    destination: DirectoryPath,
+    output_name: String,
+    points: u8,
+    stage_id: u64,
+}
+
+impl ProtectedConversion {
+    /// Capture a no-write preview. The caller must authorize both paths.
+    pub fn preview(source: &Path, output: &Path, points: u8) -> io::Result<(Self, String)> {
+        require_utility(Path::new(UTILITY))?;
+        require_utility(Path::new(SANDBOX))?;
+        let source_name = path_name(source, "txt")?.to_owned();
+        let output_name = path_name(output, "rtf")?.to_owned();
+        validate_points(points)?;
+        let (source, from) = capture_parent(source.parent().unwrap())?;
+        let (destination, to) = capture_parent(output.parent().unwrap())?;
+        require_missing(&to, output_name.as_ref())?;
+        let (input, file) = open_source(&from, source_name.as_ref())?;
+        let text = read_source(input, &file)?;
+        let mut characters = text.chars();
+        let mut sample: String = characters.by_ref().take(360).collect();
+        if characters.next().is_some() {
+            sample.push('…');
+        }
+        let stage_id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos() as u64;
+        Ok((
+            Self {
+                source,
+                source_name,
+                file,
+                destination,
+                output_name,
+                points,
+                stage_id,
+            },
+            sample,
+        ))
+    }
+
+    pub fn paths(&self) -> io::Result<(PathBuf, PathBuf)> {
+        validate_name(&self.source_name, "txt")?;
+        validate_name(&self.output_name, "rtf")?;
+        validate_points(self.points)?;
+        Ok((
+            self.source.root_path().join(&self.source_name),
+            self.destination.root_path().join(&self.output_name),
+        ))
+    }
+
+    /// Literal argv of the one utility. The runner redirects stdout privately.
+    pub fn argv(&self) -> io::Result<Vec<String>> {
+        self.paths()?;
+        let input = self.stage_input()?;
+        Ok([
+            UTILITY,
+            "-convert",
+            "rtf",
+            "-format",
+            "txt",
+            "-inputencoding",
+            "UTF-8",
+            "-font",
+            "Helvetica",
+            "-fontsize",
+            &self.points.to_string(),
+            "-strip",
+            "-stdout",
+            "--",
+            &input,
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect())
+    }
+
+    /// Apply an explicitly approved preview. The caller must reauthorize both paths.
+    pub fn apply(&self, cancelled: impl Fn() -> bool) -> io::Result<CopyConfirmation> {
+        self.apply_with_utility(Path::new(UTILITY), cancelled)
+    }
+
+    fn apply_with_utility(
+        &self,
+        utility: &Path,
+        cancelled: impl Fn() -> bool,
+    ) -> io::Result<CopyConfirmation> {
+        check_cancelled(&cancelled)?;
+        require_utility(utility)?;
+        require_utility(Path::new(SANDBOX))?;
+        let argv = self.argv()?;
+        let source_name = Path::new(&self.source_name);
+        let output_name = Path::new(&self.output_name);
+        let from = self.source.open_parent(source_name)?;
+        let to = self.destination.open_parent(output_name)?;
+        require_missing(&to, output_name.as_os_str())?;
+        let (input, observed) = open_source(&from, source_name.as_os_str())?;
+        if observed != self.file {
+            return Err(io::Error::other(
+                "Source changed after preview. Review it again.",
+            ));
+        }
+        let text = read_source(input, &observed)?;
+        check_cancelled(&cancelled)?;
+
+        let stage = Stage::create(&to, self.stage_name().into())?;
+        let stage = ConversionStage {
+            dir: stage,
+            input: source_name.as_os_str(),
+        };
+        crate::recovery::private_directory_metadata(&File::from(stage.dir.directory.try_clone()?))?;
+        let mut staged = create_file(&stage.dir.directory, stage.input)?;
+        staged.write_all(text.as_bytes())?;
+        let mut output = create_file(&stage.dir.directory, OsStr::new("data"))?;
+        self.destination.open_parent(output_name)?;
+        stage.recheck()?;
+        execute(&argv, output.try_clone()?, &cancelled)?;
+        stage.recheck()?;
+        let mut header = [0; 5];
+        output.rewind()?;
+        if output.read_exact(&mut header).is_err() || &header != b"{\\rtf" {
+            return Err(io::Error::other("Text conversion did not produce RTF."));
+        }
+        output.sync_all()?;
+        let staged_state = FileState::from(fs::fstat(&output)?);
+        if FileState::from(fs::statat(
+            &stage.dir.directory,
+            "data",
+            AtFlags::SYMLINK_NOFOLLOW,
+        )?) != staged_state
+        {
+            return Err(io::Error::other(
+                "Staged output changed before publication.",
+            ));
+        }
+        self.source.open_parent(source_name)?;
+        self.destination.open_parent(output_name)?;
+        if FileState::from(fs::statat(&from, source_name, AtFlags::SYMLINK_NOFOLLOW)?) != self.file
+        {
+            return Err(io::Error::other(
+                "Source changed during conversion. Review it again.",
+            ));
+        }
+        check_cancelled(&cancelled)?;
+        fs::renameat_with(
+            &stage.dir.directory,
+            "data",
+            &to,
+            output_name,
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(|error| {
+            if error == rustix::io::Errno::EXIST {
+                io::Error::new(io::ErrorKind::AlreadyExists, "Destination already exists.")
+            } else {
+                error.into()
+            }
+        })?;
+        Ok(self
+            .destination
+            .confirm_publication(output_name, &to, staged_state))
+    }
+
+    fn stage_name(&self) -> String {
+        format!(".pairfinder-convert-{}", self.stage_id)
+    }
+
+    fn stage_input(&self) -> io::Result<String> {
+        let path = self
+            .destination
+            .root_path()
+            .join(self.stage_name())
+            .join(&self.source_name);
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| io::Error::other("Expected a UTF-8 destination path."))
+    }
+}
+
+fn require_utility(path: &Path) -> io::Result<()> {
+    std::fs::metadata(path)
+        .and_then(|info| {
+            if info.is_file() {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Expected an installed utility.",
+                ))
+            }
+        })
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("{} is unavailable. {error}", path.display()),
+            )
+        })
+}
+
+fn validate_points(points: u8) -> io::Result<()> {
+    if (8..=48).contains(&points) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Font size must be between 8 and 48 points.",
+        ))
+    }
+}
+
+fn path_name<'a>(path: &'a Path, extension: &str) -> io::Result<&'a str> {
+    let name = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .filter(|_| path.is_absolute())
+        .ok_or_else(|| io::Error::other("Expected an absolute UTF-8 file path."))?;
+    validate_name(name, extension)?;
+    Ok(name)
+}
+
+fn validate_name(name: &str, extension: &str) -> io::Result<()> {
+    if !name.contains(['/', '\0'])
+        && Path::new(name)
+            .extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|value| value.eq_ignore_ascii_case(extension))
+    {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Expected a .{extension} filename."),
+        ))
+    }
+}
+
+fn capture_parent(path: &Path) -> io::Result<(DirectoryPath, OwnedFd)> {
+    let folder = open_directory(path)?;
+    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    let flags = unsafe {
+        if libc::fstatfs(folder.as_raw_fd(), info.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        info.assume_init().f_flags
+    };
+    if flags & libc::MNT_LOCAL as u32 == 0 {
+        return Err(io::Error::other(
+            "Protected conversion requires local folders.",
+        ));
+    }
+    let id = identity(&folder)?;
+    Ok((
+        DirectoryPath {
+            root: path.as_os_str().as_bytes().to_vec(),
+            root_identity: id,
+            parent_identity: id,
+        },
+        folder,
+    ))
+}
+
+fn open_source(parent: &OwnedFd, name: &OsStr) -> io::Result<(File, FileState)> {
+    let input = File::from(fs::openat(
+        parent,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let stat = fs::fstat(&input)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+        || !(0..=MAX_INPUT as i64).contains(&stat.st_size)
+    {
+        return Err(io::Error::other(
+            "Choose a regular UTF-8 text file of up to 2 MB.",
+        ));
+    }
+    Ok((input, stat.into()))
+}
+
+fn read_source(mut input: File, expected: &FileState) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    (&mut input).take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as i64 != expected.size || FileState::from(fs::fstat(&input)?) != *expected {
+        return Err(io::Error::other(
+            "Source changed while reading. Review it again.",
+        ));
+    }
+    String::from_utf8(bytes)
+        .ok()
+        .filter(|text| !text.contains('\0'))
+        .ok_or_else(|| io::Error::other("Choose a UTF-8 text file without NUL bytes."))
+}
+
+struct ConversionStage<'a> {
+    dir: Stage<'a>,
+    input: &'a OsStr,
+}
+
+impl ConversionStage<'_> {
+    fn recheck(&self) -> io::Result<()> {
+        let current = fs::openat(
+            self.dir.parent,
+            &self.dir.name,
+            directory_flags(),
+            Mode::empty(),
+        )?;
+        if identity(current)? != identity(&self.dir.directory)? {
+            return Err(io::Error::other("Private staging folder changed."));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ConversionStage<'_> {
+    fn drop(&mut self) {
+        let _ = fs::unlinkat(&self.dir.directory, self.input, AtFlags::empty());
+    }
+}
+
+fn create_file(parent: &OwnedFd, name: &OsStr) -> io::Result<File> {
+    Ok(File::from(fs::openat(
+        parent,
+        name,
+        OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?))
+}
+
+fn check_cancelled(cancelled: impl Fn() -> bool) -> io::Result<()> {
+    if cancelled() {
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Conversion cancelled.",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn execute(argv: &[String], output: File, cancelled: impl Fn() -> bool) -> io::Result<()> {
+    let input = argv.last().unwrap();
+    let mut command = Command::new(SANDBOX);
+    command
+        .args(["-D", &format!("INPUT={input}"), "-p", PROFILE])
+        .args(argv)
+        .env_clear()
+        .env("LANG", "C")
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(output)
+        .stderr(Stdio::null());
+    // Limit the only output channel before entering the sandbox.
+    unsafe {
+        command.pre_exec(|| {
+            let limit = libc::rlimit {
+                rlim_cur: MAX_OUTPUT,
+                rlim_max: MAX_OUTPUT,
+            };
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        });
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut child = command.spawn()?;
+    let result = loop {
+        if let Err(error) = check_cancelled(&cancelled) {
+            break Err(error);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => {
+                return Err(io::Error::other(format!(
+                    "Confined text conversion failed ({status})."
+                )))
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                break Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Text conversion timed out.",
+                ))
+            }
+            Err(error) => break Err(error),
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::net::TcpListener;
+
+    #[test]
+    fn running_conversion_stops_and_drops_its_private_stage() {
+        let fixture = tempfile::tempdir().unwrap();
+        let folder = fixture.path().canonicalize().unwrap();
+        let input = folder.join("input.txt");
+        let output = folder.join("output.rtf");
+        std::fs::write(&input, "copy me").unwrap();
+        let (plan, _) = ProtectedConversion::preview(&input, &output, 12).unwrap();
+        let started = Cell::new(false);
+        let result = plan.apply(|| {
+            let staged = folder.join(plan.stage_name());
+            if staged.is_dir() {
+                started.set(true);
+                assert!(staged.join("data").exists());
+                true
+            } else {
+                false
+            }
+        });
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::Interrupted));
+        assert!(started.get());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), "copy me");
+    }
+
+    #[test]
+    fn unavailable_utility_leaves_only_the_original() {
+        let fixture = tempfile::tempdir().unwrap();
+        let folder = fixture.path().canonicalize().unwrap();
+        let input = folder.join("input.txt");
+        std::fs::write(&input, "text").unwrap();
+        let (plan, _) =
+            ProtectedConversion::preview(&input, &folder.join("output.rtf"), 12).unwrap();
+        let result = plan.apply_with_utility(&folder.join("missing-textutil"), || false);
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::NotFound));
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn sandbox_denies_other_files_and_direct_network_connections() {
+        let fixture = tempfile::tempdir().unwrap();
+        let folder = fixture.path().canonicalize().unwrap();
+        let allowed = folder.join("staged.txt");
+        let outside = folder.join("other.txt");
+        let denied_output = folder.join("outside.rtf");
+        std::fs::write(&allowed, "staged").unwrap();
+        std::fs::write(&outside, "outside").unwrap();
+        let parameter = format!("INPUT={}", allowed.display());
+        let input = Command::new(SANDBOX)
+            .args([
+                "-D", &parameter, "-p", PROFILE, UTILITY, "-convert", "rtf", "-stdout", "--",
+            ])
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(input.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&input.stderr).contains("Error reading"));
+
+        let write = Command::new(SANDBOX)
+            .args([
+                "-D", &parameter, "-p", PROFILE, UTILITY, "-convert", "rtf", "-output",
+            ])
+            .arg(&denied_output)
+            .arg("--")
+            .arg(&allowed)
+            .output()
+            .unwrap();
+        assert!(!write.status.success());
+        assert!(!denied_output.exists());
+
+        // Permit nc only in this local negative-control fixture. The production
+        // launcher takes no caller-supplied executable or command arguments.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        let profile = PROFILE.replace(UTILITY, "/usr/bin/nc");
+        let network = Command::new(SANDBOX)
+            .args([
+                "-D",
+                &parameter,
+                "-p",
+                &profile,
+                "/usr/bin/nc",
+                "-vz",
+                "-G",
+                "1",
+                "127.0.0.1",
+                &port,
+            ])
+            .output()
+            .unwrap();
+        assert!(!network.status.success());
+        assert!(
+            String::from_utf8_lossy(&network.stderr).contains("Operation not permitted"),
+            "{}",
+            String::from_utf8_lossy(&network.stderr)
+        );
+    }
+}

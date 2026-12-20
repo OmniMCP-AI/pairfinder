@@ -1,0 +1,332 @@
+import AppKit
+import Foundation
+import PaneNavigation
+import SwiftUI
+
+private struct ConversionPreview: Decodable {
+    let argv: [String]
+    let destination: String
+    let evidence: String
+    let sample: String
+
+    var literalArguments: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes, .prettyPrinted]
+        guard let bytes = try? encoder.encode(argv) else { return "" }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+}
+
+private struct ConversionOutcome: Decodable {
+    let status: String
+    let destination: String
+    let message: String?
+    let undo: String?
+    let recoveryID: String?
+
+    var summary: String {
+        switch status {
+        case "copied": return "Saved \(destination)"
+        case "undone": return "Moved the RTF copy to Recovery. ID \(recoveryID ?? "")"
+        case "cancelled": return "Conversion cancelled."
+        case "inspect": return "Check \(destination) and any Recovery location before retrying."
+        case "undo_blocked": return "The copy could not be moved to Recovery."
+        default: return "The conversion could not be saved."
+        }
+    }
+}
+
+struct ProtectedConversionSheet: View {
+    let source: URL
+    let recoveryFolder: Data?
+    let refresh: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var destinationFolder: URL
+    @State private var outputName: String
+    @State private var pointSize = "12"
+    @State private var worker = ListingWorker()
+    @State private var preview: ConversionPreview?
+    @State private var reviewedArguments: [Data]?
+    @State private var outcome: ConversionOutcome?
+    @State private var error: String?
+    @State private var progress: String?
+    @State private var session: Pipe?
+    @State private var visible = false
+    @State private var utilityStarted = false
+    @State private var stopping = false
+    @State private var undoReceipt: String?
+    @State private var undoRoot: Data?
+    @State private var confirmUndo = false
+
+    init(source: URL, recoveryFolder: Data?, refresh: @escaping () -> Void) {
+        self.source = source
+        self.recoveryFolder = recoveryFolder
+        self.refresh = refresh
+        _destinationFolder = State(initialValue: source.deletingLastPathComponent())
+        let stem = source.deletingPathExtension().lastPathComponent
+        _outputName = State(initialValue: stem + " Copy.rtf")
+    }
+
+    private var finished: Bool {
+        guard let outcome else { return false }
+        return ["copied", "inspect", "undone", "undo_blocked"].contains(outcome.status)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Convert Text to RTF").font(.headline)
+            Text(verbatim: source.path).textSelection(.enabled)
+            Text("PairFinder will save an RTF copy in Helvetica. The original stays in place.")
+                .foregroundStyle(.secondary)
+            settings.disabled(progress != nil || finished)
+            if let preview { previewContent(preview) }
+            if let outcome { Text(outcome.summary).textSelection(.enabled) }
+            if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+            if let progress { ProgressView(progress) }
+            HStack {
+                if session != nil {
+                    Button("Stop Conversion") { stop() }
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(!utilityStarted || stopping)
+                } else {
+                    Button("Close") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(progress != nil)
+                }
+                Spacer()
+                if !finished {
+                    Button("Preview", action: review)
+                        .disabled(progress != nil || destination == nil)
+                    Button("Approve and Save RTF", action: apply)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(preview == nil || reviewedArguments != previewArguments || progress != nil)
+                }
+                if undoReceipt != nil {
+                    Button("Undo…", action: prepareUndo)
+                        .disabled(progress != nil)
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 570)
+        .interactiveDismissDisabled(progress != nil)
+        .onAppear { visible = true }
+        .onDisappear {
+            visible = false
+            if session != nil { stop() }
+        }
+        .onChange(of: outputName) { _ in invalidatePreview() }
+        .onChange(of: destinationFolder) { _ in invalidatePreview() }
+        .onChange(of: pointSize) { _ in invalidatePreview() }
+        .alert("Move the converted copy to Recovery?", isPresented: $confirmUndo) {
+            Button("Cancel", role: .cancel) {}
+            Button("Choose Recovery Folder…", action: chooseUndoFolder)
+            Button("Move Copy to Recovery", action: undo)
+        } message: {
+            if let undoRoot {
+                Text(verbatim: String(decoding: undoRoot, as: UTF8.self))
+            }
+        }
+    }
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                TextField("RTF filename", text: $outputName)
+                TextField("Font size (pt)", text: $pointSize)
+                    .frame(width: 125)
+            }
+            HStack {
+                Button("Choose Output Folder…") {
+                    chooseFolder("Choose the folder for the RTF copy", startingAt: destinationFolder) {
+                        destinationFolder = $0
+                    }
+                }
+                Text(verbatim: destinationFolder.path)
+                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            }
+        }
+    }
+
+    private func previewContent(_ preview: ConversionPreview) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("RTF text preview").font(.subheadline.weight(.semibold))
+            ScrollView {
+                Text(verbatim: preview.sample)
+                    .font(.custom("Helvetica", size: CGFloat(Int(pointSize) ?? 12)))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: 88)
+            Text(verbatim: preview.destination)
+                .textSelection(.enabled)
+                .lineLimit(2)
+                .help(preview.destination)
+            DisclosureGroup("Exact textutil arguments") {
+                ScrollView {
+                    Text(verbatim: preview.literalArguments)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: 125)
+                Text("PairFinder captures the command’s output privately and saves it only if the destination is available.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var destination: URL? {
+        guard outputName.lowercased().hasSuffix(".rtf"),
+              outputName.count > 4, !outputName.contains("/"), !outputName.utf8.contains(0)
+        else { return nil }
+        return destinationFolder.appendingPathComponent(outputName)
+    }
+
+    private var executable: String {
+        ProcessInfo.processInfo.environment["PAIRFINDER_CONVERT"]
+            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("target/debug/pairfinder-convert").path
+    }
+
+    private var previewArguments: [Data]? {
+        guard let destination, let sourcePath = rawPath(source), let outputPath = rawPath(destination) else { return nil }
+        return [Data("preview".utf8), sourcePath, outputPath, Data(pointSize.utf8)]
+    }
+
+    private func protection(includeRecovery: Bool = true) throws -> [Data] {
+        let journal = try FileOperations.journalURL()
+        let storage = journal.deletingLastPathComponent().appendingPathComponent("PairFinder", isDirectory: true)
+        let roots = [Data(journal.path.utf8), Data(storage.path.utf8)]
+        let recovery = includeRecovery ? (recoveryFolder.map { [$0] } ?? []) : []
+        return (roots + recovery).flatMap { [Data("--protect".utf8), $0] }
+    }
+
+    private func invalidatePreview() {
+        preview = nil
+        reviewedArguments = nil
+        error = nil
+        if !finished { outcome = nil }
+    }
+
+    private func review() {
+        guard progress == nil, let requested = previewArguments else { return }
+        invalidatePreview()
+        do {
+            let arguments = requested + (try protection())
+            progress = "Checking the source and destination…"
+            worker.submit(executable: executable, arguments: arguments) { result in
+                progress = nil
+                guard visible, requested == previewArguments else { return }
+                do {
+                    preview = try JSONDecoder().decode(ConversionPreview.self, from: result.get())
+                    reviewedArguments = requested
+                } catch {
+                    self.error = error.localizedDescription
+                }
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func apply() {
+        guard let preview, reviewedArguments == previewArguments, progress == nil else { return }
+        do {
+            let arguments = [Data("apply".utf8), Data(preview.evidence.utf8)] + (try protection())
+            let pipe = Pipe()
+            session = pipe
+            self.preview = nil
+            error = nil
+            progress = "Converting a private copy…"
+            worker.submit(executable: executable, arguments: arguments, input: pipe, onStart: {
+                utilityStarted = true
+            }) { result in
+                try? pipe.fileHandleForWriting.close()
+                session = nil
+                utilityStarted = false
+                stopping = false
+                finish(result, destination: preview.destination)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func stop() {
+        guard let session else { return }
+        try? session.fileHandleForWriting.close()
+        stopping = true
+        progress = "Stopping conversion and clearing temporary files…"
+    }
+
+    private func finish(_ result: Result<Data, Error>, destination: String) {
+        progress = nil
+        refresh()
+        guard visible else { return }
+        do {
+            let report = try JSONDecoder().decode(ConversionOutcome.self, from: result.get())
+            outcome = report
+            if report.status != "undo_blocked" { undoReceipt = report.undo }
+            error = report.message
+        } catch {
+            outcome = ConversionOutcome(status: "inspect", destination: destination, message: nil, undo: nil, recoveryID: nil)
+            undoReceipt = nil
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func prepareUndo() {
+        if let root = undoRoot ?? recoveryFolder {
+            undoRoot = root
+            confirmUndo = true
+        } else {
+            chooseUndoFolder()
+        }
+    }
+
+    private func chooseUndoFolder() {
+        chooseFolder("Choose a private Recovery folder on the copy’s volume", startingAt: destinationFolder) { folder in
+            undoRoot = rawPath(folder)
+            confirmUndo = undoRoot != nil
+        }
+    }
+
+    private func undo() {
+        guard let undoReceipt, let undoRoot, let outcome, progress == nil else { return }
+        do {
+            let arguments = [Data("--undo-copy".utf8), Data(undoReceipt.utf8), undoRoot]
+                + (try protection(includeRecovery: false))
+            let compare = ProcessInfo.processInfo.environment["PAIRFINDER_COMPARE"]
+                ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                    .appendingPathComponent("target/debug/pairfinder-compare").path
+            progress = "Moving the copy to Recovery…"
+            worker.submit(executable: compare, arguments: arguments) { result in
+                finish(result, destination: outcome.destination)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func rawPath(_ url: URL) -> Data? {
+        url.withUnsafeFileSystemRepresentation { pointer in
+            pointer.map { Data(bytes: $0, count: strlen($0)) }
+        }
+    }
+
+    private func chooseFolder(_ title: String, startingAt: URL, selection: @escaping (URL) -> Void) {
+        let panel = NSOpenPanel()
+        panel.title = title
+        panel.directoryURL = startingAt
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = false
+        panel.resolvesAliases = false
+        panel.begin { response in
+            if visible, response == .OK, let folder = panel.url { selection(folder) }
+        }
+    }
+}

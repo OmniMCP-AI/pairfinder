@@ -211,6 +211,7 @@ private struct ShellView: View {
     @State private var openWithItem: Item?
     @State private var zipItem: Item?
     @State private var videoItem: Item?
+    @State private var conversionItem: Item?
     @State private var finderTagSelection: FinderTagSelection?
     @State private var finderTagUndo: FinderTagUndo?
     @State private var recoveryRequest: RecoveryRequest?
@@ -393,6 +394,13 @@ private struct ShellView: View {
         }
         .sheet(item: $videoItem) { item in
             VideoInspectionSheet(file: item.fileURL)
+        }
+        .sheet(item: $conversionItem) { item in
+            ProtectedConversionSheet(source: item.fileURL, recoveryFolder: recoveryFolder) {
+                left.reload()
+                right.reload()
+                space.sample()
+            }
         }
         .sheet(item: $recoveryRequest) { request in
             RecoverySheet(selectedItems: request.selectedItems, root: $recoveryFolder) {
@@ -646,6 +654,10 @@ private struct ShellView: View {
                     if selected.count == 1, !item.directory, String(data: item.path, encoding: .utf8) != nil,
                        LocalVideoInspector.supports(filename: item.name) {
                         Button("Inspect Video Details…") { videoItem = item }
+                    }
+                    if selected.count == 1, !item.directory, String(data: item.path, encoding: .utf8) != nil,
+                       item.fileURL.pathExtension.lowercased() == "txt" {
+                        Button("Convert Text to RTF…") { conversionItem = item }
                     }
                     Button("Finder Tags…") {
                         finderTagSelection = FinderTagSelection(targets: selected.map {
