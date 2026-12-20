@@ -100,7 +100,7 @@ public struct PaneTabs: Codable {
     public mutating func select(_ id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         activeIndex = index
-        if let group = groups.firstIndex(where: { $0.id == tabs[index].groupID }) {
+        if !tabs[index].isPinned, let group = groups.firstIndex(where: { $0.id == tabs[index].groupID }) {
             groups[group].isCollapsed = false
         }
     }
@@ -235,7 +235,7 @@ public struct PaneTabs: Codable {
         groups.removeAll { !used.contains($0.id) }
     }
 
-    func anchoringRelativePaths() throws -> PaneTabs {
+    public func anchoringRelativePaths() throws -> PaneTabs {
         var anchored = self
         for index in tabs.indices {
             anchored.tabs[index].navigation = try tabs[index].navigation.anchoringRelativePaths()

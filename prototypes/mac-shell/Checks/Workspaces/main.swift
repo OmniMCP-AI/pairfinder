@@ -63,6 +63,8 @@ func checkGroupsKeepTabsOpenAndRestoreTogether(at file: URL) throws {
     let inbox = tabs.activeTabID
     tabs.navigation.open("/projects/inbox")
     tabs.newTab()
+    let other = tabs.activeTabID
+    tabs.newTab()
     let done = tabs.activeTabID
     tabs.navigation.open("/projects/done")
 
@@ -70,9 +72,9 @@ func checkGroupsKeepTabsOpenAndRestoreTogether(at file: URL) throws {
         throw NSError(domain: "could not group tabs", code: 1)
     }
     tabs.toggleCollapsed(group)
-    try expect(tabs.visibleTabs.map(\.id) == [base] && tabs.activeTabID == done,
+    try expect(tabs.visibleTabs.map(\.id) == [base, other] && tabs.activeTabID == done,
                "collapse should hide group members without changing the active tab")
-    try expect(tabs.matching("INBOX").map(\.id) == [inbox] && tabs.matching("work").map(\.id) == [inbox, done],
+    try expect(tabs.matching("INBOX").map(\.id) == [inbox, other] && tabs.matching("work").map(\.id) == [inbox, done],
                "search should include collapsed tabs and find them by path or group name")
 
     let library = WorkspaceLibrary(file: file)
@@ -81,13 +83,21 @@ func checkGroupsKeepTabsOpenAndRestoreTogether(at file: URL) throws {
         throw NSError(domain: "could not restore the group", code: 1)
     }
     try expect(restored.groups.first?.name == "Work" && restored.groups.first?.color == .purple &&
-               restored.groups.first?.isCollapsed == true && restored.tabs.map(\.id) == [base, inbox, done],
+               restored.groups.first?.isCollapsed == true && restored.tabs.map(\.id) == [base, inbox, other, done],
                "relaunch should retain the group’s name, color, collapse state, and order")
+    restored.togglePinned(inbox)
+    restored.select(inbox)
+    try expect(restored.visibleTabs.map(\.id) == [base, inbox, other] && restored.activeTabID == inbox,
+               "selecting a pinned tab should leave its collapsed group closed")
+    try expect(!restored.canCloseGroup(group), "a pinned tab should protect its group from closing")
+    restored.togglePinned(inbox)
+    restored.select(done)
+    restored.toggleCollapsed(group)
     restored.closeGroup(group)
-    try expect(restored.tabs.map(\.id) == [base], "closing a group should leave ungrouped tabs open")
+    try expect(restored.tabs.map(\.id) == [base, other], "closing a group should leave ungrouped tabs open")
     restored.reopenClosedTab()
-    try expect(restored.activeTabID == done && restored.visibleTabs.map(\.id) == [base, inbox, done],
-               "reopening a group should restore and reveal its tabs together")
+    try expect(restored.activeTabID == done && restored.visibleTabs.map(\.id) == [base, inbox, other, done],
+               "reopening a group should restore and reveal its tabs in their original order")
     restored.navigation.back()
     try expect(restored.navigation.path == "/projects/inbox", "reopening a group should preserve its navigation history")
 }
@@ -136,6 +146,10 @@ func checkLocationSuggestionsRespectManualChoices(at file: URL) throws {
 func checkWorkspaceRestoresTabsBesideLegacySaves(at file: URL) throws {
     let legacy = Data("""
         [{"name":"Legacy","left":{"paths":["L2JlZm9yZQ==","L2FmdGVy"],"index":1},
+        "right":{"paths":["L3JpZ2h0"],"index":0},"focus":"right"},
+        {"name":"Pre-group tabs","left":{"activeIndex":1,"tabs":[
+        {"id":"00000000-0000-0000-0000-000000000001","navigation":{"paths":["L2JlZm9yZQ=="],"index":0}},
+        {"id":"00000000-0000-0000-0000-000000000002","navigation":{"paths":["L2FmdGVy"],"index":0}}]},
         "right":{"paths":["L3JpZ2h0"],"index":0},"focus":"right"}]
         """.utf8)
     try legacy.write(to: file)
@@ -153,6 +167,7 @@ func checkWorkspaceRestoresTabsBesideLegacySaves(at file: URL) throws {
 
     let saved = try WorkspaceLibrary(file: file).list()
     guard let older = saved.first(where: { $0.name == "Legacy" }),
+          let preGroup = saved.first(where: { $0.name == "Pre-group tabs" }),
           let tabbed = saved.first(where: { $0.name == "Tabbed" }) else {
         throw NSError(domain: "the old and new workspaces should both survive reopening", code: 1)
     }
@@ -161,6 +176,10 @@ func checkWorkspaceRestoresTabsBesideLegacySaves(at file: URL) throws {
                "a legacy workspace should restore as one tab per pane")
     oldLeft.navigation.back()
     try expect(oldLeft.navigation.path == "/before", "the legacy tab should keep its history")
+    try expect(preGroup.leftTabs.visibleTabs.map { $0.navigation.path } == ["/before", "/after"] &&
+               preGroup.leftTabs.groups.isEmpty && !preGroup.leftTabs.tabs.contains(where: \.isPinned) &&
+               preGroup.left.path == "/after" && preGroup.focus == .right,
+               "pre-group saves should restore their original tabs, order, and focus")
     try expect(tabbed.leftTabs.tabs.map(\.id) == left.tabs.map(\.id) && tabbed.leftTabs.activeTabID == left.activeTabID,
                "saving should preserve tab order and active tab")
     try expect(tabbed.left.path == "/left/active" && tabbed.right.path == "/right/active" && tabbed.focus == .left,

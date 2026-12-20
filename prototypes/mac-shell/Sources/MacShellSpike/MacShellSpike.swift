@@ -187,6 +187,7 @@ private struct ShellView: View {
     @StateObject private var right = PaneModel(path: NSHomeDirectory())
     @SceneStorage("PairFinder.leftTabs") private var storedLeftTabs: Data?
     @SceneStorage("PairFinder.rightTabs") private var storedRightTabs: Data?
+    @SceneStorage("PairFinder.activePane") private var storedActivePane: Pane = .left
     @State private var restoredTabs = false
     @FocusState private var focus: Pane?
     @FocusState private var pathFocus: Pane?
@@ -392,11 +393,16 @@ private struct ShellView: View {
         }
         .onChange(of: focus) { lastActive.record($0) }
         .onChange(of: pathFocus) { lastActive.record($0) }
+        .onChange(of: lastActive.active) { storedActivePane = $0 }
         .onReceive(left.$tabState) { tabs in
-            if restoredTabs, let data = try? JSONEncoder().encode(tabs), data != storedLeftTabs { storedLeftTabs = data }
+            if restoredTabs, let data = try? JSONEncoder().encode(tabs.anchoringRelativePaths()), data != storedLeftTabs {
+                storedLeftTabs = data
+            }
         }
         .onReceive(right.$tabState) { tabs in
-            if restoredTabs, let data = try? JSONEncoder().encode(tabs), data != storedRightTabs { storedRightTabs = data }
+            if restoredTabs, let data = try? JSONEncoder().encode(tabs.anchoringRelativePaths()), data != storedRightTabs {
+                storedRightTabs = data
+            }
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)
             .receive(on: DispatchQueue.main)) { notification in
@@ -461,6 +467,7 @@ private struct ShellView: View {
         let decoder = JSONDecoder()
         if let storedLeftTabs, let tabs = try? decoder.decode(PaneTabs.self, from: storedLeftTabs) { left.restore(tabs) }
         if let storedRightTabs, let tabs = try? decoder.decode(PaneTabs.self, from: storedRightTabs) { right.restore(tabs) }
+        lastActive.record(storedActivePane)
         restoredTabs = true
     }
 
