@@ -748,8 +748,14 @@ Space in a file pane toggles the preview beside the two panes. It follows the
 active pane's selection, shows file size and modification time, and uses the
 macOS Quick Look view for text, images, PDFs and audiovisual files. Other types
 and folders show a fallback; inaccessible or missing files show an error.
+
+Supported local MOV, MP4, M4V, WAV, MP3 and M4A files can also show duration
+and, for video, display dimensions. Those properties load separately from
+Quick Look. In a packaged-app check, a two-second 320 × 180 MP4 and a one-second
+WAV showed the correct values. Switching files cleared the old dimensions,
+and neither file changed.
 Metadata is fetched off the UI thread and results from cancelled selections are
-discarded. Each window runs at most one metadata request at a time and retains
+discarded. Each window runs at most one file-details request at a time and retains
 only the latest waiting selection, including across preview close and reopen.
 An operating-system filesystem call that is blocked cannot be interrupted; a
 new preview waits for it to return, while pane navigation remains usable. Quick
