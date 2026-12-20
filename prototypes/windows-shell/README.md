@@ -31,7 +31,9 @@ The Windows CI job compiles the shell, records the runner OS and calls the listi
 
 The job also launches the WinForms prototype twice with a private fixture and Recovery store. Targeted keyboard messages exercise pane navigation and Safe Delete. When the runner clipboard starts empty, they also test Ctrl+C and Ctrl+V with the Windows file clipboard. The check calls the WinForms drop handler with file-drop data and confirms that a repeated drop preserves both files. The second process uses the Recovery menu and Restore button. CI removes the fixture after both launches.
 
-The interactive checks below cover physical keyboard and mouse input, drag and drop between applications, the default handler launch, and Explorer verbs and Send To.
+In a separate step, CI registers a disposable extension and Open handler under the runner account. A targeted Enter message opens the selected fixture file through the Windows shell. The check logs the registered shell verbs and requires the handler to report the exact received path, including spaces and Unicode. It removes its two registry keys and temporary files and stops any fixture processes still running. The temporary extension leaves existing file associations untouched.
+
+The interactive checks cover physical keyboard and mouse input, drag and drop between applications, launching an existing default app, and Explorer selection, context menus and Send To targets.
 
 ## Interactive conformance for [PF-805](https://github.com/OmniMCP-AI/pairfinder/issues/38)
 
