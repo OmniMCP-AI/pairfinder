@@ -26,6 +26,7 @@ struct RecoverySheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var worker = ListingWorker()
     @State private var visible = false
+    @State private var historyOpen = false
     @State private var root: Data?
     @State private var records: [RecoveryRecord]?
     @State private var selectedID: String?
@@ -51,6 +52,7 @@ struct RecoverySheet: View {
             HStack {
                 Button("Choose Recovery Folder…", action: chooseRoot)
                 Button("Refresh", action: load).disabled(root == nil)
+                Button("Manual Change History…") { historyOpen = true }
             }
             .disabled(progress != nil)
             if let root {
@@ -114,6 +116,9 @@ struct RecoverySheet: View {
         .padding(16)
         .frame(minWidth: 570, minHeight: 400)
         .interactiveDismissDisabled(mutating)
+        .sheet(isPresented: $historyOpen) {
+            ManualChangeHistorySheet(onFileChange: onFileChange)
+        }
         .onAppear { visible = true }
         .onDisappear {
             visible = false

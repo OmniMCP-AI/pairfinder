@@ -46,9 +46,14 @@ queries Launch Services and leaves the system default unchanged.
 
 Use **New File** in the toolbar. From a row, choose **Rename**, **Copy to Other
 Pane**, or **Move to Other Pane**. The sheet shows the destination and allows
-skipping a collision or keeping both items. This prototype handles one item
-at a time, and these actions have no journal or undo. Copies support regular
-files, and moves and renames require a filesystem with exclusive rename.
+skipping a collision or keeping both items. These actions handle one item
+at a time. Recorded same-volume moves and renames of regular files can be
+undone after restart from **Recovery → Manual Change History**. Undo refuses
+an occupied original path and stops on detected changes. If the filesystem
+changes during a rename, the history may mark the outcome as ambiguous
+and show both paths for inspection. Creates, copies and unrecorded moves
+have no undo. Copies support regular files, and moves and renames require a
+filesystem with exclusive rename.
 Set `PAIRFINDER_FILEOPS` to use a custom adapter path.
 
 Use Command-C in a file pane or **Copy** from the row menu to put native file URLs
@@ -126,7 +131,7 @@ subprocess. When superseded or the window closes, it receives SIGKILL
 and the worker waits to reap it. If the operating system cannot terminate a
 process stuck in filesystem I/O, that pane waits for it before starting the most
 recent request; the other pane remains usable.
-The shell still needs undo, Finder Services, folder copies and incoming drag moves.
+The shell still needs broader undo coverage, Finder Services, folder copies and incoming drag moves.
 
 After the direct listing process exits, the worker drains currently available
 output without waiting for descendants to close inherited pipes. It stops after

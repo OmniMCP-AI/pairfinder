@@ -78,7 +78,7 @@ fn cstring(value: &OsStr) -> io::Result<CString> {
     CString::new(value.as_bytes()).map_err(|_| invalid("path contains NUL"))
 }
 
-fn open_dir(path: &Path) -> io::Result<File> {
+pub(crate) fn open_dir(path: &Path) -> io::Result<File> {
     let path = cstring(path.as_os_str())?;
     let fd = unsafe {
         libc::open(
@@ -227,7 +227,7 @@ fn directory_names(_: &File) -> io::Result<Vec<String>> {
     ))
 }
 
-fn private_directory_metadata(dir: &File) -> io::Result<Metadata> {
+pub(crate) fn private_directory_metadata(dir: &File) -> io::Result<Metadata> {
     let metadata = dir.metadata()?;
     if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
         return Err(io::Error::new(
