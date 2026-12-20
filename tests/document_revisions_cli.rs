@@ -16,6 +16,139 @@ fn review(folder: &std::path::Path) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn word_review(folder: &Path, metadata: &Value) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_pairfinder-revisions"))
+        .arg("--word-evidence")
+        .arg(folder)
+        .arg(json!({ "root_identity": metadata["root_identity"] }).to_string())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn opt_in_word_evidence_suggests_a_renamed_draft_and_explains_its_relationship() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let body = "Osprey Services will deliver monthly inventory reports for the northern warehouse. The procurement team accepts delivery on the first Thursday of each month. The agreement covers packaging, freight and inspection charges. The warehouse manager will sign the receiving record.";
+    let before = word_body(body);
+    let after = word_body(&body.replace("Thursday", "Friday"));
+    fs::write(root.join("Purchasing agreement v1.docx"), &before).unwrap();
+    fs::write(root.join("Warehouse contract v2.DOCX"), &after).unwrap();
+
+    let metadata = review(root);
+    assert_eq!(metadata["groups"], json!([]));
+    assert!(metadata.get("word_content").is_none());
+    let output = word_review(root, &metadata);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let groups = report["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    let group = &groups[0];
+    assert_eq!(group["history"], "inferred");
+    assert_eq!(group["different_filename_stems"], true);
+    assert_eq!(group["versions"][0]["name"], "Purchasing agreement v1.docx");
+    assert_eq!(group["versions"][1]["name"], "Warehouse contract v2.DOCX");
+    let evidence = &group["word_evidence"][0];
+    assert_eq!(evidence["relationship"], "similar");
+    assert_eq!(evidence["shared_phrases"], 36);
+    assert_eq!(evidence["overlap_percent"], 92);
+    assert_eq!(report["word_content"]["analyzed"], 2);
+    assert!(!report.to_string().contains("Osprey"));
+    let pair = json!({
+        "root_identity": report["root_identity"],
+        "left": group["versions"][0],
+        "right": group["versions"][1],
+    });
+    let diff = compare_word(root, &pair);
+    assert!(diff.status.success());
+    let diff: Value = serde_json::from_slice(&diff.stdout).unwrap();
+    assert_eq!(diff["status"], "compared");
+    assert_eq!(diff["rows"][1]["kind"], "replace");
+    assert_eq!(
+        fs::read(root.join("Purchasing agreement v1.docx")).unwrap(),
+        before
+    );
+    assert_eq!(
+        fs::read(root.join("Warehouse contract v2.DOCX")).unwrap(),
+        after
+    );
+}
+
+#[test]
+fn reports_little_word_overlap_for_matching_stems_and_accounts_for_missing_evidence() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("Reviewed");
+    fs::create_dir(&root).unwrap();
+    let astronomy = word_body("Astronomers discovered a dense cluster of ancient stars beyond the constellation Orion. Their spectra suggest very little iron and an unusually high abundance of carbon.");
+    let pastry = word_body("Chill the pastry dough overnight before adding softened butter and powdered sugar. Sprinkle the finished biscuits with cinnamon and serve alongside fresh figs from the garden.");
+    fs::write(root.join("Notes v1.docx"), &astronomy).unwrap();
+    fs::write(root.join("Notes v2.docx"), &pastry).unwrap();
+    fs::write(root.join("Notes v3.docx"), "inaccessible package").unwrap();
+    fs::write(root.join("Short.docx"), word_body("Short memo")).unwrap();
+    fs::write(root.join(".Private.docx"), &astronomy).unwrap();
+    let nested = root.join("Nested");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("Nested files.docx"), &pastry).unwrap();
+    let outside = fixture.path().join("Private.docx");
+    fs::write(&outside, &pastry).unwrap();
+    symlink(outside, root.join("Possible rename.docx")).unwrap();
+
+    let metadata = review(&root);
+    let output = word_review(&root, &metadata);
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["skipped"], 1);
+    assert_eq!(
+        report["word_content"],
+        json!({ "analyzed": 2, "unavailable": 2, "over_limit": 0 })
+    );
+    let groups = report["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    let group = &groups[0];
+    assert_eq!(group["name_stem"], "notes");
+    assert_eq!(group["history"], "inferred");
+    assert_eq!(group["versions"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        group["word_evidence"],
+        json!([{
+            "left": "Notes v1.docx",
+            "right": "Notes v2.docx",
+            "shared_phrases": 0,
+            "overlap_percent": 0,
+            "relationship": "little_overlap",
+        }])
+    );
+
+    fs::rename(&root, fixture.path().join("Moved")).unwrap();
+    fs::create_dir(&root).unwrap();
+    assert!(!word_review(&root, &metadata).status.success());
+}
+
+#[test]
+fn bounds_opt_in_word_reads() {
+    let fixture = tempfile::tempdir().unwrap();
+    for index in 0..49 {
+        fs::write(
+            fixture.path().join(format!("Document {index}.docx")),
+            "invalid package",
+        )
+        .unwrap();
+    }
+    let output = word_review(fixture.path(), &review(fixture.path()));
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["word_content"],
+        json!({ "analyzed": 0, "unavailable": 48, "over_limit": 1 })
+    );
+}
+
 #[test]
 fn suggests_a_draft_export_and_signed_sequence_from_metadata() {
     let fixture = tempfile::tempdir().unwrap();
@@ -110,7 +243,7 @@ fn word_body(line: &str) -> Vec<u8> {
     package.start_file("_rels/.rels", options).unwrap();
     write!(package, r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#).unwrap();
     package.start_file("word/document.xml", options).unwrap();
-    write!(package, r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Client agreement</w:t></w:r></w:p><w:p><w:r><w:t>{line}</w:t></w:r></w:p></w:body></w:document>"#).unwrap();
+    write!(package, r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Client agreement</w:t></w:r></w:p><w:p><w:r><w:t>{line}</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="rId2"/></w:sectPr></w:body></w:document>"#).unwrap();
     package.start_file("word/header1.xml", options).unwrap();
     write!(package, "private header").unwrap();
     package.finish().unwrap().into_inner()

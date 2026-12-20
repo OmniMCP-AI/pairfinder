@@ -1,4 +1,4 @@
-//! Suggest document families from filenames and metadata in one local folder.
+//! Suggest document families in one local folder, with optional Word body evidence.
 
 use crate::folder_query::sources::{docx, read_snapshot};
 use crate::spring_cleaning::{open_local_root, PreviewStamp, RootIdentity};
@@ -7,9 +7,10 @@ use rustix::fd::OwnedFd;
 use rustix::fs::{self, Access, AtFlags, Dir, FileType, Mode, OFlags, Stat};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{hash_map::DefaultHasher, BTreeMap, HashSet},
     ffi::OsStr,
     fs::File,
+    hash::{Hash, Hasher},
     io,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -17,6 +18,9 @@ use std::{
 };
 
 const MAX_ENTRIES: usize = 1_000;
+const MAX_WORD_DOCUMENTS: usize = 48;
+const MAX_WORDS_PER_DOCUMENT: usize = 12_000;
+const MIN_DISTINCT_PHRASES: usize = 12;
 
 #[derive(Serialize)]
 pub struct Review {
@@ -25,6 +29,8 @@ pub struct Review {
     limited: bool,
     skipped: usize,
     groups: Vec<Group>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    word_content: Option<WordContentReview>,
 }
 
 #[derive(Serialize)]
@@ -34,17 +40,19 @@ struct Group {
     keep_signed_and_editable: bool,
     ordering_conflict: bool,
     versions: Vec<Version>,
+    different_filename_stems: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    word_evidence: Vec<WordEvidence>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Version {
-    name: String,
+    #[serde(flatten)]
+    original: ReviewedDocument,
     role: Role,
     markers: Vec<String>,
     version: Option<u32>,
     modified: i64,
-    size: u64,
-    preview_stamp: PreviewStamp,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Serialize)]
@@ -58,15 +66,34 @@ enum Role {
 
 /// Check only immediate entries. No document data is read during the review.
 pub fn review_folder(root: &Path) -> io::Result<Review> {
+    review(root, None)
+}
+
+#[derive(Deserialize)]
+pub struct WordEvidenceScope {
+    root_identity: RootIdentity,
+}
+
+/// Read DOCX body text in the folder identified by the preceding metadata review.
+pub fn review_word_content(root: &Path, scope: &WordEvidenceScope) -> io::Result<Review> {
+    review(root, Some(&scope.root_identity))
+}
+
+fn review(root: &Path, expected_root: Option<&RootIdentity>) -> io::Result<Review> {
     let fd = open_review_root(root)?;
     let root_stat = fs::fstat(&fd)?;
+    let identity = RootIdentity::from_stat(&root_stat);
+    if expected_root.is_some_and(|expected| *expected != identity) {
+        return Err(root_changed());
+    }
     let mut directory = Dir::read_from(&fd)?;
     let mut report = Review {
-        root_identity: RootIdentity::from_stat(&root_stat),
+        root_identity: identity,
         entries_scanned: 0,
         limited: false,
         skipped: 0,
         groups: Vec::new(),
+        word_content: None,
     };
     let mut families: BTreeMap<String, Vec<Version>> = BTreeMap::new();
     while let Some(entry) = directory.read() {
@@ -126,21 +153,154 @@ pub fn review_folder(root: &Path) -> io::Result<Review> {
             continue;
         }
         families.entry(key).or_default().push(Version {
-            name: name.to_owned(),
+            original: ReviewedDocument {
+                name: name.to_owned(),
+                size: stat.st_size as u64,
+                preview_stamp: PreviewStamp::from_stat(&stat),
+            },
             role,
             markers,
             version,
             modified: stat.st_mtime as i64,
-            size: stat.st_size as u64,
-            preview_stamp: PreviewStamp::from_stat(&stat),
         });
+    }
+    let mut content = ContentScan::default();
+    if let Some(expected) = expected_root {
+        content = scan_word_content(&fd, &root_stat, &families);
+        if RootIdentity::from_stat(&fs::fstat(open_review_root(root)?)?) != *expected {
+            return Err(root_changed());
+        }
+        report.word_content = Some(content.summary);
     }
     report.groups = families
         .into_iter()
         .filter(|(_, versions)| versions.len() >= 2)
-        .map(|(name_stem, versions)| group(name_stem, versions))
+        .map(|(name_stem, versions)| {
+            let word_evidence = content.same_stem.remove(&name_stem).unwrap_or_default();
+            group(name_stem, versions, false, word_evidence)
+        })
         .collect();
+    report.groups.extend(content.renamed);
     Ok(report)
+}
+
+#[derive(Default, Serialize)]
+struct WordContentReview {
+    analyzed: usize,
+    unavailable: usize,
+    over_limit: usize,
+}
+
+#[derive(Default)]
+struct ContentScan {
+    summary: WordContentReview,
+    same_stem: BTreeMap<String, Vec<WordEvidence>>,
+    renamed: Vec<Group>,
+}
+
+#[derive(Serialize)]
+struct WordEvidence {
+    left: String,
+    right: String,
+    shared_phrases: usize,
+    overlap_percent: usize,
+    relationship: WordRelationship,
+}
+
+#[derive(PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WordRelationship {
+    Similar,
+    LittleOverlap,
+    Uncertain,
+}
+
+fn scan_word_content(
+    folder: &OwnedFd,
+    root: &Stat,
+    families: &BTreeMap<String, Vec<Version>>,
+) -> ContentScan {
+    let mut candidates: Vec<_> = families
+        .iter()
+        .flat_map(|(stem, versions)| versions.iter().map(move |version| (stem, version)))
+        .filter(|(_, version)| is_word(Path::new(&version.original.name)))
+        .collect();
+    candidates
+        .sort_unstable_by(|(_, left), (_, right)| left.original.name.cmp(&right.original.name));
+
+    let mut scan = ContentScan::default();
+    scan.summary.over_limit = candidates.len().saturating_sub(MAX_WORD_DOCUMENTS);
+    let mut documents = Vec::new();
+    for (stem, version) in candidates.into_iter().take(MAX_WORD_DOCUMENTS) {
+        let phrases = read_word(folder, root, &version.original)
+            .ok()
+            .filter(|body| !body.body_incomplete)
+            .and_then(|body| word_phrases(&body.text));
+        if let Some(phrases) = phrases {
+            documents.push((stem, version, phrases));
+        } else {
+            scan.summary.unavailable += 1;
+        }
+    }
+    scan.summary.analyzed = documents.len();
+
+    for (index, (stem, version, phrases)) in documents.iter().enumerate() {
+        for (other_stem, other, other_phrases) in &documents[index + 1..] {
+            let shared_phrases = phrases.intersection(other_phrases).count();
+            let overlap_percent = 100 * shared_phrases / phrases.len().max(other_phrases.len());
+            let relationship = match overlap_percent {
+                65.. if shared_phrases >= MIN_DISTINCT_PHRASES => WordRelationship::Similar,
+                0..=15 => WordRelationship::LittleOverlap,
+                _ => WordRelationship::Uncertain,
+            };
+            if stem != other_stem && relationship != WordRelationship::Similar {
+                continue;
+            }
+            let evidence = WordEvidence {
+                left: version.original.name.clone(),
+                right: other.original.name.clone(),
+                shared_phrases,
+                overlap_percent,
+                relationship,
+            };
+            if stem == other_stem {
+                scan.same_stem
+                    .entry((*stem).clone())
+                    .or_default()
+                    .push(evidence);
+            } else {
+                // Evidence is pairwise, so a shared template cannot join entire filename families.
+                scan.renamed.push(group(
+                    format!("{stem} / {other_stem}"),
+                    vec![(*version).clone(), (*other).clone()],
+                    true,
+                    vec![evidence],
+                ));
+            }
+        }
+    }
+    scan
+}
+
+fn word_phrases(body: &str) -> Option<HashSet<u64>> {
+    let words: Vec<_> = body
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .take(MAX_WORDS_PER_DOCUMENT + 1)
+        .map(str::to_lowercase)
+        .collect();
+    if words.len() > MAX_WORDS_PER_DOCUMENT {
+        return None;
+    }
+    let phrases: HashSet<_> = words
+        .windows(3)
+        .map(|phrase| {
+            let mut hasher = DefaultHasher::new();
+            phrase.hash(&mut hasher);
+            hasher.finish()
+        })
+        .collect();
+    (phrases.len() >= MIN_DISTINCT_PHRASES).then_some(phrases)
 }
 
 fn open_review_root(root: &Path) -> io::Result<OwnedFd> {
@@ -160,12 +320,12 @@ fn open_review_root(root: &Path) -> io::Result<OwnedFd> {
 #[derive(Deserialize)]
 pub struct WordPair {
     root_identity: RootIdentity,
-    left: ReviewedWord,
-    right: ReviewedWord,
+    left: ReviewedDocument,
+    right: ReviewedDocument,
 }
 
-#[derive(Deserialize)]
-struct ReviewedWord {
+#[derive(Clone, Deserialize, Serialize)]
+struct ReviewedDocument {
     name: String,
     size: u64,
     preview_stamp: PreviewStamp,
@@ -182,7 +342,6 @@ pub struct WordDiff {
 /// Compare the extracted body text of two selected DOCX entries from a local review.
 /// The recorded metadata binds each read to the reviewed revision.
 pub fn compare_word(root: &Path, pair: &WordPair) -> io::Result<WordDiff> {
-    let root_changed = || io::Error::other("The original folder changed. Review it again.");
     let folder = open_review_root(root)?;
     let root_stat = fs::fstat(&folder)?;
     if RootIdentity::from_stat(&root_stat) != pair.root_identity {
@@ -190,7 +349,7 @@ pub fn compare_word(root: &Path, pair: &WordPair) -> io::Result<WordDiff> {
     }
 
     let cancel = AtomicBool::new(false);
-    let read = |entry: &ReviewedWord| {
+    let read = |entry: &ReviewedDocument| {
         let extracted = read_word(&folder, &root_stat, entry)?;
         check_text_lines(&extracted.text, &cancel)?;
         Ok::<_, String>(extracted)
@@ -221,18 +380,22 @@ pub fn compare_word(root: &Path, pair: &WordPair) -> io::Result<WordDiff> {
     }
 }
 
+fn root_changed() -> io::Error {
+    io::Error::other("The original folder changed. Review it again.")
+}
+
+fn is_word(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("docx"))
+}
+
 fn read_word(
     folder: &OwnedFd,
     root: &Stat,
-    entry: &ReviewedWord,
+    entry: &ReviewedDocument,
 ) -> Result<docx::ExtractedDocx, String> {
     let path = Path::new(&entry.name);
-    if path.file_name() != Some(path.as_os_str())
-        || entry.name.starts_with('.')
-        || !path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("docx"))
-    {
+    if path.file_name() != Some(path.as_os_str()) || entry.name.starts_with('.') || !is_word(path) {
         return Err("Select a Word document from the reviewed folder.".into());
     }
 
@@ -311,7 +474,12 @@ fn classify(stem: &str, pdf: bool) -> (String, Vec<String>, Option<u32>, Role) {
     (parts.join(" "), markers, version, role)
 }
 
-fn group(name_stem: String, mut versions: Vec<Version>) -> Group {
+fn group(
+    name_stem: String,
+    mut versions: Vec<Version>,
+    different_filename_stems: bool,
+    word_evidence: Vec<WordEvidence>,
+) -> Group {
     let all_numbered = versions.iter().all(|file| file.version.is_some());
     versions.sort_unstable_by(|a, b| {
         let explicit_order = if all_numbered {
@@ -327,7 +495,7 @@ fn group(name_stem: String, mut versions: Vec<Version>) -> Group {
                     .cmp(&b.version.unwrap_or(u32::MAX)),
             )
             .then(a.modified.cmp(&b.modified))
-            .then(a.name.cmp(&b.name))
+            .then(a.original.name.cmp(&b.original.name))
     });
     let ordering_conflict = versions.windows(2).any(|pair| {
         pair[0].modified > pair[1].modified
@@ -345,5 +513,7 @@ fn group(name_stem: String, mut versions: Vec<Version>) -> Group {
         keep_signed_and_editable,
         ordering_conflict,
         versions,
+        different_filename_stems,
+        word_evidence,
     }
 }

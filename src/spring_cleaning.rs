@@ -51,7 +51,7 @@ pub(crate) struct RootIdentity {
     inode: u64,
 }
 
-#[derive(Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 pub(crate) struct PreviewStamp {
     inode: u64,
     modified: (i64, i64),

@@ -17,6 +17,35 @@ private struct RevisionReport: Decodable {
         let keepSignedAndEditable: Bool
         let orderingConflict: Bool
         let versions: [Version]
+        let differentFilenameStems: Bool?
+        let wordEvidence: [WordEvidence]?
+    }
+
+    struct WordEvidence: Decodable {
+        enum Relationship: String, Decodable {
+            case similar, uncertain
+            case littleOverlap = "little_overlap"
+
+            var label: String {
+                switch self {
+                case .similar: "Similar Word body text"
+                case .littleOverlap: "Little overlap. These files may be unrelated."
+                case .uncertain: "The body text offers limited evidence of a relationship."
+                }
+            }
+        }
+
+        let left: String
+        let right: String
+        let sharedPhrases: Int
+        let overlapPercent: Int
+        let relationship: Relationship
+    }
+
+    struct WordContent: Decodable {
+        let analyzed: Int
+        let unavailable: Int
+        let overLimit: Int
     }
 
     struct Version: Decodable {
@@ -55,6 +84,11 @@ private struct RevisionReport: Decodable {
     let limited: Bool
     let skipped: Int
     let groups: [Group]
+    let wordContent: WordContent?
+}
+
+private struct ReviewedWordScope: Encodable {
+    let rootIdentity: CleaningPreviewSource.RootIdentity
 }
 
 private struct ReviewedWordPair: Encodable {
@@ -88,6 +122,7 @@ struct DocumentRevisionsSheet: View {
     @State private var diffWorker = ListingWorker()
     @State private var report: RevisionReport?
     @State private var scanError: String?
+    @State private var checkingWordContent = false
     @State private var comparisonError: String?
     @State private var preview: Preview?
     @State private var diff: TextDiffRequest?
@@ -101,10 +136,11 @@ struct DocumentRevisionsSheet: View {
                 .textSelection(.enabled)
             if let report {
                 results(report)
-            } else if let scanError {
-                Text(scanError).foregroundStyle(.red).textSelection(.enabled)
-            } else {
+            } else if scanError == nil {
                 ProgressView("Checking filenames and metadata…")
+            }
+            if let scanError {
+                Text(scanError).foregroundStyle(.red).textSelection(.enabled)
             }
             Spacer(minLength: 0)
             HStack {
@@ -118,7 +154,7 @@ struct DocumentRevisionsSheet: View {
         }
         .padding(16)
         .frame(minWidth: 660, minHeight: 440)
-        .onAppear(perform: scan)
+        .onAppear { if report == nil && scanError == nil { scan() } }
         .onDisappear { worker.cancel() }
         .sheet(item: $preview) { preview in
             RevisionPairPreview(urls: preview.urls, names: preview.names)
@@ -130,6 +166,26 @@ struct DocumentRevisionsSheet: View {
 
     @ViewBuilder
     private func results(_ report: RevisionReport) -> some View {
+        if let wordContent = report.wordContent {
+            Text("Word body text checked for \(wordContent.analyzed) documents. Overlap counts shared three-word phrases relative to the larger set of phrases.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if wordContent.unavailable > 0 {
+                Text("Word body evidence was unavailable for \(wordContent.unavailable) files due to access, extraction limits or too little readable text.")
+                    .foregroundStyle(.secondary)
+            }
+            if wordContent.overLimit > 0 {
+                Text("Reached the Word document limit. \(wordContent.overLimit) additional files were left unchecked.")
+                    .foregroundStyle(.secondary)
+            }
+        } else if checkingWordContent {
+            ProgressView("Comparing Word body text…")
+        } else {
+            Button("Compare Word Body Text") { scan(usingWordContentFrom: report.rootIdentity) }
+            Text("Read the body text of up to 48 accessible Word (.docx) files in this folder to look for related drafts with different names and check similar filenames.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         if report.limited || report.skipped > 0 {
             if report.limited {
                 Text("Partial review. Reached the limit of \(report.entriesScanned) entries.")
@@ -143,7 +199,7 @@ struct DocumentRevisionsSheet: View {
         if report.groups.isEmpty {
             Text("No probable revision groups found in the checked entries.")
         } else {
-            Text("Sequences are inferred from filenames, formats and modification times. Similarly named files may be unrelated. Verify the relationship and any signature before relying on it.")
+            Text("Sequences are inferred from filenames, formats and modification times. Similar names or body text may come from unrelated work or a shared template. Verify each relationship and any signature before relying on it.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             ScrollView {
@@ -153,8 +209,11 @@ struct DocumentRevisionsSheet: View {
                         DisclosureGroup {
                             groupDetails(group, rootIdentity: report.rootIdentity)
                         } label: {
-                            Text("\(group.nameStem) · \(group.versions.count) possible versions")
-                                .fontWeight(.medium)
+                            if group.differentFilenameStems == true {
+                                Text("\(group.nameStem) · Word body match").fontWeight(.medium)
+                            } else {
+                                Text("\(group.nameStem) · \(group.versions.count) possible versions").fontWeight(.medium)
+                            }
                         }
                         Divider()
                     }
@@ -166,11 +225,23 @@ struct DocumentRevisionsSheet: View {
     private func groupDetails(_ group: RevisionReport.Group, rootIdentity: CleaningPreviewSource.RootIdentity) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if group.keepSignedAndEditable {
-                Text("If you confirm the signed copy is authoritative, keep it alongside the editable source.")
+                Text("If you confirm the files are related and the signed copy is authoritative, keep it alongside the editable source.")
             }
             if group.orderingConflict {
                 Text("Some dates or version numbers conflict with the suggested order.")
                     .foregroundStyle(.secondary)
+            }
+            if let evidence = group.wordEvidence {
+                ForEach(evidence.indices, id: \.self) { index in
+                    let pair = evidence[index]
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: "\(pair.left) and \(pair.right)").textSelection(.enabled)
+                        Text(pair.relationship.label)
+                            .foregroundStyle(.secondary)
+                        Text("\(pair.overlapPercent)% overlap · \(pair.sharedPhrases) shared phrases")
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             ForEach(group.versions.indices, id: \.self) { index in
                 let file = group.versions[index]
@@ -200,8 +271,25 @@ struct DocumentRevisionsSheet: View {
         .padding(.vertical, 6)
     }
 
-    private func scan() {
-        worker.submit(executable: DocumentRevisionsRequest.executable, rawPath: request.root) { result in
+    private func scan(usingWordContentFrom identity: CleaningPreviewSource.RootIdentity? = nil) {
+        scanError = nil
+        let arguments: [Data]
+        if let identity {
+            let encoder = JSONEncoder()
+            encoder.keyEncodingStrategy = .convertToSnakeCase
+            do {
+                let scope = try encoder.encode(ReviewedWordScope(rootIdentity: identity))
+                arguments = [Data("--word-evidence".utf8), request.root, scope]
+                checkingWordContent = true
+            } catch {
+                scanError = "Could not prepare the Word body review. \(error.localizedDescription)"
+                return
+            }
+        } else {
+            arguments = [request.root]
+        }
+        worker.submit(executable: DocumentRevisionsRequest.executable, arguments: arguments) { result in
+            checkingWordContent = false
             do {
                 let decoder = JSONDecoder()
                 decoder.keyDecodingStrategy = .convertFromSnakeCase
