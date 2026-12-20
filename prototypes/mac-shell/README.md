@@ -429,9 +429,12 @@ video inspection preferences of the installation where it runs.
 Choose **Browse ZIP Contents…** from a ZIP file's row menu to see member
 paths, sizes and modification times. Select a member and choose **Preview Text**
 to read an unencrypted UTF-8 text file up to 128 KiB using stored or Deflate
-compression. PairFinder reads the archive in place and leaves its contents
-untouched. Reopen the browser if the archive changes. Set `PAIRFINDER_ZIP`
-to use a custom adapter path.
+compression. **Export Member…** reviews a destination folder and filename for
+one unencrypted regular member up to 16 MiB. PairFinder checks the archive
+revision, member integrity and destination folder before creating the file
+without replacing an existing entry. Reopen the browser if the archive changes.
+**Manual Change History** can move an unchanged export to same-volume Recovery.
+Set `PAIRFINDER_ZIP` to use a custom adapter path.
 
 Choose **Finder Tags…** from a row's menu to see tag names and colors on that
 item or the selected files and folders. Enter a tag name, choose **Add**,
