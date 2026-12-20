@@ -178,9 +178,33 @@ fn finish_review(
     journal: &std::path::Path,
     check_folder_memory: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
+    use pairfinder_core::cleaning_plan::{ProposedMove, ReviewedRenames};
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(5 * 60);
     let stdin = io::stdin().lock();
+    let finish_moves = |revised: ReviewedRenames| {
+        #[derive(serde::Serialize)]
+        struct MovePreview<'a> {
+            id: &'a str,
+            proposed_moves: &'a [ProposedMove],
+        }
+        print_json(&MovePreview {
+            id: revised.id(),
+            proposed_moves: revised.proposed(),
+        })?;
+        match read_request(&stdin, deadline, false)? {
+            Some(ReviewRequest::ApproveRenames {
+                selected,
+                destinations,
+                review_id,
+            }) => {
+                check_folder_memory()?;
+                print_json(&revised.apply(&review_id, &selected, &destinations, journal)?)
+            }
+            None => Ok(()),
+            _ => Err(invalid_approval()),
+        }
+    };
     match read_request(&stdin, deadline, true)? {
         Some(ReviewRequest::Approve { selected }) => {
             check_folder_memory()?;
@@ -210,36 +234,24 @@ fn finish_review(
                 _ => Err(invalid_approval()),
             }
         }
-        Some(ReviewRequest::Renames { renames }) => {
-            let revised = plan.review_renames(
+        Some(ReviewRequest::Renames { renames }) => finish_moves(
+            plan.review_renames(
                 renames
                     .into_iter()
                     .map(|rename| (rename.id, rename.filename))
                     .collect(),
                 journal,
-            )?;
-            #[derive(serde::Serialize)]
-            struct RenamePreview<'a> {
-                id: &'a str,
-                proposed_moves: &'a [pairfinder_core::cleaning_plan::ProposedMove],
-            }
-            print_json(&RenamePreview {
-                id: revised.id(),
-                proposed_moves: revised.proposed(),
-            })?;
-            match read_request(&stdin, deadline, false)? {
-                Some(ReviewRequest::ApproveRenames {
-                    selected,
-                    destinations,
-                    review_id,
-                }) => {
-                    check_folder_memory()?;
-                    print_json(&revised.apply(&review_id, &selected, &destinations, journal)?)
-                }
-                None => Ok(()),
-                _ => Err(invalid_approval()),
-            }
-        }
+            )?,
+        ),
+        Some(ReviewRequest::Moves { moves }) => finish_moves(
+            plan.review_destinations(
+                moves
+                    .into_iter()
+                    .map(|step| (step.id, step.destination))
+                    .collect(),
+                journal,
+            )?,
+        ),
         None => Ok(()),
         _ => Err(invalid_approval()),
     }
@@ -254,6 +266,9 @@ enum ReviewRequest {
     },
     Renames {
         renames: Vec<Rename>,
+    },
+    Moves {
+        moves: Vec<MoveDestination>,
     },
     ApproveRenames {
         selected: Vec<usize>,
@@ -279,6 +294,14 @@ struct Rename {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MoveDestination {
+    id: usize,
+    destination: Vec<String>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn invalid_approval() -> io::Error {
     io::Error::other("Invalid Spring Cleaning approval.")
 }
@@ -287,7 +310,7 @@ fn invalid_approval() -> io::Error {
 fn read_request(
     stdin: &io::StdinLock<'_>,
     deadline: std::time::Instant,
-    allow_rename: bool,
+    allow_revision: bool,
 ) -> io::Result<Option<ReviewRequest>> {
     use std::time::Instant;
     let mut bytes = Vec::new();
@@ -330,11 +353,14 @@ fn read_request(
         if bytes.len() > 1024 * 1024 {
             return Err(invalid_approval());
         }
-        // A filename proposal is read-only and leaves stdin open. Approval
+        // A revised proposal is read-only and leaves stdin open. Approval
         // still requires EOF so trailing edits cannot become part of a batch.
-        if allow_rename && bytes.ends_with(b"\n") && Instant::now() < deadline {
-            if let Ok(request @ (ReviewRequest::Rename { .. } | ReviewRequest::Renames { .. })) =
-                serde_json::from_slice(&bytes)
+        if allow_revision && bytes.ends_with(b"\n") && Instant::now() < deadline {
+            if let Ok(
+                request @ (ReviewRequest::Rename { .. }
+                | ReviewRequest::Renames { .. }
+                | ReviewRequest::Moves { .. }),
+            ) = serde_json::from_slice(&bytes)
             {
                 return Ok(Some(request));
             }
@@ -347,6 +373,8 @@ fn read_request(
         request @ (ReviewRequest::Approve { .. }
         | ReviewRequest::ApproveRename { .. }
         | ReviewRequest::ApproveRenames { .. }) => Ok(Some(request)),
-        ReviewRequest::Rename { .. } | ReviewRequest::Renames { .. } => Err(invalid_approval()),
+        ReviewRequest::Rename { .. }
+        | ReviewRequest::Renames { .. }
+        | ReviewRequest::Moves { .. } => Err(invalid_approval()),
     }
 }
