@@ -33,8 +33,9 @@ internal sealed class BrowserWindow : Form
         var statusBar = new StatusStrip();
         statusBar.Items.Add(status);
 
-        var left = new FolderPane("Left pane", desktop, message => status.Text = message);
-        var right = new FolderPane("Right pane", desktop, message => status.Text = message);
+        var recovery = RecoveryStore.ForCurrentUser();
+        var left = new FolderPane("Left pane", desktop, recovery, message => status.Text = message);
+        var right = new FolderPane("Right pane", desktop, recovery, message => status.Text = message);
         left.OtherPane = right;
         right.OtherPane = left;
         var panes = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2 };
@@ -44,6 +45,19 @@ internal sealed class BrowserWindow : Form
         panes.Controls.Add(right, 1, 0);
         Controls.Add(panes);
         Controls.Add(statusBar);
+        var menu = new MenuStrip();
+        menu.Items.Add("Recovery", null, (_, _) =>
+        {
+            using var window = new RecoveryWindow(recovery);
+            window.ShowDialog(this);
+            if (window.RestoredFile)
+            {
+                left.RefreshIfOpen();
+                right.RefreshIfOpen();
+            }
+        });
+        MainMenuStrip = menu;
+        Controls.Add(menu);
 
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         Shown += (_, _) =>
@@ -57,6 +71,7 @@ internal sealed class BrowserWindow : Form
 internal sealed class FolderPane : GroupBox
 {
     private readonly DesktopActions desktop;
+    private readonly RecoveryStore recovery;
     private readonly Action<string> report;
     private readonly TextBox address = new() { Dock = DockStyle.Fill, AccessibleName = "Folder path" };
     private readonly ListBox entries = new() { Dock = DockStyle.Fill, AllowDrop = true };
@@ -64,9 +79,10 @@ internal sealed class FolderPane : GroupBox
     private Rectangle dragBounds;
     private ListedEntry? dragEntry;
 
-    public FolderPane(string label, DesktopActions desktop, Action<string> report)
+    public FolderPane(string label, DesktopActions desktop, RecoveryStore recovery, Action<string> report)
     {
         this.desktop = desktop;
+        this.recovery = recovery;
         this.report = report;
         Text = label;
         Dock = DockStyle.Fill;
@@ -148,6 +164,7 @@ internal sealed class FolderPane : GroupBox
         var context = new ContextMenuStrip();
         context.Items.Add("Open", null, (_, _) => Run(OpenSelection));
         context.Items.Add("Show in Explorer", null, (_, _) => Run(ShowInExplorer));
+        context.Items.Add("Safe Delete", null, (_, _) => Run(SafeDelete));
         entries.ContextMenuStrip = context;
         Disposed += (_, _) => context.Dispose();
     }
@@ -155,6 +172,12 @@ internal sealed class FolderPane : GroupBox
     public FolderPane? OtherPane { get; set; }
 
     public void OpenFolder(string path) => Run(() => Navigate(path));
+
+    public void RefreshIfOpen()
+    {
+        if (location is not null)
+            Run(RefreshListing);
+    }
 
     private string CurrentFolder => location ?? throw new IOException("Open a folder first.");
     private ListedEntry? Selection => entries.SelectedItem as ListedEntry;
@@ -230,6 +253,24 @@ internal sealed class FolderPane : GroupBox
         report("Copied to clipboard: " + Path.GetFileName(path));
     }
 
+    private void SafeDelete()
+    {
+        string path = SelectedFile();
+        recovery.Move(path);
+        if (OtherPane is { } other && string.Equals(location, other.location, StringComparison.OrdinalIgnoreCase))
+            other.RefreshIfOpen();
+        try
+        {
+            RefreshListing();
+        }
+        catch (Exception error) when (IsActionError(error))
+        {
+            report($"Moved {Path.GetFileName(path)} to Recovery. Refresh failed. {error.Message}");
+            return;
+        }
+        report($"Moved {Path.GetFileName(path)} to Recovery.");
+    }
+
     private void PasteFile() => CopyIntoPane(DropFile(Clipboard.GetDataObject())
         ?? throw new IOException("Copy one regular file to the clipboard first."));
 
@@ -278,6 +319,7 @@ internal sealed class FolderPane : GroupBox
             Keys.Control | Keys.C => CopySelection,
             Keys.Control | Keys.V => PasteFile,
             Keys.Control | Keys.E => ShowInExplorer,
+            Keys.Delete => SafeDelete,
             _ => null
         };
         if (action is not null)

@@ -50,9 +50,9 @@ pub struct ExcludedMove {
 #[derive(Serialize)]
 pub struct ProposedMove {
     id: usize,
-    source: Relative,
-    destination: Relative,
-    creates: Vec<Relative>,
+    pub(crate) source: Relative,
+    pub(crate) destination: Relative,
+    pub(crate) creates: Vec<Relative>,
     #[serde(skip)]
     checked: FileState,
 }
@@ -167,6 +167,19 @@ struct Step {
 
 impl Plan {
     pub fn for_review(root: &Path, review: &Review, journal: &Path) -> Self {
+        let plan = Self::for_move_review(root, review, journal);
+        #[cfg(target_os = "macos")]
+        let plan = {
+            let mut plan = plan;
+            if plan.unavailable.is_none() {
+                plan.capture_tags(review);
+            }
+            plan
+        };
+        plan
+    }
+
+    pub(crate) fn for_move_review(root: &Path, review: &Review, journal: &Path) -> Self {
         let mut plan = Self {
             moves: Vec::new(),
             tags: Vec::new(),
@@ -223,8 +236,6 @@ impl Plan {
                     .map(<[String]>::to_vec)
                     .collect();
             }
-            #[cfg(target_os = "macos")]
-            plan.capture_tags(review);
             Ok(())
         })();
         if let Err(error) = result {
@@ -233,6 +244,33 @@ impl Plan {
             plan.unavailable = Some(error.to_string());
         }
         plan
+    }
+
+    #[cfg(feature = "experimental-mcp")]
+    pub(crate) fn apply_reviewed_move(
+        self,
+        source: &[String],
+        journal: &Path,
+        approve: impl FnOnce(&str, &ProposedMove) -> io::Result<()>,
+        check: impl Fn() -> io::Result<()>,
+    ) -> io::Result<Batch> {
+        if let Some(error) = &self.unavailable {
+            return Err(failure(error));
+        }
+        let step = self
+            .moves
+            .iter()
+            .find(|step| step.source == source)
+            .ok_or_else(|| failure("The saved recipe does not propose a move for this file."))?;
+        let root = self
+            .root
+            .to_str()
+            .ok_or_else(|| failure("The full review folder cannot be shown as UTF-8."))?;
+        let batch = self.prepare_batch(&BTreeSet::from([step.id]))?;
+        batch.check_rename(journal)?;
+        approve(root, step)?;
+        batch.check_rename(journal)?;
+        batch.apply_guarded(journal, check)
     }
 
     #[cfg(target_os = "macos")]
@@ -429,9 +467,19 @@ impl Plan {
 }
 
 impl Batch {
-    fn apply(mut self, journal: &Path) -> io::Result<Self> {
+    fn apply(self, journal: &Path) -> io::Result<Self> {
+        self.apply_guarded(journal, || Ok(()))
+    }
+
+    fn apply_guarded(
+        mut self,
+        journal: &Path,
+        check: impl Fn() -> io::Result<()>,
+    ) -> io::Result<Self> {
         let batch = &mut self;
+        check()?;
         let journal = OperationJournal::open(journal)?;
+        check()?;
         batch.save(&journal, false)?;
 
         // Check sources and their entire destination chain before creating any
@@ -453,6 +501,11 @@ impl Batch {
             if batch.steps[index].status != Outcome::Pending {
                 continue;
             }
+            if let Err(error) = check() {
+                batch.steps[index].skip(error);
+                batch.save(&journal, true)?;
+                break;
+            }
             match batch.apply_step(index, &journal) {
                 Ok(()) => batch.steps[index].status = Outcome::Completed,
                 Err(error) if batch.steps[index].status == Outcome::Applying => {
@@ -463,6 +516,13 @@ impl Batch {
             batch.save(&journal, true)?;
         }
         Ok(self)
+    }
+
+    #[cfg(feature = "experimental-mcp")]
+    pub(crate) fn approved_move_completed(&self) -> bool {
+        self.steps
+            .last()
+            .is_some_and(|step| step.status == Outcome::Completed)
     }
 }
 

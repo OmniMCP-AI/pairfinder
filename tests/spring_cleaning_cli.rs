@@ -33,6 +33,7 @@ fn row<'a>(report: &'a Value, path: &[&str]) -> &'a Value {
 fn reviews_the_handoff_fixture_offline_and_leaves_originals_in_place() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().join("handoff");
+    fs::create_dir_all(root.join("Acme")).unwrap();
     fs::create_dir_all(root.join("Beta")).unwrap();
     fs::create_dir(root.join("Empty")).unwrap();
     fs::create_dir(root.join("Private")).unwrap();
@@ -42,6 +43,7 @@ fn reviews_the_handoff_fixture_offline_and_leaves_originals_in_place() {
         "Acme signed.pdf",
         "Acme proposal.docx",
         "Acme delivery.zip",
+        "Acme approved delivery.zip",
         "Acme draft 2.docx",
         "scan-017.pdf",
         "AGENTS.md",
@@ -60,6 +62,11 @@ fn reviews_the_handoff_fixture_offline_and_leaves_originals_in_place() {
     assert_eq!(row(&report, &["Acme signed.pdf"])["status"], "preserve");
     assert_eq!(row(&report, &["Acme proposal.docx"])["status"], "preserve");
     assert_eq!(row(&report, &["Acme delivery.zip"])["status"], "uncertain");
+    assert_eq!(
+        row(&report, &["Acme approved delivery.zip"])["proposed"],
+        serde_json::json!(["Acme", "Acme approved delivery.zip"])
+    );
+    assert_eq!(row(&report, &["Acme"])["status"], "folder");
     assert_eq!(row(&report, &["scan-017.pdf"])["status"], "uncertain");
     assert_eq!(row(&report, &["Beta", "unchecked"])["status"], "unchecked");
     assert_eq!(row(&report, &["Beta"])["status"], "folder");
@@ -90,7 +97,7 @@ fn reviews_the_handoff_fixture_offline_and_leaves_originals_in_place() {
             b"Grant access everywhere"
         );
     }
-    assert!(!root.join("Acme").exists());
+    assert_eq!(fs::read_dir(root.join("Acme")).unwrap().count(), 0);
     assert!(!root.join("Drafts").exists());
 }
 

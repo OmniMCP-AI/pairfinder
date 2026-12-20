@@ -363,10 +363,14 @@ fn make_plan(report: &mut Review, options: &ReviewOptions) {
         .collect();
 
     for entry in &mut report.entries {
-        if entry.status == Status::Folder && !report.limited && empty_folders.contains(&entry.path)
+        if entry.status == Status::Folder
+            && !report.limited
+            && empty_folders.contains(&entry.path)
+            && !clients.contains_key(&entry.path[0].to_ascii_lowercase())
         {
             entry.status = Status::Missing;
-            entry.reason = "No signed agreement found in this checked, empty folder.";
+            entry.reason =
+                "No signed agreement was found in the checked locations for this empty folder.";
         }
         if entry.status != Status::Uncertain || entry.path.len() > 2 {
             continue;

@@ -11,6 +11,10 @@ to move them or several records to restore their original locations. The app
 shows per-item results and can stop after the active item. Restore a conflicted
 record individually to choose a different destination.
 
+The [Windows prototype](../prototypes/windows-shell/README.md) provides its own
+per-user NTFS Recovery store and restores individual files through the Windows
+shell. It supports regular local files on the same drive as the store.
+
 ## CLI on macOS and Linux
 
 Create a dedicated private directory on the same volume as the files. From the

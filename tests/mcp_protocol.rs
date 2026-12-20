@@ -504,3 +504,223 @@ async fn client_can_cancel_running_disk_tools_and_the_reviewed_skill() {
     client.cancel().await.unwrap();
     running.cancel().await.unwrap();
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn saved_skill_move_needs_local_approval_and_can_be_undone_from_history() {
+    use pairfinder_core::{cleaning_plan, mcp::SpringCleaningV1Grant};
+    use std::sync::{atomic::AtomicBool, atomic::Ordering, Mutex};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap().join("work");
+    let journal = fixture.path().canonicalize().unwrap().join("journal");
+    std::fs::create_dir(&root).unwrap();
+    let source = root.join("Example draft.docx");
+    let destination = root.join("Drafts/Example/Example draft.docx");
+    std::fs::write(&source, b"private draft").unwrap();
+    std::fs::write(root.join("Example signed.pdf"), b"signed agreement").unwrap();
+    let access = Arc::new(Access::default());
+    access.grant(&root, false).unwrap();
+    let grant = SpringCleaningV1Grant::approve(&root).unwrap();
+    let approve = Arc::new(AtomicBool::new(false));
+    let change_source = Arc::new(AtomicBool::new(false));
+    let decisions = Arc::new(Mutex::new(Vec::new()));
+    let local_approve = approve.clone();
+    let local_change = change_source.clone();
+    let local_decisions = decisions.clone();
+    let local_source = source.clone();
+    let server = Server::new(access)
+        .with_spring_cleaning_v1_moves(grant, journal.clone(), move |review, _cancelled| {
+            local_decisions
+                .lock()
+                .unwrap()
+                .push(serde_json::to_value(review).unwrap());
+            if local_change.swap(false, Ordering::AcqRel) {
+                std::fs::write(&local_source, b"edited after review")?;
+            }
+            Ok(local_approve.load(Ordering::Acquire))
+        })
+        .unwrap();
+    let (server_io, client_io) = tokio::io::duplex(8192);
+    let running = tokio::spawn(async move { server.serve(server_io).await.unwrap() });
+    let client = ().serve(client_io).await.unwrap();
+    let running = running.await.unwrap();
+    let name = "spring_cleaning_propose_move_v1";
+    let tools = client.list_all_tools().await.unwrap();
+    assert!(tools.iter().any(|tool| tool.name == name));
+    assert!(!tools.iter().any(|tool| tool.name.contains("approve")));
+    let request = |arguments: serde_json::Value| {
+        CallToolRequestParams::new(name).with_arguments(arguments.as_object().unwrap().clone())
+    };
+    for arguments in [
+        serde_json::json!({"source": ["Example draft.docx"], "approved": true}),
+        serde_json::json!({"source": ["Example draft.docx"], "destination": ["changed.docx"]}),
+        serde_json::json!({"source": ["Example signed.pdf"]}),
+    ] {
+        let rejected = client.call_tool(request(arguments)).await.unwrap();
+        assert_eq!(rejected.is_error, Some(true));
+    }
+    assert!(decisions.lock().unwrap().is_empty());
+
+    let refused = client
+        .call_tool(request(
+            serde_json::json!({"source": ["Example draft.docx"]}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(refused.is_error, Some(true));
+    assert!(source.exists());
+    assert!(!root.join("Drafts").exists());
+    assert!(!journal.exists());
+    assert_eq!(
+        *decisions.lock().unwrap(),
+        [serde_json::json!({
+            "root": root,
+            "source": ["Example draft.docx"],
+            "destination": ["Drafts", "Example", "Example draft.docx"],
+            "creates": [["Drafts"], ["Drafts", "Example"]],
+        })],
+    );
+
+    approve.store(true, Ordering::Release);
+    change_source.store(true, Ordering::Release);
+    let stale = client
+        .call_tool(request(
+            serde_json::json!({"source": ["Example draft.docx"]}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(stale.is_error, Some(true));
+    assert_eq!(std::fs::read(&source).unwrap(), b"edited after review");
+    assert!(!root.join("Drafts").exists());
+    assert!(!journal.exists());
+
+    let applied = client
+        .call_tool(request(
+            serde_json::json!({"source": ["Example draft.docx"]}),
+        ))
+        .await
+        .unwrap();
+    assert_ne!(applied.is_error, Some(true), "{applied:?}");
+    let applied: serde_json::Value =
+        serde_json::from_str(&applied.content[0].as_text().unwrap().text).unwrap();
+    assert_eq!(applied["status"], "completed");
+    assert!(!source.exists());
+    assert_eq!(std::fs::read(&destination).unwrap(), b"edited after review");
+    assert_eq!(
+        std::fs::read(root.join("Example signed.pdf")).unwrap(),
+        b"signed agreement"
+    );
+
+    let history = cleaning_plan::history(&journal).unwrap();
+    let [batch] = history.as_slice() else {
+        panic!("expected one batch")
+    };
+    assert_eq!(applied["batch_id"], batch.id);
+    cleaning_plan::undo(&journal, &batch.id).unwrap();
+    assert_eq!(std::fs::read(&source).unwrap(), b"edited after review");
+    assert!(!root.join("Drafts").exists());
+    client.cancel().await.unwrap();
+    running.cancel().await.unwrap();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn a_pending_local_move_approval_stops_on_client_cancellation_or_grant_revocation() {
+    use pairfinder_core::mcp::SpringCleaningV1Grant;
+    use rmcp::{model::CallToolRequest, service::PeerRequestOptions};
+    use std::{
+        sync::Mutex,
+        time::{Duration, Instant},
+    };
+
+    for revoke in [false, true] {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap().join("work");
+        let journal = fixture.path().canonicalize().unwrap().join("journal");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("Example draft.docx"), b"draft").unwrap();
+        std::fs::write(root.join("Example signed.pdf"), b"signed").unwrap();
+        let access = Arc::new(Access::default());
+        access.grant(&root, false).unwrap();
+        let grant = SpringCleaningV1Grant::approve(&root).unwrap();
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let (stopped, observed) = tokio::sync::oneshot::channel();
+        let channels = Mutex::new(Some((entered, stopped)));
+        let server = Server::with_capacity(access, 1)
+            .with_spring_cleaning_v1_moves(grant.clone(), journal.clone(), move |_, cancelled| {
+                let (entered, stopped) = channels.lock().unwrap().take().unwrap();
+                let _ = entered.send(());
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !cancelled() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let _ = stopped.send(cancelled());
+                // A late approval must still pass the grant and request checks.
+                Ok(true)
+            })
+            .unwrap();
+        let (server_io, client_io) = tokio::io::duplex(8192);
+        let running = tokio::spawn(async move { server.serve(server_io).await.unwrap() });
+        let client = ().serve(client_io).await.unwrap();
+        let running = running.await.unwrap();
+        let name = "spring_cleaning_propose_move_v1";
+        let request = || {
+            CallToolRequestParams::new(name).with_arguments(
+                serde_json::json!({"source": ["Example draft.docx"]})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+        };
+        let pending = client
+            .send_cancellable_request(
+                CallToolRequest::new(request()).into(),
+                PeerRequestOptions::no_options(),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        if revoke {
+            grant.revoke();
+            let list = client.list_all_tools().await.unwrap();
+            assert!(!list
+                .iter()
+                .any(|tool| tool.name.starts_with("spring_cleaning_")));
+            assert!(client.call_tool(request()).await.is_err());
+            assert!(pending.await_response().await.is_ok());
+        } else {
+            pending
+                .cancel(Some("no longer needed".into()))
+                .await
+                .unwrap();
+        }
+        assert!(tokio::time::timeout(Duration::from_secs(5), observed)
+            .await
+            .unwrap()
+            .unwrap());
+        // A successful read through the sole worker slot establishes that
+        // the stopped move released it before we inspect the fixture.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while client
+                .call_tool(scan_request("list", &root, 1))
+                .await
+                .unwrap()
+                .is_error
+                == Some(true)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(root.join("Example draft.docx").exists());
+        assert!(!root.join("Drafts").exists());
+        assert!(!journal.exists());
+        client.cancel().await.unwrap();
+        running.cancel().await.unwrap();
+    }
+}

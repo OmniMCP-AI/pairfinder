@@ -1,10 +1,17 @@
-//! Experimental read-only MCP access. See docs/mcp-experimental.md for limitations.
+//! Experimental, opt-in MCP access. See docs/mcp-experimental.md for limitations.
 #[cfg(unix)]
 pub use crate::mcp_server::Server;
 #[cfg(unix)]
 #[path = "mcp_disk.rs"]
 mod disk;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "mcp_spring_cleaning.rs"]
+mod spring_cleaning_moves;
 use cap_std::{ambient_authority, fs::Dir};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use spring_cleaning_moves::SpringCleaningMove;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) use spring_cleaning_moves::SpringCleaningMoveAccess;
 use std::{
     collections::HashMap,
     fs, io,

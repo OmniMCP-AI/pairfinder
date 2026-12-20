@@ -53,7 +53,7 @@ internal sealed class DesktopActions(string listingProgram)
             ?? throw new IOException("Invalid folder listing.");
     }
 
-    private static string LocalPath(string path)
+    public static string LocalPath(string path)
     {
         if (!Path.IsPathFullyQualified(path) || path.Length < 3 || path[1] != ':' ||
             path.AsSpan(2).Contains(':'))

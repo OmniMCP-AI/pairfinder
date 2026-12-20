@@ -172,33 +172,40 @@ impl AuthorizedRead {
         &self,
         cancelled: &dyn Fn() -> bool,
     ) -> io::Result<SpringCleaningReview> {
-        self.scan(cancelled, |directory, scope| {
-            let review = spring_cleaning::review_saved_v1(&directory, scope)?;
-            let mut details = DetailBudget::new(MAX_RESULTS);
-            let mut entries = Vec::new();
-            for entry in review.entries {
-                let bytes = entry
-                    .path
-                    .iter()
-                    .chain(entry.proposed.iter().flatten())
-                    .map(String::len)
-                    .sum();
-                if details.keep(entries.len(), bytes) {
-                    entries.push(SpringCleaningEntry {
-                        path: entry.path,
-                        status: entry.status,
-                        size: entry.size,
-                        reason: entry.reason,
-                        proposed: entry.proposed,
-                    });
-                }
+        let review = self.saved_review(cancelled)?;
+        let mut details = DetailBudget::new(MAX_RESULTS);
+        let mut entries = Vec::new();
+        for entry in review.entries {
+            let bytes = entry
+                .path
+                .iter()
+                .chain(entry.proposed.iter().flatten())
+                .map(String::len)
+                .sum();
+            if details.keep(entries.len(), bytes) {
+                entries.push(SpringCleaningEntry {
+                    path: entry.path,
+                    status: entry.status,
+                    size: entry.size,
+                    reason: entry.reason,
+                    proposed: entry.proposed,
+                });
             }
-            Ok(SpringCleaningReview {
-                limited: review.limited,
-                truncated: details.truncated,
-                suggested_purpose: review.suggested_purpose,
-                entries,
-            })
+        }
+        Ok(SpringCleaningReview {
+            limited: review.limited,
+            truncated: details.truncated,
+            suggested_purpose: review.suggested_purpose,
+            entries,
+        })
+    }
+
+    pub(super) fn saved_review(
+        &self,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<spring_cleaning::Review> {
+        self.scan(cancelled, |directory, scope| {
+            spring_cleaning::review_saved_v1(&directory, scope)
         })
     }
 }

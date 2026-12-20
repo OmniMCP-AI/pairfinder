@@ -24,7 +24,7 @@ struct CleaningReport: Decodable {
             switch self {
             case .folder: return "Folder"
             case .preserve: return "Keep"
-            case .missing: return "Expected item missing"
+            case .missing: return "No agreement in checked locations"
             case .uncertain: return "Uncertain"
             case .unavailable: return "Unreadable"
             case .excluded: return "Excluded"
