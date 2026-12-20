@@ -78,6 +78,7 @@ struct FinderChecks {
         let secondCopy = try Data(contentsOf: URL(fileURLWithPath: others.path))
         let secondSource = try Data(contentsOf: second)
         precondition(secondCopy == secondSource)
+        try await checkBatch(in: root, files: files)
         print("Finder transfer fixtures passed")
     }
 
@@ -99,5 +100,34 @@ struct FinderChecks {
             FileAction(kind: .copy, source: file.path, destinationFolder: destination, initialName: file.name)
                 .submit(name: file.name, keepBoth: keepBoth, on: worker) { continuation.resume(with: $0) }
         }
+    }
+
+    @MainActor
+    private static func checkBatch(in root: URL, files: [FinderTransfer.File]) async throws {
+        let manager = FileManager.default
+        let cancelledDestination = root.appendingPathComponent("Stopped", isDirectory: true)
+        try manager.createDirectory(at: cancelledDestination, withIntermediateDirectories: false)
+        let stopped = FileTransferBatch()
+        await withCheckedContinuation { continuation in
+            stopped.start(FileTransfer(files: files, destination: path(cancelledDestination)), keepBoth: false,
+                          recordUndo: false) { continuation.resume() }
+            stopped.stopAfterCurrent()
+        }
+        precondition(stopped.phase == .finished && stopped.messages.count == 1)
+        precondition(stopped.messages[0].hasPrefix("Copied "))
+        let names = try manager.contentsOfDirectory(atPath: cancelledDestination.path)
+        precondition(names == [String(decoding: files[0].name, as: UTF8.self)])
+
+        let finishedDestination = root.appendingPathComponent("Finished", isDirectory: true)
+        try manager.createDirectory(at: finishedDestination, withIntermediateDirectories: false)
+        let missing = FinderTransfer.File(path: path(root.appendingPathComponent("missing")), name: Data("missing".utf8))
+        let completed = FileTransferBatch()
+        await withCheckedContinuation { continuation in
+            completed.start(FileTransfer(files: [missing] + files, destination: path(finishedDestination)), keepBoth: false,
+                            recordUndo: false) { continuation.resume() }
+        }
+        precondition(completed.phase == .finished && completed.messages.count == 3)
+        precondition(completed.messages[0].contains("missing:"))
+        precondition(completed.messages.dropFirst().allSatisfy { $0.hasPrefix("Copied ") })
     }
 }

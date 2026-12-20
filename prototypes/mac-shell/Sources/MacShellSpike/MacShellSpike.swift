@@ -169,7 +169,7 @@ private struct ShellView: View {
     @State private var zipItem: Item?
     @State private var recoveryRequest: RecoveryRequest?
     @State private var fileAction: FileAction?
-    @State private var finderCopy: FinderCopy?
+    @State private var fileTransfer: FileTransfer?
     @State private var incomingTransfer: UUID?
     @State private var workspacesOpen = false
     @State private var workspaceToOpen: NamedWorkspace?
@@ -262,8 +262,8 @@ private struct ShellView: View {
                 space.sample()
             }
         }
-        .sheet(item: $finderCopy) { request in
-            FinderCopySheet(request: request) {
+        .sheet(item: $fileTransfer) { request in
+            FileTransferSheet(request: request) {
                 left.reload()
                 right.reload()
                 space.sample()
@@ -335,7 +335,7 @@ private struct ShellView: View {
         into model: PaneModel, openFolder: Bool,
         read: (@escaping ([URL]) -> Void) -> Void
     ) -> Bool {
-        guard window?.attachedSheet == nil, finderCopy == nil, incomingTransfer == nil else { return false }
+        guard window?.attachedSheet == nil, fileTransfer == nil, incomingTransfer == nil else { return false }
         let token = UUID()
         incomingTransfer = token
         let destination = model.navigation.rawPath
@@ -346,7 +346,7 @@ private struct ShellView: View {
                     guard incomingTransfer == token else { return }
                     incomingTransfer = nil
                     guard model.navigation.rawPath == destination,
-                          window?.attachedSheet == nil, finderCopy == nil else { return }
+                          window?.attachedSheet == nil, fileTransfer == nil else { return }
                     switch input {
                     case .success(.folder(let path)):
                         let target: Pane = model === left ? .left : .right
@@ -354,7 +354,7 @@ private struct ShellView: View {
                         focus = target
                         model.open(rawPath: path)
                     case .success(.files(let files)):
-                        finderCopy = FinderCopy(files: files, destination: destination)
+                        fileTransfer = FileTransfer(files: files, destination: destination)
                     case .failure(let error):
                         model.error = error.localizedDescription
                     }
@@ -409,6 +409,8 @@ private struct ShellView: View {
                 .onTapGesture(count: 2) { model.selection = [item.id]; model.activate(item) }
                 .onDrag { FinderTransfer.dragProvider(for: item.fileURL) }
                 .contextMenu {
+                    let selected = model.selection.contains(item.id) ? model.selectedItems : [item]
+                    let destination = (pane == .left ? right : left).navigation.rawPath
                     Button("Open") { model.activate(item) }
                     if item.isZIP {
                         Button("Browse ZIP Contents…") { zipItem = item }
@@ -419,7 +421,7 @@ private struct ShellView: View {
                     Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.fileURL]) }
                     ShareLink(item: item.fileURL)
                     Button("Copy") {
-                        copy(model.selection.contains(item.id) ? model.selectedItems : [item], from: model)
+                        copy(selected, from: model)
                     }
                     Divider()
                     Button("Rename…") {
@@ -427,19 +429,28 @@ private struct ShellView: View {
                                                 destinationFolder: model.navigation.rawPath,
                                                 initialName: item.rawName)
                     }
-                    if !item.directory {
-                        Button("Copy to Other Pane…") {
-                            let other = pane == .left ? right : left
-                            fileAction = FileAction(kind: .copy, source: item.path,
-                                                    destinationFolder: other.navigation.rawPath,
+                    if selected.count > 1 {
+                        Button("Copy \(selected.count) Items to Other Pane…") {
+                            transfer(selected, to: destination, kind: .copy)
+                        }
+                        .disabled(selected.contains { $0.directory })
+                        Button("Move \(selected.count) Items to Other Pane…") {
+                            transfer(selected, to: destination, kind: .move)
+                        }
+                        .disabled(model.navigation.rawPath == destination)
+                    } else {
+                        if !item.directory {
+                            Button("Copy to Other Pane…") {
+                                fileAction = FileAction(kind: .copy, source: item.path,
+                                                        destinationFolder: destination,
+                                                        initialName: item.rawName)
+                            }
+                        }
+                        Button("Move to Other Pane…") {
+                            fileAction = FileAction(kind: .move, source: item.path,
+                                                    destinationFolder: destination,
                                                     initialName: item.rawName)
                         }
-                    }
-                    Button("Move to Other Pane…") {
-                        let other = pane == .left ? right : left
-                        fileAction = FileAction(kind: .move, source: item.path,
-                                                destinationFolder: other.navigation.rawPath,
-                                                initialName: item.rawName)
                     }
                 }
             }
@@ -454,6 +465,11 @@ private struct ShellView: View {
         .padding(.vertical, 8)
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(focus == pane ? Color.accentColor : Color.clear, lineWidth: 3))
         .frame(minWidth: 250, maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func transfer(_ items: [Item], to destination: Data, kind: FileTransfer.Kind) {
+        let files = items.map { FinderTransfer.File(path: $0.path, name: $0.rawName) }
+        fileTransfer = FileTransfer(files: files, destination: destination, kind: kind)
     }
 }
 

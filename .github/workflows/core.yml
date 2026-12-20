@@ -35,7 +35,7 @@ jobs:
           TMPDIR="$check_dir" "$check_dir/overlay-check"
           swiftc -target "$target" -parse-as-library -I "$check_dir" -L "$check_dir" -lPaneNavigation \
             -Xlinker -rpath -Xlinker "$check_dir" \
-            prototypes/mac-shell/Sources/MacShellSpike/{FileActionSheet,FinderTransfer}.swift \
+            prototypes/mac-shell/Sources/MacShellSpike/{FileActionSheet,FileTransferSheet,FinderTransfer}.swift \
             prototypes/mac-shell/Checks/Finder/main.swift -o "$check_dir/finder-check"
           TMPDIR="$check_dir" "$check_dir/finder-check"
           swiftc -target "$target" -parse-as-library -I "$check_dir" -L "$check_dir" -lPaneNavigation \
