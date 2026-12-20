@@ -13,7 +13,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
@@ -594,13 +594,31 @@ impl Bridge {
 
     async fn read_command_output(
         &mut self,
-        mut command: Command,
+        command: Command,
         input: Option<&[u8]>,
         limit: u64,
         output: &mut impl Write,
         duration: Duration,
         fail_on_stderr: Option<&'static str>,
     ) -> Result<u64, &'static str> {
+        let (total, status) = self
+            .run_command(command, input, limit, output, duration, fail_on_stderr)
+            .await?;
+        if !status.success() {
+            return Err(ACCESS);
+        }
+        Ok(total)
+    }
+
+    async fn run_command(
+        &mut self,
+        mut command: Command,
+        input: Option<&[u8]>,
+        limit: u64,
+        output: &mut impl Write,
+        duration: Duration,
+        fail_on_stderr: Option<&'static str>,
+    ) -> Result<(u64, ExitStatus), &'static str> {
         let mut child = command
             .stdin(if input.is_some() {
                 Stdio::piped()
@@ -649,13 +667,11 @@ impl Bridge {
                 }
                 output.write_all(&bytes[..count]).map_err(|_| DESTINATION)?;
             }
-            if !child.wait().await.map_err(|_| ACCESS)?.success() {
-                return Err(ACCESS);
-            }
-            Ok(total)
+            let status = child.wait().await.map_err(|_| ACCESS)?;
+            Ok((total, status))
         };
         let work =
-            async { tokio::try_join!(read_output, reject_diagnostics).map(|(total, ())| total) };
+            async { tokio::try_join!(read_output, reject_diagnostics).map(|(result, ())| result) };
         let result = tokio::select! {
             biased;
             _ = self.terminate.recv() => Err(CANCELLED),

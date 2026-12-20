@@ -43,7 +43,7 @@ struct ProviderRelaySheet: View {
                 LabeledContent("Time limit") { Text("5 minutes each for staging and upload") }
                 Text("Route: SMB share → private temporary storage on this Mac → Google Drive over rclone.")
                 Text("The copy uses up to the file size in temporary local storage and counts toward applicable network and Drive quotas. Provider and data-plan charges may apply.")
-                Text("PairFinder checks the folder and copy name before uploading. A concurrent Drive change can move the folder or create a same-named file between checks. A same-named file created during that time could be updated.")
+                Text("PairFinder checks the folder and copy name before uploading. If a same-named file appears during upload, Drive can keep both files or rclone can overwrite the other file’s contents. A moved destination folder can receive the copy at its new location.")
                 Text("The original stays on the SMB share. Interrupted copies can’t be resumed or undone in PairFinder. Check the reviewed name in Drive after a failure or cancellation. Your Drive permissions govern manual cleanup.")
             }
             if let message = browser.message { Text(message).textSelection(.enabled) }

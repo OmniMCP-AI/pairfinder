@@ -824,13 +824,16 @@ upload uses network data and applicable Drive storage and upload quotas.
 Each review uses a new copy name containing a random identifier. PairFinder
 checks the exact name in Drive, including names of Google Docs and shortcuts,
 and stops on an observed collision or a reported folder or search error.
-Only one upload for a review can run on
-this Mac at a time. Drive permits duplicate names and rclone
-checks the name separately from uploading. A concurrent same-named creation
-can lead to a duplicate or the update of that object. A folder moved during
-upload can receive the file at its new path. PairFinder reports verified
-contents when the folder path still resolves to the reviewed ID and Drive lists
-one matching object with the exact name, expected size, SHA-256 and upload marker.
+The upload looks for live files inside the reviewed folder ID, even if the
+rclone remote is configured to show shared, starred, or trashed files. Only one
+upload for a review can run on this Mac at a time. Drive permits duplicate names
+and rclone checks the name separately from uploading. If a same-named file
+appears during upload, Drive can keep both files or rclone can overwrite the
+other file’s contents. If rclone reports that it skipped the upload, PairFinder
+checks the reviewed folder for a collision before asking you to review again.
+A folder moved during upload can receive the file at its new path. PairFinder
+reports verified contents when the folder path still resolves to the reviewed ID
+and Drive lists one object with the exact name, size, SHA-256 and upload marker.
 If Drive lists multiple matches, PairFinder reports the collision and asks you
 to check the reviewed name before retrying. The marker is stored as a Drive
 file property.
