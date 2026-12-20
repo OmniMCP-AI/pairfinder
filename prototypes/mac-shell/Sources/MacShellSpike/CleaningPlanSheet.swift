@@ -356,7 +356,6 @@ struct CleaningHistorySheet: View {
                 Button("Undo Completed Steps…") { undoConfirmation = true }
                     .disabled(busy || batch?.steps.contains(where: {
                         $0.status == .completed || $0.status == .applying
-                            || ($0.status == .undoing && $0.action.tag != nil)
                     }) != true)
             }
         }

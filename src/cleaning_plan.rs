@@ -631,6 +631,11 @@ fn open_tag_file(dir: &File, leaf: &str) -> io::Result<(File, FileState, (i64, i
     if checked_tag_state(&current)? != expected || file_birth(&current) != file_birth(&stat) {
         return Err(stale());
     }
+    if crate::is_finder_alias(&file)? {
+        return Err(failure(
+            "Finder aliases cannot be tagged in a cleaning batch.",
+        ));
+    }
     if unsafe {
         libc::faccessat(
             dir.as_raw_fd(),
@@ -1054,13 +1059,9 @@ pub fn undo(path: &Path, id: &str) -> io::Result<Batch> {
             }
             continue;
         }
-        let step = &batch.steps[index];
-        #[cfg(target_os = "macos")]
-        let retrying_tag =
-            step.status == Outcome::Undoing && matches!(step.action, Action::Tag { .. });
-        #[cfg(not(target_os = "macos"))]
-        let retrying_tag = false;
-        if step.status != Outcome::Completed && !retrying_tag {
+        // An interrupted undo may already have removed the tag. A matching
+        // tag present at restart might have been added again by the user.
+        if batch.steps[index].status != Outcome::Completed {
             continue;
         }
         let result = undo_step(&mut batch, index, &journal);

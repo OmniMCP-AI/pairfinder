@@ -33,6 +33,39 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+#[cfg(unix)]
+fn is_finder_alias(file: &fs::File) -> io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let mut info = [0u8; 32];
+        // Finder marks an alias with kIsAlias (0x8000) in the FinderInfo flags.
+        let count = unsafe {
+            libc::fgetxattr(
+                file.as_raw_fd(),
+                c"com.apple.FinderInfo".as_ptr(),
+                info.as_mut_ptr().cast(),
+                info.len(),
+                0,
+                0,
+            )
+        };
+        if count >= 0 {
+            return Ok(count >= 10 && info[8] & 0x80 != 0);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ENOATTR | libc::ENOTSUP) => Ok(false),
+            _ => Err(error),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = file;
+        Ok(false)
+    }
+}
+
 fn candidate_path(path: &Path, number: usize) -> io::Result<PathBuf> {
     if number == 1 {
         return Ok(path.to_path_buf());

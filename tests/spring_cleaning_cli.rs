@@ -263,7 +263,15 @@ fn approval_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::Path
 #[test]
 fn applies_only_selected_steps_and_undoes_from_a_new_process() {
     let (_fixture, root, journal) = approval_fixture();
+    #[cfg(target_os = "macos")]
+    let draft = {
+        let draft = root.join("Acme notes draft.pdf");
+        fs::write(&draft, b"draft").unwrap();
+        draft
+    };
     let mut review = NativeReview::open(&root, &journal);
+    #[cfg(target_os = "macos")]
+    assert_eq!(review.preview["plan"]["tags"].as_array().unwrap().len(), 1);
     assert!(!journal.exists());
     assert!(!root.join("Acme").exists());
     let selected = review
@@ -279,6 +287,8 @@ fn applies_only_selected_steps_and_undoes_from_a_new_process() {
         fs::read(root.join("Acme/Acme proposal.docx")).unwrap(),
         b"proposal"
     );
+    #[cfg(target_os = "macos")]
+    assert!(finder_tags(&draft).is_none());
     cleaning_history(&journal, batch["id"].as_str());
     assert_eq!(
         fs::read(root.join("Acme proposal.docx")).unwrap(),
@@ -411,12 +421,22 @@ fn refuses_changed_and_unsafe_tag_targets() {
     let draft = root.join("Acme notes draft.pdf");
     let excluded = root.join("Acme private draft.pdf");
     let linked = root.join("Acme linked draft.pdf");
+    let alias = root.join("Acme Finder alias draft.pdf");
     let outside = fixture.path().join("outside.pdf");
     fs::write(&draft, b"draft").unwrap();
     fs::write(&excluded, b"excluded").unwrap();
     fs::write(&outside, b"outside").unwrap();
     fs::hard_link(&outside, &linked).unwrap();
     symlink(&outside, root.join("Acme symlink draft.pdf")).unwrap();
+    fs::write(&alias, b"alias").unwrap();
+    let mut finder_info = [0u8; 32];
+    finder_info[8] = 0x80;
+    assert!(Command::new("/usr/bin/xattr")
+        .args(["-wx", "com.apple.FinderInfo", &hex(&finder_info)])
+        .arg(&alias)
+        .status()
+        .unwrap()
+        .success());
 
     let mut review =
         NativeReview::open_with_flags(&root, &journal, &["--exclude", "Acme private draft.pdf"]);
@@ -426,6 +446,14 @@ fn refuses_changed_and_unsafe_tag_targets() {
         tags[0]["source"],
         serde_json::json!(["Acme notes draft.pdf"])
     );
+    assert!(review.preview["plan"]["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(
+            |entry| entry["source"] == serde_json::json!(["Acme Finder alias draft.pdf"])
+                && entry["reason"].as_str().unwrap().contains("Finder aliases")
+        ));
     let id = tags[0]["id"].clone();
     set_finder_tags(&draft, &["Newer\n6"]);
     let newer = finder_tags(&draft);
@@ -435,6 +463,49 @@ fn refuses_changed_and_unsafe_tag_targets() {
     assert_eq!(finder_tags(&draft), newer);
     assert!(finder_tags(&outside).is_none());
     assert!(finder_tags(&excluded).is_none());
+    assert!(finder_tags(&alias).is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn undo_recovers_completed_tags_and_preserves_uncertain_tag_steps() {
+    let (_fixture, root, journal) = approval_fixture();
+    let applying = root.join("Acme A draft.pdf");
+    let completed = root.join("Acme B draft.pdf");
+    let undoing = root.join("Acme C draft.pdf");
+    for file in [&applying, &completed, &undoing] {
+        fs::write(file, b"draft").unwrap();
+    }
+    let mut review = NativeReview::open(&root, &journal);
+    let selected = review.preview["plan"]["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tag| tag["id"].clone())
+        .collect();
+    review.approval(selected);
+    let mut batch = review.result();
+    let id = batch["id"].as_str().unwrap().to_owned();
+    // Simulate persisted outcomes after interruption at the metadata write.
+    batch["steps"][0]["status"] = "applying".into();
+    batch["steps"][2]["status"] = "undoing".into();
+    fs::write(
+        journal.join(format!("cleaning-{id}.batch")),
+        serde_json::to_vec(&batch).unwrap(),
+    )
+    .unwrap();
+    // The undo may have removed Review before a person added it again.
+    set_finder_tags(&undoing, &["Review\n0", "Later\n2"]);
+    let before_applying = finder_tags(&applying);
+    let before_undoing = finder_tags(&undoing);
+
+    let reverted = cleaning_history(&journal, Some(&id));
+    assert_eq!(reverted["steps"][0]["status"], "applying");
+    assert_eq!(reverted["steps"][1]["status"], "undone");
+    assert_eq!(reverted["steps"][2]["status"], "undoing");
+    assert_eq!(finder_tags(&applying), before_applying);
+    assert!(finder_tags(&completed).is_none());
+    assert_eq!(finder_tags(&undoing), before_undoing);
 }
 
 #[test]

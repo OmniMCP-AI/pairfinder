@@ -339,7 +339,7 @@ mod platform {
                 FileType::RegularFile if stat.st_nlink != 1 => self.report.skipped.hard_links += 1,
                 FileType::RegularFile => {
                     let file = open_regular(dir, name, &stat)?;
-                    if is_alias(&file)? {
+                    if crate::is_finder_alias(&file)? {
                         self.report.skipped.aliases += 1;
                     } else {
                         sizes
@@ -607,35 +607,5 @@ mod platform {
 
     fn changed() -> io::Error {
         io::Error::other("Entry changed during the scan")
-    }
-
-    #[cfg(target_os = "macos")]
-    fn is_alias(file: &File) -> io::Result<bool> {
-        use std::os::fd::AsRawFd;
-        let mut info = [0u8; 32];
-        // Finder marks an alias with kIsAlias (0x8000) in the FinderInfo flags.
-        let count = unsafe {
-            libc::fgetxattr(
-                file.as_raw_fd(),
-                c"com.apple.FinderInfo".as_ptr(),
-                info.as_mut_ptr().cast(),
-                info.len(),
-                0,
-                0,
-            )
-        };
-        if count >= 0 {
-            return Ok(count >= 10 && info[8] & 0x80 != 0);
-        }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::ENOATTR | libc::ENOTSUP) => Ok(false),
-            _ => Err(error),
-        }
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    fn is_alias(_: &File) -> io::Result<bool> {
-        Ok(false)
     }
 }
