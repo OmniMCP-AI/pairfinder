@@ -31,6 +31,8 @@ struct Grant {
     requested: PathBuf,
     active: AtomicBool,
     #[cfg(unix)]
+    revoked: tokio::sync::Notify,
+    #[cfg(unix)]
     allow_duplicates: bool,
 }
 
@@ -118,10 +120,18 @@ impl Grant {
             requested,
             active: AtomicBool::new(true),
             #[cfg(unix)]
+            revoked: tokio::sync::Notify::new(),
+            #[cfg(unix)]
             allow_duplicates: _allow_duplicates,
         };
         check(&grant, &|| false)?;
         Ok(grant)
+    }
+
+    fn revoke(&self) {
+        self.active.store(false, Ordering::Release);
+        #[cfg(unix)]
+        self.revoked.notify_waiters();
     }
 
     fn check_active(&self) -> io::Result<()> {
@@ -158,7 +168,7 @@ fn check(grant: &Grant, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
                 })
                 .unwrap_or(false);
         if !unchanged {
-            grant.active.store(false, Ordering::Release);
+            grant.revoke();
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "granted root changed",
@@ -211,7 +221,7 @@ impl SpringCleaningV1Grant {
     }
 
     pub fn revoke(&self) {
-        self.scope.active.store(false, Ordering::Release);
+        self.scope.revoke();
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -318,7 +328,7 @@ impl Access {
         }
         if let Some(key) = replace {
             if let Some(previous) = roots.remove(&key) {
-                previous.active.store(false, Ordering::Release);
+                previous.revoke();
             }
         }
         roots.insert(grant.root.clone(), Arc::new(grant));
@@ -330,7 +340,7 @@ impl Access {
         let mut roots = self.roots.lock().unwrap();
         if let Some(grant) = registered_root(&roots, &requested).and_then(|key| roots.remove(&key))
         {
-            grant.active.store(false, Ordering::Release);
+            grant.revoke();
         }
         Ok(())
     }
@@ -338,7 +348,7 @@ impl Access {
     /// Revoke all grants in this registry, including grants held by active requests.
     pub fn revoke_all(&self) {
         for (_, grant) in self.roots.lock().unwrap().drain() {
-            grant.active.store(false, Ordering::Release);
+            grant.revoke();
         }
     }
 
@@ -461,6 +471,18 @@ impl AuthorizedRead {
     #[cfg(unix)]
     pub(crate) fn check_active(&self) -> io::Result<()> {
         self.grant.check_active()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn revoked(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let grant = self.grant.clone();
+        async move {
+            // Register before checking so revocation between the check and await wakes us.
+            let revoked = grant.revoked.notified();
+            if grant.active.load(Ordering::Acquire) {
+                revoked.await;
+            }
+        }
     }
 
     #[cfg(unix)]
