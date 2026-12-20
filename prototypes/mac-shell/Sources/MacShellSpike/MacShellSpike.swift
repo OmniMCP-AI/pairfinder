@@ -145,6 +145,9 @@ struct MacShellSpike: App {
             ShellView().environmentObject(space).frame(minWidth: 700, minHeight: 400)
         }
         Window("Free Space", id: "free-space") { FreeSpaceView(model: space) }
+        WindowGroup("Disk Usage", for: DiskUsageRequest.self) { $request in
+            if let request { DiskUsageWindow(request: request) }
+        }
     }
 }
 
@@ -208,6 +211,12 @@ private struct ShellView: View {
                 Label("Free Space", systemImage: space.warning ? "exclamationmark.circle" : "internaldrive")
             }
             .help(space.message)
+            Button {
+                openWindow(value: DiskUsageRequest(root: activeModel.navigation.rawPath))
+            } label: {
+                Label("Disk Usage", systemImage: "chart.pie")
+            }
+            .help("Scan disk usage in the active pane’s folder")
             Button("Workspaces") { workspacesOpen = true }
             Button("Spring Cleaning…") {
                 cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath)
