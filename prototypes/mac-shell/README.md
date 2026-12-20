@@ -112,6 +112,15 @@ the scan. Verification uses a live filesystem view and rejects detected
 changes. Closing or cancelling the sheet cancels its comparison worker.
 Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 
+Choose **SSH…**, enter an existing OpenSSH host alias and choose **Connect**.
+The read-only browser starts in the remote login directory. Select a folder to
+open it, or use **Up** and **Refresh**. The alias stays visible while connected.
+OpenSSH uses the configured identity, agent and known-hosts files. The host key
+must already be trusted and authentication must work without a prompt. Use
+**Cancel** to stop a connection or listing in progress. **Disconnect** and
+closing the sheet also stop the SSH session. Copies in either direction require
+further work. Set `PAIRFINDER_SFTP` to use a custom adapter path.
+
 Choose **Recovery** in the toolbar, then select an existing private folder on
 the same volume as the file with no extended ACL. **Move File to Recovery…**
 confirms the active pane's selected regular file and shows the recovery ID after
