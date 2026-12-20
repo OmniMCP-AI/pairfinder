@@ -6,9 +6,16 @@ struct DesktopFolderRequest: Codable, Hashable, Sendable {
     let left: Data
     let right: Data?
 
-    init(urls: [URL]) throws {
+    init(urls: [URL], localVolumeOnly: Bool = false) throws {
         guard (1...2).contains(urls.count) else { throw Rejected.selection }
-        let folders = try urls.map(Self.folderPath)
+        let folders = try urls.map { url in
+            let path = try Self.folderPath(url)
+            if localVolumeOnly {
+                let properties = try? url.resourceValues(forKeys: [.volumeIsLocalKey, .isReadableKey])
+                guard properties?.volumeIsLocal == true, properties?.isReadable == true else { throw Rejected.folder }
+            }
+            return path
+        }
         id = UUID()
         left = folders[0]
         right = folders.count == 2 ? folders[1] : nil
@@ -25,13 +32,39 @@ struct DesktopFolderRequest: Codable, Hashable, Sendable {
         return path
     }
 
+    fileprivate static func linkFolders(_ url: URL) throws -> [URL] {
+        guard url.baseURL == nil,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let action = components.host, url.absoluteString.hasPrefix("pairfinder://\(action)?"),
+              components.fragment == nil, let items = components.percentEncodedQueryItems else {
+            throw Rejected.link
+        }
+
+        let fields: [String]
+        switch action {
+        case "open": fields = ["folder"]
+        case "compare": fields = ["left", "right"]
+        default: throw Rejected.link
+        }
+        guard items.count == fields.count else { throw Rejected.link }
+        return try fields.map { field in
+            guard let encoded = items.first(where: { $0.name == field })?.value,
+                  let path = encoded.removingPercentEncoding,
+                  path.hasPrefix("/"), !path.hasPrefix("//"), !path.utf8.contains(0) else {
+                throw Rejected.link
+            }
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+    }
+
     fileprivate enum Rejected: LocalizedError {
-        case selection, folder
+        case selection, folder, link
 
         var errorDescription: String? {
             switch self {
             case .selection: return "Choose one folder to browse or two folders to compare."
             case .folder: return "Choose available folders. PairFinder received an unsupported or unavailable location."
+            case .link: return "PairFinder received an invalid folder link."
             }
         }
     }
@@ -65,12 +98,26 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
         open(urls) { NSApp.presentError($0) }
     }
 
-    private func open(_ urls: [URL], presentError: @escaping (Error) -> Void) {
-        let opensInInitialBrowser = urls.count == 1 && !launchFolderReserved && (!launchFinished || show == nil)
+    func open(_ urls: [URL], presentError: @escaping (Error) -> Void) {
+        let isLink = urls.contains { $0.scheme == "pairfinder" }
+        let folders: [URL]
+        do {
+            if isLink {
+                guard urls.count == 1 else { throw DesktopFolderRequest.Rejected.link }
+                folders = try DesktopFolderRequest.linkFolders(urls[0])
+            } else {
+                folders = urls
+            }
+        } catch {
+            presentError(error)
+            return
+        }
+
+        let opensInInitialBrowser = folders.count == 1 && !launchFolderReserved && (!launchFinished || show == nil)
         if opensInInitialBrowser { launchFolderReserved = true }
         Task {
             let checked = await Task.detached(priority: .userInitiated) {
-                Result { try DesktopFolderRequest(urls: urls) }
+                Result { try DesktopFolderRequest(urls: folders, localVolumeOnly: isLink) }
             }.value
             switch checked {
             case .success(let request):

@@ -49,9 +49,20 @@ open a comparison in the order supplied. macOS receives PairFinder as an alterna
 Choose the app explicitly to keep Finder as your usual handler.
 [Apple’s handler rank documentation](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundledocumenttypes/lshandlerrank)
 
-Release acceptance still needs a live test of the Finder Services menu,
-including appearance for folder selections, delivery to a cold and running
-app, and the default handler before and after installation.
+The bundled app handles read-only `pairfinder` links for browsing and comparison.
+
+- `pairfinder://open?folder=/Users/me/My%20Folder` opens one folder in a browser.
+- `pairfinder://compare?left=/Users/me/Original&right=/Users/me/Backup` opens a comparison with the named left and right sides.
+
+Use absolute paths to readable folders on local volumes. Percent-encode spaces,
+non-ASCII characters and query delimiters within each path. PairFinder rejects
+missing, repeated or extra fields, and refuses links to files, packages,
+unavailable folders and any other action.
+[Apple’s custom URL scheme documentation](https://developer.apple.com/documentation/xcode/defining-a-custom-url-scheme-for-your-app)
+
+Release acceptance still needs live checks of the Finder Services menu, folder
+and deep-link delivery to a cold and running app, and the default folder handler
+before and after installation.
 
 ## Browse and organize
 
