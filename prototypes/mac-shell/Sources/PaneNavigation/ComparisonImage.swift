@@ -77,10 +77,16 @@ public struct ComparisonImage: Sendable {
         guard bytes.count <= limit else {
             throw ImageLoadError.reason("Choose an image smaller than 32 MiB.")
         }
+        return try decode(bytes, thumbnailLimit: thumbnailLimit)
+    }
+
+    static func decode(_ bytes: Data, thumbnailLimit: Int, acceptedTypes: Set<UTType>? = nil) throws -> Self {
+        try Task.checkCancellation()
         let settings = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(bytes as CFData, settings),
               let kind = CGImageSourceGetType(source),
               let contentType = UTType(kind as String), contentType.conforms(to: .image),
+              acceptedTypes?.contains(contentType) != false,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, settings) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,

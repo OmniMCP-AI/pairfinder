@@ -1,8 +1,17 @@
 @preconcurrency import AVFoundation
+import CoreGraphics
 import Foundation
 import UniformTypeIdentifiers
 
 public struct PreviewDetails {
+    public enum Content {
+        case quickLook
+        case text(String)
+        case image(CGImage)
+        case pdfFirstPage(CGImage)
+        case unavailable(String)
+    }
+
     public struct MediaMetadata: Sendable {
         public struct Dimensions: Sendable {
             public let width: Int
@@ -18,23 +27,51 @@ public struct PreviewDetails {
     public let size: Int64?
     public let modified: Date?
     public let isDirectory: Bool
+    public let volumeURL: URL?
+    public internal(set) var content: Content
+    private let isLocalVolume: Bool?
 
     public static func inspect(rawPath: Data) throws -> PreviewDetails {
+        try inspect(rawPath: rawPath, isLocalVolume: { $0.volumeIsLocal })
+    }
+
+    static func inspect(rawPath: Data, isLocalVolume: (URLResourceValues) -> Bool?) throws -> PreviewDetails {
         var bytes = rawPath.map { CChar(bitPattern: $0) } + [0]
         let url = bytes.withUnsafeMutableBufferPointer {
             URL(fileURLWithFileSystemRepresentation: $0.baseAddress!, isDirectory: false, relativeTo: nil)
         }
-        let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey, .isReadableKey])
+        let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey,
+                                                      .isReadableKey, .volumeIsLocalKey, .volumeURLKey])
         guard values.isReadable != false else {
             throw CocoaError(.fileReadNoPermission)
         }
-        return PreviewDetails(url: url, name: url.lastPathComponent, size: values.fileSize.map(Int64.init), modified: values.contentModificationDate, isDirectory: values.isDirectory ?? false)
+        let local = isLocalVolume(values)
+        let isDirectory = values.isDirectory ?? false
+        let content: Content
+        if isDirectory {
+            content = .unavailable("Folder preview is unavailable.")
+        } else if local == nil {
+            content = .unavailable("The file’s volume could not be identified.")
+        } else if local == true, let type = UTType(filenameExtension: url.pathExtension),
+                  type.conforms(to: .text) || type.conforms(to: .image) || type.conforms(to: .pdf) || type.conforms(to: .audiovisualContent) {
+            content = .quickLook
+        } else {
+            content = .unavailable("No preview is available for this file type.")
+        }
+        return PreviewDetails(url: url, name: url.lastPathComponent, size: values.fileSize.map(Int64.init),
+                              modified: values.contentModificationDate, isDirectory: isDirectory,
+                              volumeURL: values.allValues[.volumeURLKey] as? URL, content: content, isLocalVolume: local)
+    }
+
+    mutating func prepareShareContent(isCurrent: () -> Bool) {
+        guard isLocalVolume == false, !isDirectory else { return }
+        content = MountedSharePreview.load(url, size: size, isCurrent: isCurrent)
     }
 
     /// Optional media properties can arrive after the file details and Quick Look are shown.
     public func loadMediaMetadata() async -> MediaMetadata? {
-        guard !isDirectory, let contentType = LocalMediaInput.contentType(for: url), !Task.isCancelled,
-              (try? url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true else { return nil }
+        guard isLocalVolume == true, !isDirectory, let contentType = LocalMediaInput.contentType(for: url),
+              !Task.isCancelled else { return nil }
 
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         guard !Task.isCancelled,

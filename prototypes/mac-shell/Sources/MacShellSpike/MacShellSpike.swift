@@ -75,14 +75,17 @@ private final class PaneModel: ObservableObject {
         smbConnection = SMBPaneConnection(address: address, mountPath: path)
         open(path)
     }
-    func smbMountDidUnmount(_ url: URL) {
-        guard let smbConnection, smbConnection.matchesMount(at: url.path),
-              smbConnection.contains(navigation.rawPath) else { return }
+    func volumeDidUnmount(_ url: URL) {
+        guard MountedVolumePath(url.path).contains(navigation.rawPath) else { return }
         resetListing()
         worker.cancel()
         waiting = false
         loading = false
-        listingError = "The SMB share on \(smbConnection.address.host) was unmounted."
+        if let smbConnection, smbConnection.matchesMount(at: url.path) {
+            listingError = "The SMB share on \(smbConnection.address.host) was unmounted."
+        } else {
+            listingError = "The volume \(url.lastPathComponent) was unmounted."
+        }
     }
     func open(rawPath: Data) { tabState.navigation.open(rawPath: rawPath); reload() }
     func restore(_ tabs: PaneTabs) { tabState = tabs; reload() }
@@ -424,7 +427,6 @@ private struct ShellView: View {
     }
 
     private var activeModel: PaneModel { lastActive.active == .right ? right : left }
-    private var previewPath: Data? { activeModel.selectedItem?.path }
     private func statusSelection(includeFileSizes: Bool) -> SelectionStatusInput {
         let model = activeModel
         let selected = model.selection
@@ -458,7 +460,7 @@ private struct ShellView: View {
                 pane("Right", model: right, pane: .right)
             }
             if previewOpen {
-                PreviewPane(path: previewPath, worker: previewWorker, close: { previewOpen = false })
+                PreviewPane(selection: activeModel.selectedItem, worker: previewWorker, close: { previewOpen = false })
                     .frame(minWidth: 220, idealWidth: 320, maxWidth: 500)
             }
         }
@@ -801,8 +803,8 @@ private struct ShellView: View {
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)
             .receive(on: DispatchQueue.main)) { notification in
             guard let url = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
-            left.smbMountDidUnmount(url)
-            right.smbMountDidUnmount(url)
+            left.volumeDidUnmount(url)
+            right.volumeDidUnmount(url)
         }
         .onAppear {
             restoreTabSession()
@@ -1305,7 +1307,7 @@ private struct ShellView: View {
 }
 
 private struct PreviewPane: View {
-    let path: Data?
+    let selection: Item?
     let worker: PreviewWorker
     let close: () -> Void
     @State private var details: PreviewDetails?
@@ -1324,6 +1326,9 @@ private struct PreviewPane: View {
             if loading {
                 ProgressView("Loading preview…")
             } else if let error {
+                if let name = selection?.name {
+                    Text(name).font(.headline).lineLimit(2).textSelection(.enabled)
+                }
                 Text("Preview unavailable: \(error)").textSelection(.enabled)
             } else if let details {
                 Text(details.name).font(.headline).lineLimit(2).textSelection(.enabled)
@@ -1341,10 +1346,23 @@ private struct PreviewPane: View {
                 if let dimensions = mediaMetadata?.dimensions {
                     Text("Dimensions \(dimensions.width) × \(dimensions.height)")
                 }
-                if supportsPreview(details) {
+                switch details.content {
+                case .quickLook:
                     QuickLookView(url: details.url)
-                } else {
-                    Text(details.isDirectory ? "Folder preview is unavailable." : "No preview is available for this file type.")
+                case .text(let text):
+                    ScrollView {
+                        Text(verbatim: text)
+                            .font(.system(.body, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                case .image(let image):
+                    Image(image, scale: 1, label: Text(details.name)).resizable().scaledToFit()
+                case .pdfFirstPage(let page):
+                    Text("First PDF page").font(.caption).foregroundStyle(.secondary)
+                    Image(page, scale: 1, label: Text("First page of \(details.name)")).resizable().scaledToFit()
+                case .unavailable(let message):
+                    Text(message)
                     Spacer()
                 }
             } else {
@@ -1354,8 +1372,17 @@ private struct PreviewPane: View {
         }
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onAppear { load(path) }
-        .onChange(of: path) { load($0) }
+        .onAppear { load(selection?.path) }
+        .onChange(of: selection?.path) { load($0) }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)
+            .receive(on: DispatchQueue.main)) { notification in
+            guard let selection, let volume = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+            let mount = MountedVolumePath(volume.path)
+            guard mount.contains(selection.path) || details?.volumeURL.map({ MountedVolumePath($0.path) }) == mount else { return }
+            cancelLoad()
+            loading = false
+            error = "The volume was unmounted."
+        }
         .onDisappear(perform: cancelLoad)
     }
 
@@ -1363,12 +1390,12 @@ private struct PreviewPane: View {
         worker.cancel()
         mediaTask?.cancel()
         mediaTask = nil
+        details = nil
+        mediaMetadata = nil
     }
 
     private func load(_ path: Data?) {
         cancelLoad()
-        details = nil
-        mediaMetadata = nil
         error = nil
         guard let path else { loading = false; return }
         loading = true
@@ -1386,12 +1413,6 @@ private struct PreviewPane: View {
                 error = failure.localizedDescription
             }
         }
-    }
-
-    private func supportsPreview(_ details: PreviewDetails) -> Bool {
-        guard !details.isDirectory,
-              let type = UTType(filenameExtension: details.url.pathExtension) else { return false }
-        return type.conforms(to: .text) || type.conforms(to: .image) || type.conforms(to: .pdf) || type.conforms(to: .audiovisualContent)
     }
 }
 
