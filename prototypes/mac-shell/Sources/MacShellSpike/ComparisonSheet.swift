@@ -3,6 +3,23 @@ import Foundation
 import PaneNavigation
 import SwiftUI
 
+struct ComparisonRequest: Identifiable {
+    let id = UUID()
+    let leftPath: Data
+    let rightPath: Data
+    let selectedPair: (left: Item, right: Item)?
+
+    init(left: PaneModel, right: PaneModel) {
+        leftPath = left.navigation.rawPath
+        rightPath = right.navigation.rawPath
+        if let leftFile = left.selectedFile, let rightFile = right.selectedFile {
+            selectedPair = (leftFile, rightFile)
+        } else {
+            selectedPair = nil
+        }
+    }
+}
+
 private struct ComparisonCopy: Decodable {
     let direction: CopyDirection
     let source: String

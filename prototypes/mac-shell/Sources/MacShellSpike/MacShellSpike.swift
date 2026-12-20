@@ -63,6 +63,10 @@ final class PaneModel: ObservableObject {
         guard !selection.isEmpty else { return nil }
         return items.first { selection.contains($0.id) }
     }
+    var selectedFile: Item? {
+        guard selection.count == 1, let item = selectedItem, !item.directory else { return nil }
+        return item
+    }
     var selectedItems: [Item] {
         selection.isEmpty ? [] : items.filter { selection.contains($0.id) }
     }
@@ -400,7 +404,7 @@ private struct ShellView: View {
     @AppStorage("PairFinder.reviewedSkills") private var storedReviewedSkills = Data()
     @State private var cleaningWorker = ListingWorker()
     @State private var cleaningHistoryOpen = false
-    @State private var compareOpen = false
+    @State private var comparisonRequest: ComparisonRequest?
     @State private var sshBrowserOpen = false
     @State private var cloudBrowserOpen = false
     @State private var sshSendRequest: SSHSendRequest?
@@ -458,10 +462,7 @@ private struct ShellView: View {
     }
 
     private var selectedFiles: (left: Item, right: Item)? {
-        guard left.selection.count == 1, right.selection.count == 1,
-              let leftFile = left.selectedItem, !leftFile.directory,
-              let rightFile = right.selectedItem, !rightFile.directory
-        else { return nil }
+        guard let leftFile = left.selectedFile, let rightFile = right.selectedFile else { return nil }
         return (leftFile, rightFile)
     }
 
@@ -556,7 +557,7 @@ private struct ShellView: View {
             }
             Button("Teach Interface…") { teachingSelection = statusSelection(includeFileSizes: true) }
                 .help("Preview, enable, or manage a selection status field")
-            Button("Compare") { compareOpen = true }
+            Button("Compare") { comparisonRequest = ComparisonRequest(left: left, right: right) }
             Button("Google Drive…") { cloudBrowserOpen = true }
             Button("SSH…") { sshBrowserOpen = true }
             Button("SMB…") {
@@ -678,11 +679,11 @@ private struct ShellView: View {
                 space.sample()
             }
         }
-        .sheet(isPresented: $compareOpen) {
+        .sheet(item: $comparisonRequest) { request in
             ComparisonSheet(
-                leftPath: left.navigation.rawPath,
-                rightPath: right.navigation.rawPath,
-                selectedPair: selectedFiles,
+                leftPath: request.leftPath,
+                rightPath: request.rightPath,
+                selectedPair: request.selectedPair,
                 recoveryFolder: recoveryFolder,
                 refresh: {
                     left.reload()

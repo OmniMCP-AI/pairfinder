@@ -28,6 +28,8 @@ zip = { version = "=9.10.0", default-features = false, features = ["deflate-flat
 futures-util = { version = "0.3", optional = true, default-features = false }
 getrandom = { version = "0.4", optional = true }
 openssh-sftp-client = { version = "0.15", optional = true, default-features = false }
+percent-encoding = "2"
+pulldown-cmark = { version = "0.13", default-features = false }
 rmcp = { version = "3.16", optional = true, default-features = false, features = ["server", "client", "macros", "transport-io"] }
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 rustix = { version = "1", features = ["fs"] }
