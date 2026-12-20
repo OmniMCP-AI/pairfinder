@@ -121,7 +121,7 @@ jobs:
           TMPDIR="$check_dir" "$check_dir/browser-preferences-check"
           swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
             -Xlinker -rpath -Xlinker "$check_dir" \
-            prototypes/mac-shell/Sources/MacShellSpike/{CleaningPlanSheet,CleaningPreviewSource}.swift \
+            prototypes/mac-shell/Sources/MacShellSpike/{CleaningDraft,CleaningPlanSheet,CleaningPreviewSource}.swift \
             prototypes/mac-shell/Checks/SpringCleaningPreview/main.swift -o "$check_dir/cleaning-preview-check"
           TMPDIR="$check_dir" "$check_dir/cleaning-preview-check" "$PWD/target/debug/pairfinder-cleaning"
           swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
