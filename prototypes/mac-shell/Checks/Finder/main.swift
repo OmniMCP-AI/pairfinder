@@ -20,6 +20,8 @@ struct FinderChecks {
         let conflict = destination.appendingPathComponent(file.lastPathComponent)
         try existingData.write(to: conflict)
 
+        try await checkReviewedCopy(in: root)
+        if CommandLine.arguments.contains("--check-copy-review") { return }
         try await checkCopyProgress(in: root)
         try await checkCopyCancellation(in: root, sources: [file, second])
         if CommandLine.arguments.contains("--check-copy-cancel") { return }
@@ -259,6 +261,66 @@ struct FinderChecks {
             FileAction(kind: .copy, source: file.path, destinationFolder: destination, initialName: file.name)
                 .submit(name: file.name, keepBoth: keepBoth, on: worker) { continuation.resume(with: $0) }
         }
+    }
+
+    @MainActor
+    private static func checkReviewedCopy(in root: URL) async throws {
+        let manager = FileManager.default
+        let fixture = root.appendingPathComponent("Reviewed Copy", isDirectory: true)
+        let receiving = fixture.appendingPathComponent("output", isDirectory: true)
+        let source = fixture.appendingPathComponent("source #é")
+        let journal = fixture.appendingPathComponent("history", isDirectory: true)
+        let name = Data("reviewed copy".utf8)
+        let worker = ListingWorker()
+        try manager.createDirectory(at: receiving, withIntermediateDirectories: true)
+        try Data("original".utf8).write(to: source)
+
+        func review() async throws -> FileAction {
+            try await withCheckedThrowingContinuation { completion in
+                FileAction.reviewCopy(source: path(source), destinationFolder: path(receiving),
+                                      initialName: name, sourceHost: nil, journal: journal,
+                                      on: worker) { completion.resume(with: $0) }
+            }
+        }
+
+        func confirm(_ action: FileAction, recordUndo: Bool) async throws -> FileActionResult {
+            try await withCheckedThrowingContinuation { completion in
+                action.submit(name: name, keepBoth: true, recordUndo: recordUndo, journal: journal,
+                              on: worker) { completion.resume(with: $0) }
+            }
+        }
+
+        let staleSource = try await review()
+        try manager.moveItem(at: source, to: fixture.appendingPathComponent("old source"))
+        try Data("replacement".utf8).write(to: source)
+        do {
+            _ = try await confirm(staleSource, recordUndo: true)
+            preconditionFailure("The original review authorized a different source")
+        } catch {
+            precondition(error.localizedDescription.contains("source file was replaced"), "\(error)")
+        }
+
+        let staleFolder = try await review()
+        let oldReceiving = fixture.appendingPathComponent("old output", isDirectory: true)
+        try manager.moveItem(at: receiving, to: oldReceiving)
+        try manager.createDirectory(at: receiving, withIntermediateDirectories: false)
+        do {
+            _ = try await confirm(staleFolder, recordUndo: false)
+            preconditionFailure("The original review authorized a different destination folder")
+        } catch {
+            precondition(error.localizedDescription.contains("destination folder was replaced"), "\(error)")
+        }
+        for directory in [receiving, oldReceiving] {
+            let children = try manager.contentsOfDirectory(atPath: directory.path)
+            precondition(children.isEmpty)
+        }
+
+        let current = try await review()
+        let edited = Data("edited before confirmation".utf8)
+        try edited.write(to: source)
+        let result = try await confirm(current, recordUndo: true)
+        let copied = try Data(contentsOf: receiving.appendingPathComponent("reviewed copy"))
+        precondition(result.status == "copied" && copied == edited)
     }
 
     @MainActor

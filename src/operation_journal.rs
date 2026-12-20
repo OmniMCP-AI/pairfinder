@@ -24,8 +24,8 @@ use crate::{
     MoveOutcome,
 };
 use rustix::fs::{
-    flock, fstat, fsync, mkdirat, openat, renameat, renameat_with, statat, unlinkat, AtFlags, Dir,
-    FileType, FlockOperation, Mode, OFlags, RenameFlags, Stat,
+    flock, fstat, fsync, lstat, mkdirat, openat, renameat, renameat_with, stat, statat, unlinkat,
+    AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, Stat,
 };
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -82,6 +82,78 @@ impl Identity {
             device: stat.st_dev as _,
             inode: stat.st_ino as _,
         }
+    }
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+struct CopyIdentity {
+    entry: Identity,
+    #[cfg(target_os = "macos")]
+    birth_time: (i64, i64),
+}
+
+impl CopyIdentity {
+    fn of(stat: &Stat) -> Self {
+        Self {
+            entry: Identity::of(stat),
+            #[cfg(target_os = "macos")]
+            birth_time: (stat.st_birthtime, stat.st_birthtime_nsec),
+        }
+    }
+
+    fn check(&self, stat: &Stat, kind: FileType, item: &str) -> io::Result<()> {
+        if FileType::from_raw_mode(stat.st_mode) != kind || Self::of(stat) != *self {
+            return Err(io::Error::other(format!(
+                "The {item} was replaced since the copy review opened. Open a new review."
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Filesystem identities shown in a single-file copy review. In-place edits are allowed
+/// before confirmation. The copy still checks for edits while staging the file.
+#[derive(Serialize, Deserialize)]
+pub struct ManualCopyReview {
+    source: CopyIdentity,
+    destination_folder: CopyIdentity,
+}
+
+impl ManualCopyReview {
+    pub fn capture(source: &Path, destination_folder: &Path) -> io::Result<Self> {
+        let source = lstat(source)?;
+        let destination_folder = stat(destination_folder)?;
+        if FileType::from_raw_mode(source.st_mode) != FileType::RegularFile
+            || FileType::from_raw_mode(destination_folder.st_mode) != FileType::Directory
+        {
+            return Err(io::Error::other(
+                "Copy requires an accessible regular file and destination folder.",
+            ));
+        }
+        Ok(Self {
+            source: CopyIdentity::of(&source),
+            destination_folder: CopyIdentity::of(&destination_folder),
+        })
+    }
+
+    pub fn copy(
+        &self,
+        journal: Option<&OperationJournal>,
+        source: &Path,
+        destination: &Path,
+        policy: CollisionPolicy,
+        cancelled: Option<&dyn Fn() -> bool>,
+        progress: Option<&CopyProgress<'_>>,
+    ) -> io::Result<CopyOutcome> {
+        copy_regular_file(
+            journal,
+            source,
+            destination,
+            policy,
+            cancelled,
+            progress,
+            Some(self),
+        )
     }
 }
 
@@ -521,40 +593,14 @@ impl OperationJournal {
         cancelled: Option<&dyn Fn() -> bool>,
         progress: Option<&CopyProgress<'_>>,
     ) -> io::Result<CopyOutcome> {
-        check_copy_cancelled(cancelled)?;
-        self.protect(source)?;
-        self.protect(destination)?;
-        let input = open_copy_input(source)?;
-        let before = FileState::of(&fstat(&input)?)?;
-        let (parent, name) = split_open(destination)?;
-        if policy == CollisionPolicy::Skip {
-            match statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(_) => return Ok(CopyOutcome::Skipped(destination.to_path_buf())),
-                Err(Errno::NOENT) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        let stage = Stage::new(&parent)?;
-        let staged = stage.create_data()?;
-        stage_copy_with_progress(&input, &staged, before.size as u64, cancelled, progress)?;
-        let after = FileState::of(&fstat(&input)?)?;
-        if before != after {
-            return Err(io::Error::other("source changed while copying"));
-        }
-        finish_staged_file(&staged, before.mode)?;
-        publish_copy(
+        copy_regular_file(
             Some(self),
             source,
             destination,
             policy,
-            &parent,
-            StagedCopy {
-                directory: stage.directory.as_fd(),
-                entry: FileState::of(&fstat(&staged)?)?,
-                tree: None,
-                revalidate: None,
-            },
             cancelled,
+            progress,
+            None,
         )
     }
 
@@ -951,6 +997,73 @@ struct StagedCopy<'a> {
     entry: FileState,
     tree: Option<[u8; 32]>,
     revalidate: Option<&'a dyn Fn(&File) -> io::Result<()>>,
+}
+
+fn copy_regular_file(
+    journal: Option<&OperationJournal>,
+    source: &Path,
+    destination: &Path,
+    policy: CollisionPolicy,
+    cancelled: Option<&dyn Fn() -> bool>,
+    progress: Option<&CopyProgress<'_>>,
+    review: Option<&ManualCopyReview>,
+) -> io::Result<CopyOutcome> {
+    check_copy_cancelled(cancelled)?;
+    if let Some(journal) = journal {
+        journal.protect(source)?;
+        journal.protect(destination)?;
+    }
+    let input = open_copy_input(source)?;
+    let input_stat = fstat(&input)?;
+    let (parent, name) = split_open(destination)?;
+    if let Some(review) = review {
+        review
+            .source
+            .check(&input_stat, FileType::RegularFile, "source file")?;
+        review.destination_folder.check(
+            &fstat(&parent)?,
+            FileType::Directory,
+            "destination folder",
+        )?;
+    }
+    let before = FileState::of(&input_stat)?;
+    if policy == CollisionPolicy::Skip {
+        match statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => return Ok(CopyOutcome::Skipped(destination.to_path_buf())),
+            Err(Errno::NOENT) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let stage = Stage::new(&parent)?;
+    let staged = stage.create_data()?;
+    stage_copy_with_progress(&input, &staged, before.size as u64, cancelled, progress)?;
+    let after = FileState::of(&fstat(&input)?)?;
+    if before != after {
+        return Err(io::Error::other("source changed while copying"));
+    }
+    finish_staged_file(&staged, before.mode)?;
+    let revalidate_source = |_: &File| {
+        if let Some(review) = review {
+            review
+                .source
+                .check(&lstat(source)?, FileType::RegularFile, "source file")?;
+        }
+        Ok(())
+    };
+    publish_copy(
+        journal,
+        source,
+        destination,
+        policy,
+        &parent,
+        StagedCopy {
+            directory: stage.directory.as_fd(),
+            entry: FileState::of(&fstat(&staged)?)?,
+            tree: None,
+            revalidate: review.map(|_| &revalidate_source as _),
+        },
+        cancelled,
+    )
 }
 
 fn publish_copy(
