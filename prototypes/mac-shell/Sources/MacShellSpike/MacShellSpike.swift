@@ -28,6 +28,7 @@ private final class PaneModel: ObservableObject {
     private static let initialBatchSize = 64
     @Published private(set) var tabState: PaneTabs
     @Published private(set) var items: [Item] = []
+    @Published private var filteredItems: [Item] = []
     @Published var selection: Set<String> = []
     @Published var error: String?
     @Published private(set) var listingError: String?
@@ -38,6 +39,9 @@ private final class PaneModel: ObservableObject {
     private var unpublishedItems: [Item] = []
     private var publication: DispatchWorkItem?
     private var sorting: Task<Void, Never>?
+    private var filtering: Task<Void, Never>?
+    private var filterRevision = 0
+    private var filterScannedRows = 0
     private let worker = ListingWorker()
     @Published private var smbConnection: SMBPaneConnection?
 
@@ -46,15 +50,13 @@ private final class PaneModel: ObservableObject {
         get { tabState.filenameFilter }
         set {
             guard newValue != tabState.filenameFilter else { return }
-            rowOrder += 1
-            selection = []
             tabState.filenameFilter = newValue
+            filterChanged()
         }
     }
-    var visibleItems: [Item] {
-        let query = filenameFilter.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty ? items : items.filter { $0.name.localizedStandardContains(query) }
-    }
+    private var filterQuery: String { filenameFilter.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var visibleItems: [Item] { filterQuery.isEmpty ? items : filteredItems }
+    var filteringItems: Bool { !filterQuery.isEmpty && filterScannedRows < items.count }
     var selectedItem: Item? {
         guard !selection.isEmpty else { return nil }
         return items.first { selection.contains($0.id) }
@@ -88,8 +90,10 @@ private final class PaneModel: ObservableObject {
     func forward() { guard navigation.canGoForward else { return }; tabState.navigation.forward(); reload() }
     func updateTabs(_ tabs: PaneTabs) {
         let changedTab = tabs.activeTabID != tabState.activeTabID
+        let changedFilter = tabs.filenameFilter != filenameFilter
         tabState = tabs
         if changedTab { reload() }
+        else if changedFilter { filterChanged() }
     }
     func up() {
         var path = navigation.rawPath
@@ -123,6 +127,7 @@ private final class PaneModel: ObservableObject {
     func stop() {
         generation += 1
         sorting?.cancel()
+        invalidateFilter()
         publication?.cancel()
         publication = nil
         unpublishedItems.removeAll()
@@ -132,6 +137,7 @@ private final class PaneModel: ObservableObject {
     private func resetListing() {
         generation += 1
         sorting?.cancel()
+        invalidateFilter()
         publication?.cancel()
         publication = nil
         unpublishedItems.removeAll()
@@ -139,6 +145,7 @@ private final class PaneModel: ObservableObject {
         listingError = nil
         rowOrder += 1
         items = []
+        filteredItems = []
         selection = []
     }
 
@@ -195,15 +202,63 @@ private final class PaneModel: ObservableObject {
         guard !unpublishedItems.isEmpty else { return }
         items.append(contentsOf: unpublishedItems)
         unpublishedItems.removeAll(keepingCapacity: true)
+        resumeFilter()
     }
 
     @MainActor
     private func finishSorting(_ sorted: [Item], request: Int) {
         guard generation == request else { return }
+        invalidateFilter()
         rowOrder += 1
         items = sorted
         loading = false
         sorting = nil
+        resumeFilter()
+    }
+
+    private func filterChanged() {
+        invalidateFilter()
+        rowOrder += 1
+        selection = []
+        filteredItems = []
+        resumeFilter()
+    }
+
+    private func invalidateFilter() {
+        filterRevision += 1
+        filtering?.cancel()
+        filtering = nil
+        filterScannedRows = 0
+    }
+
+    private func resumeFilter() {
+        let query = filterQuery
+        guard filtering == nil, !query.isEmpty, filterScannedRows < items.count else { return }
+        let revision = filterRevision
+        let remaining = items[filterScannedRows...]
+        filtering = Task.detached(priority: .userInitiated) { [weak self] in
+            var matches: [Item] = []
+            for item in remaining {
+                guard !Task.isCancelled else { return }
+                if item.name.localizedStandardContains(query) { matches.append(item) }
+            }
+            await self?.finishFiltering(matches, through: remaining.endIndex, revision: revision)
+        }
+    }
+
+    @MainActor
+    private func finishFiltering(_ matches: [Item], through end: Int, revision: Int) {
+        guard filterRevision == revision else { return }
+        filtering = nil
+        let replace = filterScannedRows == 0
+        filterScannedRows = end
+        if replace {
+            rowOrder += 1
+            filteredItems = matches
+        } else {
+            filteredItems.append(contentsOf: matches)
+        }
+        resumeFilter()
     }
 }
 
@@ -1029,6 +1084,7 @@ private struct ShellView: View {
                 }.padding(.horizontal, 8)
             }
             if model.loading { ProgressView(model.waiting ? "Waiting for previous listing to stop or finish…" : "Listing incomplete — loading…").padding(8) }
+            if model.filteringItems { Text("Filtering…").foregroundStyle(.secondary).padding(.horizontal, 8) }
             if let error = model.error { Text(error).foregroundColor(.red).textSelection(.enabled).padding(8) }
             if let error = model.listingError {
                 VStack(alignment: .leading, spacing: 4) {
@@ -1041,7 +1097,7 @@ private struct ShellView: View {
                         }
                     }
                 }.padding(8)
-            } else if !model.loading && visibleItems.isEmpty && !model.items.isEmpty {
+            } else if !model.loading && !model.filteringItems && visibleItems.isEmpty && !model.items.isEmpty {
                 Text("No matching items.").foregroundStyle(.secondary).padding(.horizontal, 8)
             }
             PaneTable(
