@@ -6,6 +6,20 @@ func check(_ condition: @autoclosure () throws -> Bool, _ message: String) throw
     }
 }
 
+func reviewEntries(_ arguments: [Data]) throws -> [[String: Any]] {
+    let adapter = Process()
+    let stdout = Pipe()
+    adapter.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
+    adapter.arguments = arguments.map { String(decoding: $0, as: UTF8.self) }
+    adapter.standardOutput = stdout
+    try adapter.run()
+    let result = stdout.fileHandleForReading.readDataToEndOfFile()
+    adapter.waitUntilExit()
+    try check(adapter.terminationStatus == 0, "The built-in adapter rejected the approved preview.")
+    let report = try JSONSerialization.jsonObject(with: result) as? [String: Any]
+    return report?["entries"] as? [[String: Any]] ?? []
+}
+
 func runFixture() throws {
     let files = FileManager.default
     let fixture = files.temporaryDirectory.appendingPathComponent("spring-cleaning-skill-\(UUID().uuidString)")
@@ -62,17 +76,7 @@ func runFixture() throws {
         try Data("fixture".utf8).write(to: recipient.appendingPathComponent(file))
     }
     try files.createSymbolicLink(at: recipient.appendingPathComponent("outside"), withDestinationURL: package)
-    let adapter = Process()
-    let stdout = Pipe()
-    adapter.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
-    adapter.arguments = approved.map { String(decoding: $0, as: UTF8.self) }
-    adapter.standardOutput = stdout
-    try adapter.run()
-    let result = stdout.fileHandleForReading.readDataToEndOfFile()
-    adapter.waitUntilExit()
-    try check(adapter.terminationStatus == 0, "The built-in adapter rejected the approved preview.")
-    let report = try JSONSerialization.jsonObject(with: result) as? [String: Any]
-    let entries = report?["entries"] as? [[String: Any]] ?? []
+    let entries = try reviewEntries(approved)
     let draft = entries.first { $0["path"] as? [String] == ["Beta draft.docx"] }
     try check(draft?["proposed"] as? [String] == ["Beta", "Drafts", "Beta draft.docx"],
               "The imported grouping was not applied to the recipient's files.")
@@ -134,6 +138,111 @@ func runFixture() throws {
     try check(preview.licenses.contains { $0.filename == "LICENSE" && $0.text == nil },
               "License evidence must not follow a symlink.")
     try check(preview.document == raw, "The original source should stay available as inert text.")
+    try check((try? preview.compatibility.get()) == nil, "A workflow for another host must stay inert.")
+
+    func revision(_ number: Int, grouping: String) -> String {
+        """
+        ---
+        name: external-organizer
+        description: Organize a folder for a handoff.
+        source: https://example.invalid/organizer
+        revision: r\(number)
+        license: MIT
+        required-tools: pairfinder-cleaning
+        capabilities: folder-metadata
+        effects: preview-only
+        pairfinder-format: "1"
+        pairfinder-workflow: spring-cleaning
+        pairfinder-grouping: \(grouping)
+        ---
+
+        This documentation describes the preview workflow.
+        """
+    }
+    func inspect(_ contents: String) throws -> ThirdPartySkillReview {
+        try Data(contents.utf8).write(to: external)
+        guard case .review(let review) = try SkillImport.open(from: external) else {
+            throw NSError(domain: "Expected an inspection snapshot", code: 1)
+        }
+        return review
+    }
+
+    let first = try inspect(revision(1, grouping: "customer"))
+    let candidate = try first.compatibility.get()
+    var library = ReviewedSkills()
+    try check(library.entries.isEmpty, "Inspecting a compatible skill does not enable it.")
+
+    let sampleFolder: URL
+    do {
+        let selection = try SkillSampleSelection()
+        sampleFolder = selection.folder
+        let trial = selection.request(for: candidate)
+        guard let trialArguments = trial.reviewArguments(
+            folderApproved: true, draftsWithCustomers: nil, exclusions: "", purposeStorage: source.path
+        ) else {
+            try check(false, "The approved sample did not prepare a preview.")
+            return
+        }
+        try check(trialArguments == [Data(sampleFolder.path.utf8), Data("--drafts-with-customers".utf8)],
+                  "Trial must reuse the metadata-only review on disposable files.")
+        let preview = try reviewEntries(trialArguments)
+        let draft = preview.first { $0["path"] as? [String] == ["Example draft.docx"] }
+        try check(preview.count == 2 && draft?["proposed"] as? [String] == ["Example", "Drafts", "Example draft.docx"],
+                  "Sample preview should show the imported skill's grouping on the generated selection.")
+        try check(files.contentsOfDirectory(atPath: sampleFolder.path).sorted() == ["Example draft.docx", "Example signed.pdf"],
+                  "Sample files were changed on disk.")
+        try check(library.entries.isEmpty, "Trying a sample does not enable the skill.")
+    }
+    try check(!files.fileExists(atPath: sampleFolder.path), "Trial left the disposable selection on disk.")
+
+    try library.enable(first, replacing: nil)
+    let active = try JSONDecoder().decode(ReviewedSkills.self, from: JSONEncoder().encode(library))
+    let initial = active.entries.first
+    try check(initial?.current.skill == candidate, "A tested, enabled skill should survive reinstantiation.")
+    try check(candidate.name == "external-organizer", "Wrong skill name.")
+    let broken = try inspect(revision(2, grouping: "customer").replacingOccurrences(
+        of: "required-tools: pairfinder-cleaning", with: "required-tools: terminal"
+    ))
+    do {
+        try library.enable(broken, replacing: initial)
+        try check(false, "A missing or unsupported tool was accepted.")
+    } catch ThirdPartySkillReview.CompatibilityError.tool {}
+    try check(library.entries.first == initial, "An invalid update replaced the working revision.")
+    for unsupported in [
+        revision(2, grouping: "customer").replacingOccurrences(of: "folder-metadata", with: "network"),
+        revision(2, grouping: "customer").replacingOccurrences(of: "preview-only", with: "write-files"),
+        revision(2, grouping: "customer").replacingOccurrences(of: "license: MIT", with: "dependencies: helper"),
+        revision(2, grouping: "customer").replacingOccurrences(of: "license: MIT", with: "name: different-name"),
+    ] {
+        let inspection = try inspect(unsupported)
+        try check((try? inspection.compatibility.get()) == nil, "An unsupported or ambiguous definition allowed trial.")
+    }
+
+    let update = try inspect(revision(2, grouping: "together"))
+    try library.enable(update, replacing: initial)
+    try check(library.entries.first?.current.skill?.draftsWithCustomers == false,
+              "A compatible update did not change the enabled review.")
+    do {
+        try library.enable(first, replacing: initial)
+        try check(false, "A review open during an update replaced a newer revision.")
+    } catch ReviewedSkills.UpdateError.changed {}
+    library = try JSONDecoder().decode(ReviewedSkills.self, from: JSONEncoder().encode(library))
+    try files.removeItem(at: external)
+    library.restore(at: first.source)
+    try check(library.entries.first?.current.skill == candidate,
+              "Restoring the working revision must not reread the package.")
+    guard let restored = library.entries.first?.current.skill else {
+        try check(false, "The restored skill was unavailable.")
+        return
+    }
+    let run = SpringCleaningRequest(root: original.root, skill: restored, reviewedImport: true)
+    try check(run.reviewArguments(
+        folderApproved: false, draftsWithCustomers: nil, exclusions: "", purposeStorage: source.path
+    ) == nil, "A menu run must ask for its own folder scope.")
+    library.setEnabled(false, at: first.source)
+    try check(library.entries.first?.enabled == false, "Disabling removes the runnable menu entry.")
+    library.setEnabled(true, at: first.source)
+    try check(library.entries.first?.enabled == true, "Re-enabling uses the saved revision even without the source.")
 
     let linkedPackage = fixture.appendingPathComponent("linked-package")
     try files.createSymbolicLink(at: linkedPackage, withDestinationURL: otherPackage)
@@ -179,7 +288,7 @@ func runFixture() throws {
 
 do {
     try runFixture()
-    print("Spring Cleaning skill export, scoped read-only replay and third-party inspection passed")
+    print("Spring Cleaning skill export, scoped replay, reviewed activation and rollback passed")
 } catch {
     FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
     exit(1)

@@ -279,6 +279,12 @@ private struct ShellView: View {
         let pane: Pane
         let generation: Int
     }
+    private struct SkillInspection: Identifiable {
+        let review: ThirdPartySkillReview
+        let replacing: ReviewedSkills.Entry?
+
+        var id: UUID { review.id }
+    }
     @StateObject private var left: PaneModel
     @StateObject private var right: PaneModel
     @SceneStorage("PairFinder.leftTabs") private var storedLeftTabs: Data?
@@ -296,7 +302,8 @@ private struct ShellView: View {
     @State private var questionRequest: FolderQuestionRequest?
     @State private var harnessRequest: ExternalHarnessRequest?
     @State private var cleaningRequest: SpringCleaningRequest?
-    @State private var skillReview: ThirdPartySkillReview?
+    @State private var skillInspection: SkillInspection?
+    @AppStorage("PairFinder.reviewedSkills") private var storedReviewedSkills = Data()
     @State private var cleaningWorker = ListingWorker()
     @State private var cleaningHistoryOpen = false
     @State private var compareOpen = false
@@ -352,6 +359,9 @@ private struct ShellView: View {
     }
     private var sendToDestinations: [SendToDestination] {
         (try? JSONDecoder().decode([SendToDestination].self, from: storedSendToDestinations)) ?? []
+    }
+    private var reviewedSkills: ReviewedSkills {
+        (try? JSONDecoder().decode(ReviewedSkills.self, from: storedReviewedSkills)) ?? ReviewedSkills()
     }
 
     private var selectedFiles: (left: Item, right: Item)? {
@@ -410,6 +420,7 @@ private struct ShellView: View {
                     cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath)
                 }
                 Button("Open Skill…", action: openCleaningSkill)
+                reviewedSkillMenu
                 Button("History…") { cleaningHistoryOpen = true }
             }
             .help("Review the active folder using local filenames and metadata")
@@ -474,8 +485,12 @@ private struct ShellView: View {
             .disabled(selectedFiles == nil)
             .help("Select a file in each pane to compare their text")
         }
-        .sheet(item: $skillReview) { review in
-            SkillReviewSheet(review: review)
+        .sheet(item: $skillInspection) { inspection in
+            SkillReviewSheet(review: inspection.review, replacing: inspection.replacing) {
+                var library = reviewedSkills
+                try library.enable(inspection.review, replacing: inspection.replacing)
+                storedReviewedSkills = try JSONEncoder().encode(library)
+            }
         }
         .sheet(item: $harnessRequest) { request in
             ExternalHarnessSheet(request: request) {
@@ -753,11 +768,63 @@ private struct ShellView: View {
         }
     }
 
+    @ViewBuilder
+    private var reviewedSkillMenu: some View {
+        let entries = reviewedSkills.entries
+        if !entries.isEmpty {
+            Menu("Reviewed Skills") {
+                ForEach(entries.filter(\.enabled)) { entry in
+                    if let skill = entry.current.skill {
+                        Button("Run \(skill.name)…") {
+                            cleaningRequest = SpringCleaningRequest(
+                                root: activeModel.navigation.rawPath, skill: skill, reviewedImport: true
+                            )
+                        }
+                    }
+                }
+                if entries.contains(where: \.enabled) { Divider() }
+                ForEach(entries) { entry in
+                    if let skill = entry.current.skill {
+                        Menu("Manage \(skill.name)") {
+                            if let revision = entry.current.revision {
+                                Text(verbatim: "Current revision: \(revision)")
+                            }
+                            Button("Reload Skill…") { reloadSkill(entry) }
+                            Button("Restore Previous Revision") {
+                                changeReviewedSkills { $0.restore(at: entry.id) }
+                            }
+                            .disabled(entry.previous == nil)
+                            Button(entry.enabled ? "Disable Menu Item" : "Enable Saved Menu Item") {
+                                changeReviewedSkills { $0.setEnabled(!entry.enabled, at: entry.id) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func changeReviewedSkills(_ change: (inout ReviewedSkills) -> Void) {
+        var library = reviewedSkills
+        change(&library)
+        do { storedReviewedSkills = try JSONEncoder().encode(library) }
+        catch { showSkillError(error) }
+    }
+
+    private func reloadSkill(_ entry: ReviewedSkills.Entry) {
+        do {
+            guard case .review(let review) = try SkillImport.open(from: entry.id) else {
+                throw ThirdPartySkillReview.CompatibilityError.format
+            }
+            skillInspection = SkillInspection(review: review, replacing: entry)
+        } catch { showSkillError(error) }
+    }
+
     private func openCleaningSkill() {
         let root = activeModel.navigation.rawPath
         let panel = NSOpenPanel()
         panel.title = "Open Skill"
-        panel.message = "Choose a local SKILL.md to inspect or replay."
+        panel.message = "Choose a local SKILL.md to inspect, test, or replay."
         panel.prompt = "Open Skill"
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
@@ -769,14 +836,16 @@ private struct ShellView: View {
                 case .replay(let skill):
                     cleaningRequest = SpringCleaningRequest(root: root, skill: skill)
                 case .review(let review):
-                    skillReview = review
+                    skillInspection = SkillInspection(review: review, replacing: reviewedSkills[review.source])
                 }
-            } catch {
-                let alert = NSAlert(error: error)
-                if let window { alert.beginSheetModal(for: window) }
-                else { alert.runModal() }
-            }
+            } catch { showSkillError(error) }
         }
+    }
+
+    private func showSkillError(_ error: Error) {
+        let alert = NSAlert(error: error)
+        if let window { alert.beginSheetModal(for: window) }
+        else { alert.runModal() }
     }
 
     private func paste(into model: PaneModel) {
