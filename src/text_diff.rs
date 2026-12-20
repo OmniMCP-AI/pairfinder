@@ -75,7 +75,7 @@ const MAX_LINES: usize = 2_000;
 #[cfg(unix)]
 const MAX_LINE_BYTES: usize = 8 * 1024;
 #[cfg(unix)]
-const ALIGNMENT_MILLISECONDS: u64 = 250;
+pub(crate) const ALIGNMENT_MILLISECONDS: u64 = 250;
 
 /// Compare UTF-8 regular files on Unix. The final path component cannot be a
 /// symlink. Use trusted paths and filesystems. The reads are not a common
@@ -110,7 +110,7 @@ pub fn diff_files(
 }
 
 #[cfg(unix)]
-fn read_text(path: &Path, cancel: &AtomicBool) -> Result<String, String> {
+pub(crate) fn read_text(path: &Path, cancel: &AtomicBool) -> Result<String, String> {
     let expected = fs::symlink_metadata(path).map_err(read_failure)?;
     if !expected.is_file() {
         return Err(
@@ -273,7 +273,7 @@ fn split_ending(line: &str) -> (&str, LineEnding) {
 }
 
 #[cfg(not(unix))]
-fn read_text(_: &Path, _: &AtomicBool) -> Result<String, String> {
+pub(crate) fn read_text(_: &Path, _: &AtomicBool) -> Result<String, String> {
     Err("Safe file reads for text diff are unavailable on this platform.".into())
 }
 

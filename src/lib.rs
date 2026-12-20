@@ -16,6 +16,7 @@ pub mod recovery;
 #[cfg(unix)]
 pub mod spring_cleaning;
 pub mod text_diff;
+pub mod text_merge;
 
 use std::fs;
 use std::io;
