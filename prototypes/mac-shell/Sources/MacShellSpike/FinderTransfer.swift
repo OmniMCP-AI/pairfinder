@@ -30,12 +30,13 @@ enum FinderTransfer {
     }
 
     enum Rejection: LocalizedError {
-        case invalidURL, unsupportedItem
+        case invalidURL, unsupportedItem, unavailableMove
 
         var errorDescription: String? {
             switch self {
             case .invalidURL: "Transfer requires local file URLs."
             case .unsupportedItem: "Each item must be an accessible regular file or folder."
+            case .unavailableMove: "A move or rename requires an accessible file, folder, or symbolic link."
             }
         }
     }
@@ -92,10 +93,21 @@ enum FinderTransfer {
         return .files(files)
     }
 
-    static func movableIdentity(at path: Data) -> FileIdentity? {
+    static func reviewMove(_ files: [File]) throws -> [File] {
+        try files.map { file in
+            guard let identity = movableIdentity(at: file.path, includingSymbolicLinks: true) else {
+                throw Rejection.unavailableMove
+            }
+            return File(path: file.path, name: file.name, moveIdentity: identity)
+        }
+    }
+
+    static func movableIdentity(at path: Data, includingSymbolicLinks: Bool = false) -> FileIdentity? {
         guard let info = try? fileInfo(at: path) else { return nil }
         let kind = info.st_mode & S_IFMT
-        guard kind == S_IFREG || kind == S_IFDIR else { return nil }
+        guard kind == S_IFREG || kind == S_IFDIR || (includingSymbolicLinks && kind == S_IFLNK) else {
+            return nil
+        }
         return identity(of: info)
     }
 

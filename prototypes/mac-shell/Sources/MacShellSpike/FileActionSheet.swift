@@ -53,9 +53,9 @@ struct FileAction: Identifiable {
         let perform = { [arguments] in
             do {
                 if let sourceIdentity, let source,
-                   FinderTransfer.movableIdentity(at: source) != sourceIdentity {
+                   FinderTransfer.movableIdentity(at: source, includingSymbolicLinks: true) != sourceIdentity {
                     throw CocoaError(.fileReadNoSuchFile, userInfo: [
-                        NSLocalizedDescriptionKey: "The source is missing or was replaced since this batch opened."
+                        NSLocalizedDescriptionKey: "The source is missing or was replaced since the review opened."
                     ])
                 }
                 try FileOperations.submit(worker: worker, arguments: arguments, withHistory: recordUndo,

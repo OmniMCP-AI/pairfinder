@@ -10,7 +10,7 @@ use std::env;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
 use tokio::process::Command;
@@ -23,8 +23,10 @@ const DESTINATION: &str =
 const SOURCE: &str = "Choose an accessible regular file directly on a mounted SMB share. If the file changed, review it again.";
 const LOCAL_STAGE: &str =
     "Can’t stage the SMB file. Check the share connection and available space on this Mac.";
+const STAGE_EXISTS: &str = "This reviewed copy is already being sent or has temporary files from an interrupted relay. Check Drive before reviewing it again.";
 const COLLISION: &str =
     "The reviewed copy name already exists in Google Drive. Review again to create a new name.";
+const COLLISION_AFTER_UPLOAD: &str = "Drive listed more than one match for the reviewed copy name. Check that name in Drive before retrying.";
 const UNCERTAIN: &str = "The upload could not be confirmed. Check Drive access and look for the reviewed copy name before retrying.";
 const CANCELLED_UPLOAD: &str =
     "Upload cancelled. Check Google Drive for the reviewed copy name before retrying.";
@@ -116,26 +118,24 @@ impl Bridge {
         if size > MAX_UPLOAD || !valid_hash(identity) {
             return Err(SOURCE);
         }
+        // Only one adapter on this Mac can confirm a given review at a time.
         let stage = tempfile::Builder::new()
-            .prefix(".pairfinder-relay-")
-            .rand_bytes(24)
+            .prefix(&format!(".pairfinder-relay-{nonce}"))
+            .rand_bytes(0)
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()
-            .map_err(|_| LOCAL_STAGE)?;
-        let transfer_id = stage
-            .path()
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(LOCAL_STAGE)?;
-        let path = stage.path().join("payload");
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::AlreadyExists => STAGE_EXISTS,
+                _ => LOCAL_STAGE,
+            })?;
+        // Every attempt keeps a different Drive marker, even after a retry of the same review.
+        let mut payload = tempfile::Builder::new()
+            .prefix("payload-")
+            .rand_bytes(24)
+            .tempfile_in(stage.path())
             .map_err(|_| LOCAL_STAGE)?;
         let mut content = VerifiedWriter {
-            file: &mut file,
+            file: payload.as_file_mut(),
             digest: Sha256::new(),
         };
         let size_arg = size.to_string();
@@ -154,7 +154,11 @@ impl Bridge {
             return Err(SOURCE);
         }
         let digest = format!("{:x}", content.digest.finalize());
-        drop(file);
+        let path = payload.path();
+        let transfer_id = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(LOCAL_STAGE)?;
         self.check_account(remote, true).await?;
         if self.relay_destination(remote, folder).await? != id {
             return Err(DESTINATION);
@@ -197,8 +201,10 @@ impl Bridge {
             .relay_copy_rows(remote, id, &name)
             .await
             .map_err(unconfirmed)?;
-        let [uploaded] = rows.as_slice() else {
-            return Err(UNCERTAIN);
+        let uploaded = match rows.as_slice() {
+            [uploaded] => uploaded,
+            [] => return Err(UNCERTAIN),
+            _ => return Err(COLLISION_AFTER_UPLOAD),
         };
         if uploaded.mime_type.is_empty()
             || uploaded
