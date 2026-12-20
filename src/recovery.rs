@@ -19,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "recovery_mounts.rs"]
-mod mounts;
+pub(crate) mod mounts;
 
 #[derive(Serialize, Deserialize)]
 struct Record {
@@ -52,7 +52,12 @@ impl ItemKind {
     fn check_mounts(self, path: &Path) -> io::Result<()> {
         if self == Self::Directory {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            mounts::reject_mounts_in(path)?;
+            mounts::reject_mounts_in(path).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("Recovery can’t move this folder: {error}"),
+                )
+            })?;
             #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,

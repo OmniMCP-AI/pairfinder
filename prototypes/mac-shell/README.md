@@ -251,7 +251,7 @@ in the batch.
 The app runs the batch in order and lists each result, including failures.
 **Stop After Current** lets the active operation finish. Use
 **Recovery → Manual Change History** to undo each completed change, including
-recorded creations, regular-file copies, or same-volume regular-file moves and
+recorded creations, file and folder copies, or same-volume regular-file moves and
 renames after restart. To undo a creation or copy, first choose a private
 Recovery folder on the same volume as the item to undo. Undo moves the unchanged
 item into Recovery, where it can be restored. Undoing a copy leaves its source
@@ -277,14 +277,16 @@ Use Command-C in a file pane or **Copy** from the row menu to put native file UR
 on the clipboard. Shift-click or Command-click to select several rows for copying.
 Drag a row out of the pane to provide its file URL to the receiving app.
 
-Use Command-V or **Paste Files** with the receiving pane active. Dropping regular
-files on a pane opens the same review sheet, with the sources and receiving folder.
+Use Command-V or **Paste Files** with the receiving pane active to copy files or
+folders. Dropping files or multiple items opens the same review sheet.
 Choose **Skip** or **Keep both** for conflicts, then **Copy** to start or **Cancel**
 to close the review. Use **Stop After Current** to leave the rest of a running
 batch untouched. A drop with a single folder opens it in the receiving pane.
-Incoming transfers support regular files and enable **Record undo for regular
-files** by default. Turn it off to copy without adding items to Manual Change
-History. A batch with a folder or unavailable item is rejected before copying.
+Incoming transfers enable **Record undo** by default. Turn it off to copy without
+adding items to Manual Change History. A folder copy preserves nested symlinks as
+links. A folder that contains a mounted volume or a special file fails as a single
+item. Folder copies preserve directory names and contents. Directory ACLs,
+extended attributes and timestamps are omitted.
 
 Choose **Compare** in the window toolbar to compare the two open folders. The
 sheet shows metadata differences and any unavailable paths. Enable **Include

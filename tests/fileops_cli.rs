@@ -190,6 +190,109 @@ fn undo_recovers_only_the_new_keep_both_copy_after_restart() -> io::Result<()> {
 }
 
 #[test]
+fn a_folder_copy_can_be_recovered_after_restart() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    let recovery = create_recovery(root)?;
+    fs::create_dir_all(root.join("source/nested"))?;
+    fs::create_dir(root.join("source/empty"))?;
+    fs::write(root.join("source/nested/report"), b"copy this")?;
+    std::os::unix::fs::symlink("..", root.join("source/nested/loop"))?;
+    fs::create_dir(root.join("target"))?;
+    fs::write(root.join("target/old"), b"keep this")?;
+
+    let run = |args: &[&str]| -> io::Result<serde_json::Value> {
+        let output = journal_command(root, args)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    assert_eq!(
+        run(&["copy", "--skip", "source", "target"])?["status"],
+        "skipped"
+    );
+    assert_eq!(run(&["history"])?, serde_json::json!([]));
+    assert_eq!(
+        run(&["copy", "--keep-both", "source", "target"])?["status"],
+        "copied"
+    );
+    let copy = root.canonicalize()?.join("target (2)");
+    assert!(copy.join("empty").is_dir());
+    assert_eq!(fs::read(copy.join("nested/report"))?, b"copy this");
+    assert_eq!(fs::read_link(copy.join("nested/loop"))?, Path::new(".."));
+    let history = run(&["history"])?;
+    assert_eq!(history[0]["status"], "ready");
+    assert_eq!(history[0]["destination"].as_str(), copy.to_str());
+    let id = history[0]["id"].as_str().unwrap();
+    assert_eq!(run(&["undo", id, "recovery"])?["status"], "undone");
+    assert!(!copy.exists());
+    assert_eq!(fs::read(root.join("target/old"))?, b"keep this");
+    let items = recovery.items()?;
+    assert_eq!(items.len(), 1);
+    recovery.restore(&items[0].id, &copy)?;
+    assert_eq!(fs::read(copy.join("nested/report"))?, b"copy this");
+    Ok(())
+}
+
+#[test]
+fn folder_copy_undo_preserves_a_newer_edit_inside_the_tree() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    let recovery = create_recovery(root)?;
+    fs::create_dir_all(root.join("source/nested"))?;
+    fs::write(root.join("source/nested/report"), b"first")?;
+    let copy = journal_command(root, &["copy", "--skip", "source", "target"])?;
+    assert!(
+        copy.status.success(),
+        "{}",
+        String::from_utf8_lossy(&copy.stderr)
+    );
+    let history: serde_json::Value =
+        serde_json::from_slice(&journal_command(root, &["history"])?.stdout)?;
+    let id = history[0]["id"].as_str().unwrap();
+
+    fs::write(root.join("target/nested/report"), b"newer")?;
+    let undo = journal_command(root, &["undo", id, "recovery"])?;
+    assert!(!undo.status.success());
+    assert!(String::from_utf8_lossy(&undo.stderr).contains("changed since the operation"));
+    assert_eq!(fs::read(root.join("target/nested/report"))?, b"newer");
+    assert!(recovery.items()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_folder_copy_cannot_publish_inside_its_source_or_copy_special_entries() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    let source = root.join("source");
+    fs::create_dir(&source)?;
+    std::os::unix::fs::symlink(&source, root.join("alias"))?;
+    let overlap = journal_command(root, &["copy", "--keep-both", "source", "alias/nested"])?;
+    assert!(!overlap.status.success());
+    assert!(String::from_utf8_lossy(&overlap.stderr).contains("inside the source folder"));
+    assert_eq!(fs::read_dir(&source)?.count(), 0);
+
+    // A live Unix socket stands in for device nodes and other unsupported entries.
+    let _socket = std::os::unix::net::UnixListener::bind(source.join("socket"))?;
+    let failed = journal_command(root, &["copy", "--skip", "source", "target"])?;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("unsupported item"));
+    assert!(!root.join("target").exists());
+    assert!(fs::read_dir(root)?.all(|entry| !entry
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".pairfinder-folder-copy-")));
+    let history: serde_json::Value =
+        serde_json::from_slice(&journal_command(root, &["history"])?.stdout)?;
+    assert_eq!(history, serde_json::json!([]));
+    Ok(())
+}
+
+#[test]
 fn a_reviewed_copy_replacement_preserves_the_old_item_and_can_be_undone() -> io::Result<()> {
     let tree = tempfile::tempdir()?;
     let root = tree.path();

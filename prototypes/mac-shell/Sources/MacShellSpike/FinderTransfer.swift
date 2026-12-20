@@ -20,13 +20,12 @@ enum FinderTransfer {
     }
 
     enum Rejection: LocalizedError {
-        case invalidURL, unsupportedItem, folder
+        case invalidURL, unsupportedItem
 
         var errorDescription: String? {
             switch self {
             case .invalidURL: "Transfer requires local file URLs."
-            case .unsupportedItem: "Each item must be an accessible regular file or a single folder."
-            case .folder: "Drop one folder onto a pane to open it. Paste and batch drops support regular files."
+            case .unsupportedItem: "Each item must be an accessible regular file or folder."
             }
         }
     }
@@ -76,11 +75,11 @@ enum FinderTransfer {
             guard let path = path(for: url) else { throw Rejection.invalidURL }
             guard seen.insert(path).inserted else { continue }
             switch try fileInfo(at: path).st_mode & S_IFMT {
-            case S_IFDIR:
-                guard openFolder, urls.count == 1 else { throw Rejection.folder }
+            case S_IFDIR where openFolder && urls.count == 1:
                 return .folder(path)
-            case S_IFREG:
-                guard let separator = path.lastIndex(of: 47) else { throw Rejection.unsupportedItem }
+            case S_IFREG, S_IFDIR:
+                guard let separator = path.lastIndex(of: 47), separator != path.index(before: path.endIndex)
+                else { throw Rejection.unsupportedItem }
                 files.append(File(path: path, name: Data(path[path.index(after: separator)...])))
             default:
                 throw Rejection.unsupportedItem

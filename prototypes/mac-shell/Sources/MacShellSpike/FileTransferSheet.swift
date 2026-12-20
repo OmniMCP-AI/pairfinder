@@ -129,7 +129,7 @@ struct FileTransferSheet: View {
                 Text("Keep both").tag(true)
             }
             .disabled(batch.phase != .ready)
-            Toggle("Record undo for regular files", isOn: $recordUndo)
+            Toggle(request.kind == .copy ? "Record undo" : "Record undo for regular files", isOn: $recordUndo)
                 .disabled(batch.phase != .ready)
             Text(undoDetail).foregroundStyle(.secondary)
             FileActionBatchProgress(batch: batch, total: request.files.count)

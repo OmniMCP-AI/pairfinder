@@ -51,10 +51,17 @@ struct FinderChecks {
         precondition(opened == path(destination))
         let symlink = root.appendingPathComponent("link.txt")
         try manager.createSymbolicLink(at: symlink, withDestinationURL: file)
-        for invalid in [[file, destination], [symlink], [remote], [file, root.appendingPathComponent("missing")]] {
+        for invalid in [[symlink], [remote], [file, root.appendingPathComponent("missing")]] {
             precondition((try? FinderTransfer.prepare(invalid, openFolder: true)) == nil)
         }
-        precondition((try? FinderTransfer.prepare(folderDrop, openFolder: false)) == nil)
+        guard case .files(let folders) = try FinderTransfer.prepare(folderDrop, openFolder: false) else {
+            preconditionFailure("Pasting a folder should request a copy")
+        }
+        precondition(folders.map(\.path) == [opened])
+        guard case .files(let mixed) = try FinderTransfer.prepare([file, destination], openFolder: true) else {
+            preconditionFailure("Dropping files and folders together should request a copy")
+        }
+        precondition(mixed.map(\.path) == [path(file), opened])
 
         guard case .files(let files) = try FinderTransfer.prepare(urls, openFolder: false) else {
             preconditionFailure("Regular file transfers should require approval")
@@ -79,7 +86,7 @@ struct FinderChecks {
         let secondCopy = try Data(contentsOf: URL(fileURLWithPath: others.path))
         let secondSource = try Data(contentsOf: second)
         precondition(secondCopy == secondSource)
-        try await checkBatch(in: root, files: files)
+        try await checkBatch(in: root, files: folders + files)
         try await checkCreateBatch(in: root)
         try await checkRenameBatch(in: root)
         print("Finder transfer fixtures passed")
@@ -142,6 +149,8 @@ struct FinderChecks {
         precondition(stopped.messages[0].hasPrefix("Copied "))
         let names = try manager.contentsOfDirectory(atPath: cancelledDestination.path)
         precondition(names == [String(decoding: files[0].name, as: UTF8.self)])
+        let nestedFolder = cancelledDestination.appendingPathComponent(names[0], isDirectory: true)
+        precondition(try! manager.contentsOfDirectory(atPath: nestedFolder.path).count == 3)
 
         let finishedDestination = root.appendingPathComponent("Finished", isDirectory: true)
         try manager.createDirectory(at: finishedDestination, withIntermediateDirectories: false)
@@ -151,7 +160,7 @@ struct FinderChecks {
             completed.start(FileTransfer(files: [missing] + files, destination: path(finishedDestination)).actions, keepBoth: false,
                             recordUndo: false) { continuation.resume() }
         }
-        precondition(completed.phase == .finished && completed.messages.count == 3)
+        precondition(completed.phase == .finished && completed.messages.count == files.count + 1)
         precondition(completed.messages[0].contains("missing:"))
         precondition(completed.messages.dropFirst().allSatisfy { $0.hasPrefix("Copied ") })
     }

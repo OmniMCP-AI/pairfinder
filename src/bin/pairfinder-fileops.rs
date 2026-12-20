@@ -1,7 +1,7 @@
 //! Draft adapter for direct, user-selected local file operations.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use pairfinder_core::operation_journal::{protect_journal_path, OperationJournal};
+use pairfinder_core::operation_journal::{copy_folder, protect_journal_path, OperationJournal};
 use pairfinder_core::{
     copy_file, create_empty_file, create_folder, move_item, CollisionPolicy, CopyOutcome,
     CreateOutcome, MoveOutcome,
@@ -26,7 +26,7 @@ pairfinder-fileops --protect-journal DIR COMMAND ...
 
 Draft adapter for direct local operations. Use paths you are authorized to
 change and keep protected locations out of the request. A private journal
-enables undo for new files and folders, regular-file copies, and same-volume
+enables undo for new files and folders, copies of regular files and folders, and same-volume
 moves and renames of regular files.";
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -208,6 +208,23 @@ fn operation(
         }
         (Some("copy"), [source, destination]) => {
             let destination = validate(Path::new(destination))?;
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if std::fs::symlink_metadata(source)?.is_dir() {
+                let source = validate(Path::new(source))?;
+                let outcome = match journal {
+                    Some(JournalMode::Record(journal)) => {
+                        journal.copy_folder(&source, &destination, policy)?
+                    }
+                    _ => {
+                        warn();
+                        copy_folder(&source, &destination, policy)?
+                    }
+                };
+                return match outcome {
+                    CopyOutcome::Copied(path) => write_outcome("copied", path),
+                    CopyOutcome::Skipped(path) => write_outcome("skipped", path),
+                };
+            }
             let unrecorded_copy = || {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 if let Some(JournalMode::Protect(root)) = journal {

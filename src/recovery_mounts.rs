@@ -3,7 +3,7 @@ use std::io;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-pub(super) fn reject_mounts_in(folder: &Path) -> io::Result<()> {
+pub(crate) fn reject_mounts_in(folder: &Path) -> io::Result<()> {
     let mounts = mount_paths()?;
     if mounts.is_empty() || mounts.iter().any(|mount| !mount.is_absolute()) {
         return Err(io::Error::other("can’t verify the mounted volumes"));
@@ -11,7 +11,7 @@ pub(super) fn reject_mounts_in(folder: &Path) -> io::Result<()> {
     if mounts.iter().any(|mount| mount.starts_with(folder)) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Recovery can’t move a folder containing a mounted volume",
+            "folder contains a mounted volume",
         ));
     }
     Ok(())

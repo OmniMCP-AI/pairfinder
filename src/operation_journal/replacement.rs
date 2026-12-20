@@ -136,6 +136,7 @@ impl OperationJournal {
         let mut record = Record {
             creation: None,
             copy: true,
+            copy_tree: None,
             source: Some(source.as_os_str().as_bytes().to_vec()),
             destination: destination.as_os_str().as_bytes().to_vec(),
             source_directory: None,

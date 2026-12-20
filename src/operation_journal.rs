@@ -8,7 +8,10 @@
 //! volume, so even a concurrent change moved in that window stays in Recovery.
 //! Ambiguous records retain their paths for inspection.
 
+mod folder_copy;
 mod replacement;
+
+pub use folder_copy::copy_folder;
 
 use crate::recovery::{open_dir, private_directory_metadata, AmbiguousOutcome, Recovery};
 use crate::reviewed_copy::Stage;
@@ -147,6 +150,8 @@ struct Record {
     creation: Option<CreationKind>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     copy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    copy_tree: Option<[u8; 32]>,
     source: Option<Vec<u8>>,
     destination: Vec<u8>,
     source_directory: Option<Identity>,
@@ -392,6 +397,7 @@ impl OperationJournal {
             let record = Record {
                 creation: None,
                 copy: false,
+                copy_tree: None,
                 source: Some(source.as_os_str().as_bytes().to_vec()),
                 destination: candidate.as_os_str().as_bytes().to_vec(),
                 source_directory: Some(Identity::of(&fstat(&source_dir)?)),
@@ -431,8 +437,6 @@ impl OperationJournal {
                 Err(error) => return Err(error.into()),
             }
         }
-        let parent_path = destination.parent().unwrap();
-        let parent_identity = Identity::of(&fstat(&parent)?);
         let stage = Stage::new(&parent)?;
         let staged = stage.create_data()?;
         stage_file_data(&input, &staged)?;
@@ -441,83 +445,18 @@ impl OperationJournal {
             return Err(io::Error::other("source changed while copying"));
         }
         finish_staged_file(&staged, before.mode)?;
-        let staged_state = FileState::of(&fstat(&staged)?)?;
-
-        for number in 1..=10_000 {
-            let candidate = candidate_path(destination, number)?;
-            self.protect(&candidate)?;
-            let name = candidate.file_name().unwrap();
-            match statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(_) if policy == CollisionPolicy::Skip => {
-                    return Ok(CopyOutcome::Skipped(candidate));
-                }
-                Ok(_) => continue,
-                Err(Errno::NOENT) => {}
-                Err(error) => return Err(error.into()),
-            }
-            let id = operation_id()?;
-            let mut record = Record {
-                creation: None,
-                copy: true,
-                source: Some(source.as_os_str().as_bytes().to_vec()),
-                destination: candidate.as_os_str().as_bytes().to_vec(),
-                source_directory: None,
-                destination_directory: parent_identity.clone(),
-                file: Some(staged_state.clone()),
-                recovery_root: None,
-                replacement: None,
-                replacement_recovery_id: None,
-                status: OperationStatus::Copying,
-            };
-            self.save(&id, &record, false)?;
-            if let Err(error) = check_directory(parent_path, &parent_identity) {
-                self.discard(&id)?;
-                return Err(error);
-            }
-            if let Err(error) = renameat_with(
-                &stage.directory,
-                "data",
-                &parent,
-                name,
-                RenameFlags::NOREPLACE,
-            ) {
-                self.discard(&id)?;
-                if error == Errno::EXIST {
-                    if policy == CollisionPolicy::Skip {
-                        return Ok(CopyOutcome::Skipped(candidate));
-                    }
-                    continue;
-                }
-                return Err(error.into());
-            }
-            let confirmed = (|| -> io::Result<()> {
-                #[cfg(test)]
-                if self.interrupt_after_change {
-                    return Err(io::Error::other("simulated interruption after copy"));
-                }
-                let published = file_state(&parent, name)?;
-                let mut expected = staged_state;
-                expected.changed = published.changed;
-                if published != expected {
-                    return Err(io::Error::other("copied file changed during publication"));
-                }
-                fsync(&stage.directory)?;
-                parent.sync_all()?;
-                check_directory(parent_path, &parent_identity)?;
-                if file_state(&parent, name)? != published {
-                    return Err(io::Error::other("copied file changed after publication"));
-                }
-                record.file = Some(published);
-                record.status = OperationStatus::Ready;
-                self.save(&id, &record, true)
-            })();
-            confirmed.map_err(|error| uncertain(&id, &candidate, error))?;
-            return Ok(CopyOutcome::Copied(candidate));
-        }
-        Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no available destination name",
-        ))
+        publish_copy(
+            Some(self),
+            source,
+            destination,
+            policy,
+            &parent,
+            &stage.directory,
+            CopyState {
+                entry: FileState::of(&fstat(&staged)?)?,
+                tree: None,
+            },
+        )
     }
 
     /// Create an empty file, recording the actual destination for Undo.
@@ -565,6 +504,7 @@ impl OperationJournal {
             let mut record = Record {
                 creation: Some(kind),
                 copy: false,
+                copy_tree: None,
                 source: None,
                 destination: candidate.as_os_str().as_bytes().to_vec(),
                 source_directory: None,
@@ -718,10 +658,10 @@ impl OperationJournal {
             .as_ref()
             .ok_or_else(|| io::Error::other("missing recorded file state"))?;
         let changed = || {
-            io::Error::other(if record.copy {
-                "copied file changed since the operation"
-            } else {
-                "created item changed since the operation"
+            io::Error::other(match (record.copy, record.copy_tree) {
+                (true, Some(_)) => "copied folder changed since the operation",
+                (true, None) => "copied file changed since the operation",
+                (false, _) => "created item changed since the operation",
             })
         };
         require_directory_identity(&parent, &record.destination_directory)?;
@@ -738,9 +678,12 @@ impl OperationJournal {
             if &state != expected {
                 return Err(changed());
             }
-            match record.creation {
-                Some(kind) => kind.check_empty(item, &state),
-                None => FileState::of(&stat).map(|_| ()),
+            match (record.creation, record.copy_tree) {
+                (Some(kind), None) => kind.check_empty(item, &state),
+                (None, Some(tree)) if folder_copy::tree_state(item)? == tree => Ok(()),
+                (None, Some(_)) => Err(changed()),
+                (None, None) => FileState::of(&stat).map(|_| ()),
+                (Some(_), Some(_)) => Err(io::Error::other("invalid folder copy record")),
             }
         }) {
             Ok(_) => {
@@ -847,6 +790,103 @@ impl OperationJournal {
                 ))
             })
     }
+}
+
+struct CopyState {
+    entry: FileState,
+    tree: Option<[u8; 32]>,
+}
+
+fn publish_copy(
+    journal: Option<&OperationJournal>,
+    source: &Path,
+    destination: &Path,
+    policy: CollisionPolicy,
+    parent: &File,
+    staged: &impl std::os::fd::AsFd,
+    state: CopyState,
+) -> io::Result<CopyOutcome> {
+    let parent_path = destination.parent().unwrap();
+    let parent_identity = Identity::of(&fstat(parent)?);
+    for number in 1..=10_000 {
+        let candidate = candidate_path(destination, number)?;
+        if let Some(journal) = journal {
+            journal.protect(&candidate)?;
+        }
+        let name = candidate.file_name().unwrap();
+        match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) if policy == CollisionPolicy::Skip => return Ok(CopyOutcome::Skipped(candidate)),
+            Ok(_) => continue,
+            Err(Errno::NOENT) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let pending = if let Some(journal) = journal {
+            let id = operation_id()?;
+            let record = Record {
+                creation: None,
+                copy: true,
+                copy_tree: state.tree,
+                source: Some(source.as_os_str().as_bytes().to_vec()),
+                destination: candidate.as_os_str().as_bytes().to_vec(),
+                source_directory: None,
+                destination_directory: parent_identity.clone(),
+                file: Some(state.entry.clone()),
+                recovery_root: None,
+                replacement: None,
+                replacement_recovery_id: None,
+                status: OperationStatus::Copying,
+            };
+            journal.save(&id, &record, false)?;
+            Some((journal, id, record))
+        } else {
+            None
+        };
+        let publish = check_directory(parent_path, &parent_identity).and_then(|()| {
+            renameat_with(staged, "data", parent, name, RenameFlags::NOREPLACE)
+                .map_err(io::Error::from)
+        });
+        if let Err(error) = publish {
+            if let Some((journal, id, _)) = pending {
+                journal.discard(&id)?;
+            }
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                if policy == CollisionPolicy::Skip {
+                    return Ok(CopyOutcome::Skipped(candidate));
+                }
+                continue;
+            }
+            return Err(error);
+        }
+        if let Some((journal, id, mut record)) = pending {
+            let confirmed = (|| -> io::Result<()> {
+                #[cfg(test)]
+                if journal.interrupt_after_change {
+                    return Err(io::Error::other("simulated interruption after copy"));
+                }
+                let published = entry_state(parent, name)?;
+                let mut expected = state.entry.clone();
+                expected.changed = published.changed;
+                if published != expected {
+                    return Err(io::Error::other("copied item changed during publication"));
+                }
+                fsync(staged)?;
+                parent.sync_all()?;
+                check_directory(parent_path, &parent_identity)?;
+                if entry_state(parent, name)? != published {
+                    return Err(io::Error::other("copied item changed after publication"));
+                }
+                record.file = Some(published);
+                record.status = OperationStatus::Ready;
+                journal.save(&id, &record, true)
+            })();
+            confirmed.map_err(|error| uncertain(&id, &candidate, error))?;
+        }
+        return Ok(CopyOutcome::Copied(candidate));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no available destination name",
+    ))
 }
 
 /// Protect a journal directory and its ancestors even when recording is off.
@@ -1064,6 +1104,49 @@ mod tests {
         assert!(recovery.items()?.is_empty());
         assert_eq!(fs::read(source)?, b"draft");
         assert_eq!(fs::read(destination)?, b"draft");
+        Ok(())
+    }
+
+    #[test]
+    fn a_batch_can_undo_completed_folder_copies_after_a_later_copy_is_interrupted() -> io::Result<()>
+    {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().canonicalize()?;
+        let journal_path = root.join("history");
+        let recovery_path = root.join("recovery");
+        fs::DirBuilder::new().mode(0o700).create(&recovery_path)?;
+        let source = root.join("source");
+        let completed = root.join("completed");
+        let interrupted = root.join("interrupted");
+        fs::create_dir(&source)?;
+        fs::write(source.join("report"), b"kept")?;
+        let mut journal = OperationJournal::open(&journal_path)?;
+        journal.copy_folder(&source, &completed, CollisionPolicy::Skip)?;
+        journal.interrupt_after_change = true;
+        assert!(journal
+            .copy_folder(&source, &interrupted, CollisionPolicy::Skip)
+            .is_err());
+        drop(journal);
+
+        let journal = OperationJournal::open(&journal_path)?;
+        let recovery = Recovery::open(&recovery_path)?;
+        let items = journal.items()?;
+        let complete = items
+            .iter()
+            .find(|item| item.status == OperationStatus::Ready)
+            .unwrap();
+        let inspect = items
+            .iter()
+            .find(|item| item.status == OperationStatus::Copying)
+            .unwrap();
+        assert_eq!(inspect.destination.as_ref(), Some(&interrupted));
+        assert!(journal
+            .undo_with_recovery(&inspect.id, &recovery, |_| Ok(()))
+            .is_err());
+        journal.undo_with_recovery(&complete.id, &recovery, |_| Ok(()))?;
+        assert!(!completed.exists());
+        assert_eq!(fs::read(interrupted.join("report"))?, b"kept");
+        assert_eq!(fs::read(source.join("report"))?, b"kept");
         Ok(())
     }
 
