@@ -104,7 +104,7 @@ impl Grant {
     }
 }
 
-fn check(grant: &Grant, cancelled: &impl Fn() -> bool) -> io::Result<()> {
+fn check(grant: &Grant, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
     let was_cancelled = cancelled();
     grant.check_active()?;
     if was_cancelled {
@@ -137,15 +137,11 @@ fn check(grant: &Grant, cancelled: &impl Fn() -> bool) -> io::Result<()> {
     grant.check_active()
 }
 
-#[cfg(unix)]
-pub(crate) struct ResponseGrant(Arc<Grant>);
-
-#[cfg(unix)]
-impl ResponseGrant {
-    pub(crate) fn check_active(&self) -> io::Result<()> {
-        self.0.check_active()
-    }
+pub(crate) struct AuthorizedRead {
+    grant: Arc<Grant>,
+    relative: PathBuf,
 }
+
 #[cfg(unix)]
 fn open_directory(grant: &Grant, path: &Path) -> io::Result<Dir> {
     use rustix::fs::{fstat, openat, Mode, OFlags};
@@ -204,65 +200,49 @@ impl Access {
         let requested = absolute(root.as_ref())?;
         let root = fs::canonicalize(&requested)?;
         let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
+        let grant = Grant {
+            dir,
+            root,
+            requested,
+            active: AtomicBool::new(true),
+        };
+        check(&grant, &|| false)?;
         let mut roots = self.roots.lock().unwrap();
-        if roots.iter().any(|(existing, grant)| {
-            grant.requested != requested
-                && existing != &root
-                && (root.starts_with(existing) || existing.starts_with(&root))
+        let replace = registered_root(&roots, &grant.requested);
+        if roots.iter().any(|(key, current)| {
+            Some(key) != replace.as_ref()
+                && [&grant.root, &grant.requested].into_iter().any(|path| {
+                    [&current.root, &current.requested]
+                        .into_iter()
+                        .any(|occupied| path.starts_with(occupied) || occupied.starts_with(path))
+                })
         }) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "overlapping grants are not supported",
             ));
         }
-        if let Some(key) = roots
-            .iter()
-            .find(|(_, grant)| grant.requested == requested)
-            .map(|(key, _)| key.clone())
-        {
+        if let Some(key) = replace {
             if let Some(previous) = roots.remove(&key) {
                 previous.active.store(false, Ordering::Release);
             }
         }
-        if let Some(previous) = roots.insert(
-            root.clone(),
-            Arc::new(Grant {
-                dir,
-                root,
-                requested,
-                active: AtomicBool::new(true),
-            }),
-        ) {
-            previous.active.store(false, Ordering::Release);
-        }
+        roots.insert(grant.root.clone(), Arc::new(grant));
         Ok(())
     }
 
     pub fn revoke(&self, root: impl AsRef<Path>) -> io::Result<()> {
         let requested = absolute(root.as_ref())?;
+        let mut roots = self.roots.lock().unwrap();
+        if let Some(grant) = registered_root(&roots, &requested).and_then(|key| roots.remove(&key))
         {
-            let mut roots = self.roots.lock().unwrap();
-            if let Some(key) = roots
-                .iter()
-                .find(|(_, grant)| grant.requested == requested)
-                .map(|(key, _)| key.clone())
-            {
-                if let Some(grant) = roots.remove(&key) {
-                    grant.active.store(false, Ordering::Release);
-                }
-                return Ok(());
-            }
-        }
-        if let Ok(key) = fs::canonicalize(requested) {
-            if let Some(grant) = self.roots.lock().unwrap().remove(&key) {
-                grant.active.store(false, Ordering::Release);
-            }
+            grant.active.store(false, Ordering::Release);
         }
         Ok(())
     }
 
-    fn resolve(&self, path: impl AsRef<Path>) -> io::Result<(PathBuf, Arc<Grant>)> {
-        let path = absolute(path.as_ref())?;
+    pub(crate) fn authorize(&self, path: &Path) -> io::Result<AuthorizedRead> {
+        let path = absolute(path)?;
         let roots = self.roots.lock().unwrap();
         let (relative, grant) = roots
             .values()
@@ -285,14 +265,11 @@ impl Access {
         {
             return Err(path_denied());
         }
-        Ok((relative.to_path_buf(), grant.clone()))
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn response_grant(&self, path: &Path) -> io::Result<ResponseGrant> {
-        let (_, grant) = self.resolve(path)?;
         grant.check_active()?;
-        Ok(ResponseGrant(grant))
+        Ok(AuthorizedRead {
+            grant: grant.clone(),
+            relative: relative.to_path_buf(),
+        })
     }
 
     pub fn list(&self, path: impl AsRef<Path>, limit: usize) -> io::Result<Vec<PathBuf>> {
@@ -308,28 +285,7 @@ impl Access {
         if cancelled() {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
         }
-        let (relative, grant) = self.resolve(path)?;
-        check(&grant, &cancelled)?;
-        let path = grant.root.join(&relative);
-        let directory = open_directory(&grant, &relative)?;
-        let identity = directory_identity(&directory)?;
-        let mut result = Vec::new();
-        let mut truncated = false;
-        for entry in directory.entries()? {
-            check(&grant, &cancelled)?;
-            let entry = entry?;
-            if result.len() == limit.min(1000) {
-                truncated = true;
-                break;
-            }
-            result.push(path.join(entry.file_name()));
-        }
-        check_directory(&grant, &relative, identity)?;
-        check(&grant, &cancelled)?;
-        Ok(ListResult {
-            entries: result,
-            truncated,
-        })
+        self.authorize(path.as_ref())?.list(limit, &cancelled)
     }
 
     pub fn search(
@@ -349,19 +305,96 @@ impl Access {
         limit: usize,
         cancelled: impl Fn() -> bool,
     ) -> io::Result<SearchResult> {
-        let (relative, grant) = self.resolve(path)?;
-        let mut pending = vec![(relative, 0usize)];
+        self.authorize(path.as_ref())?
+            .search(query, limit, &cancelled)
+    }
+
+    #[cfg(unix)]
+    pub fn preview_metadata(
+        &self,
+        path: impl AsRef<Path>,
+        cancelled: impl Fn() -> bool,
+    ) -> io::Result<PreviewMetadata> {
+        self.authorize(path.as_ref())?.preview_metadata(&cancelled)
+    }
+
+    pub fn preview(&self, _path: impl AsRef<Path>, _limit: usize) -> io::Result<Vec<u8>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "content preview is unavailable",
+        ))
+    }
+
+    pub fn preview_cancellable(
+        &self,
+        path: impl AsRef<Path>,
+        limit: usize,
+        _cancelled: &AtomicBool,
+    ) -> io::Result<Vec<u8>> {
+        self.preview(path, limit)
+    }
+}
+
+impl AuthorizedRead {
+    #[cfg(unix)]
+    pub(crate) fn check_active(&self) -> io::Result<()> {
+        self.grant.check_active()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn revalidate(&self, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
+        check(&self.grant, cancelled)
+    }
+
+    pub(crate) fn list(
+        &self,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<ListResult> {
+        let grant = &self.grant;
+        let relative = &self.relative;
+        check(grant, cancelled)?;
+        let path = grant.root.join(relative);
+        let directory = open_directory(grant, relative)?;
+        let identity = directory_identity(&directory)?;
+        let mut result = Vec::new();
+        let mut truncated = false;
+        for entry in directory.entries()? {
+            check(grant, cancelled)?;
+            let entry = entry?;
+            if result.len() == limit.min(1000) {
+                truncated = true;
+                break;
+            }
+            result.push(path.join(entry.file_name()));
+        }
+        check_directory(grant, relative, identity)?;
+        check(grant, cancelled)?;
+        Ok(ListResult {
+            entries: result,
+            truncated,
+        })
+    }
+
+    pub(crate) fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<SearchResult> {
+        let grant = &self.grant;
+        let mut pending = vec![(self.relative.clone(), 0usize)];
         let mut sources = Vec::new();
         let mut entries = Vec::new();
         let mut scanned = 0usize;
         let mut truncated = false;
         while let Some((directory, depth)) = pending.pop() {
-            check(&grant, &cancelled)?;
-            let dir = open_directory(&grant, &directory)?;
+            check(grant, cancelled)?;
+            let dir = open_directory(grant, &directory)?;
             let identity = directory_identity(&dir)?;
             let previous_count = entries.len();
             for entry in dir.entries()? {
-                check(&grant, &cancelled)?;
+                check(grant, cancelled)?;
                 if scanned == 10_000 || entries.len() == limit.min(1000) {
                     truncated = true;
                     break;
@@ -382,7 +415,7 @@ impl Access {
                     entries.push(grant.root.join(child));
                 }
             }
-            check_directory(&grant, &directory, identity)?;
+            check_directory(grant, &directory, identity)?;
             if depth == 0 || entries.len() != previous_count {
                 sources.push((directory, identity));
             }
@@ -391,26 +424,26 @@ impl Access {
             }
         }
         for (directory, identity) in sources {
-            check(&grant, &cancelled)?;
-            check_directory(&grant, &directory, identity)?;
+            check(grant, cancelled)?;
+            check_directory(grant, &directory, identity)?;
         }
-        check(&grant, &cancelled)?;
+        check(grant, cancelled)?;
         Ok(SearchResult { entries, truncated })
     }
 
     #[cfg(unix)]
-    pub fn preview_metadata(
+    pub(crate) fn preview_metadata(
         &self,
-        path: impl AsRef<Path>,
-        cancelled: impl Fn() -> bool,
+        cancelled: &dyn Fn() -> bool,
     ) -> io::Result<PreviewMetadata> {
         use rustix::fs::{statat, AtFlags, FileType};
 
-        let (relative, grant) = self.resolve(path)?;
-        check(&grant, &cancelled)?;
+        let relative = &self.relative;
+        let grant = &self.grant;
+        check(grant, cancelled)?;
         let name = relative.file_name().ok_or_else(path_denied)?;
         let parent_path = relative.parent().unwrap();
-        let parent = open_directory(&grant, parent_path)?;
+        let parent = open_directory(grant, parent_path)?;
         let identity = directory_identity(&parent)?;
         let stat = statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| path_denied())?;
         if stat.st_dev != rustix::fs::fstat(&grant.dir)?.st_dev
@@ -419,59 +452,17 @@ impl Access {
             return Err(path_denied());
         }
         let size_bytes = u64::try_from(stat.st_size).map_err(|_| path_denied())?;
-        check_directory(&grant, parent_path, identity)?;
-        check(&grant, &cancelled)?;
+        check_directory(grant, parent_path, identity)?;
+        check(grant, cancelled)?;
         Ok(PreviewMetadata { size_bytes })
     }
+}
 
-    #[cfg(unix)]
-    pub fn preview(&self, path: impl AsRef<Path>, limit: usize) -> io::Result<Vec<u8>> {
-        self.preview_with(path, limit, || false)
-    }
-
-    #[cfg(unix)]
-    pub fn preview_cancellable(
-        &self,
-        path: impl AsRef<Path>,
-        limit: usize,
-        cancelled: &AtomicBool,
-    ) -> io::Result<Vec<u8>> {
-        self.preview_with(path, limit, || cancelled.load(Ordering::Relaxed))
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn preview_with(
-        &self,
-        _path: impl AsRef<Path>,
-        _limit: usize,
-        _cancelled: impl Fn() -> bool,
-    ) -> io::Result<Vec<u8>> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "content preview is unavailable",
-        ))
-    }
-
-    #[cfg(not(unix))]
-    pub fn preview(&self, _path: impl AsRef<Path>, _limit: usize) -> io::Result<Vec<u8>> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "preview is not supported on this platform",
-        ))
-    }
-
-    #[cfg(not(unix))]
-    pub fn preview_cancellable(
-        &self,
-        _path: impl AsRef<Path>,
-        _limit: usize,
-        _cancelled: &AtomicBool,
-    ) -> io::Result<Vec<u8>> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "preview is not supported on this platform",
-        ))
-    }
+fn registered_root(roots: &HashMap<PathBuf, Arc<Grant>>, path: &Path) -> Option<PathBuf> {
+    roots
+        .iter()
+        .find(|(root, grant)| root.as_path() == path || grant.requested == path)
+        .map(|(root, _)| root.clone())
 }
 
 fn path_denied() -> io::Error {

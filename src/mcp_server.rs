@@ -1,4 +1,4 @@
-use crate::mcp::{Access, ReadAccess};
+use crate::mcp::{Access, AuthorizedRead, ListResult, PreviewMetadata, ReadAccess, SearchResult};
 use rmcp::{
     handler::server::wrapper::Parameters,
     model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig},
@@ -39,6 +39,39 @@ enum Reader {
     Trusted(Arc<dyn ReadAccess>),
 }
 
+enum ReadRequest<'a> {
+    Granted(AuthorizedRead),
+    Trusted(&'a dyn ReadAccess, &'a Path),
+}
+
+impl ReadRequest<'_> {
+    fn list(&self, limit: usize, cancelled: &dyn Fn() -> bool) -> io::Result<ListResult> {
+        match self {
+            Self::Granted(grant) => grant.list(limit, cancelled),
+            Self::Trusted(reader, path) => reader.list(path, limit, cancelled),
+        }
+    }
+
+    fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<SearchResult> {
+        match self {
+            Self::Granted(grant) => grant.search(query, limit, cancelled),
+            Self::Trusted(reader, path) => reader.search(path, query, limit, cancelled),
+        }
+    }
+
+    fn preview_metadata(&self, cancelled: &dyn Fn() -> bool) -> io::Result<PreviewMetadata> {
+        match self {
+            Self::Granted(grant) => grant.preview_metadata(cancelled),
+            Self::Trusted(reader, path) => reader.preview_metadata(path, cancelled),
+        }
+    }
+}
+
 #[tool_router]
 impl Server {
     pub fn new(access: Arc<Access>) -> Self {
@@ -65,8 +98,8 @@ impl Server {
         Parameters(args): Parameters<PathRequest>,
         ctx: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        self.read(args.path, ctx, move |reader, path, cancelled| {
-            reader.list(path, args.limit, cancelled)
+        self.read(args.path, ctx, move |request, cancelled| {
+            request.list(args.limit, cancelled)
         })
         .await
     }
@@ -77,8 +110,8 @@ impl Server {
         Parameters(args): Parameters<SearchRequest>,
         ctx: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        self.read(args.path, ctx, move |reader, path, cancelled| {
-            reader.search(path, &args.query, args.limit, cancelled)
+        self.read(args.path, ctx, move |request, cancelled| {
+            request.search(&args.query, args.limit, cancelled)
         })
         .await
     }
@@ -89,8 +122,8 @@ impl Server {
         Parameters(args): Parameters<PreviewRequest>,
         ctx: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        self.read(args.path, ctx, |reader, path, cancelled| {
-            let metadata = reader.preview_metadata(path, cancelled)?;
+        self.read(args.path, ctx, |request, cancelled| {
+            let metadata = request.preview_metadata(cancelled)?;
             Ok(serde_json::json!({"kind": "file", "size_bytes": metadata.size_bytes}))
         })
         .await
@@ -100,29 +133,33 @@ impl Server {
         &self,
         path: String,
         ctx: RequestContext<RoleServer>,
-        operation: impl FnOnce(&dyn ReadAccess, &Path, &dyn Fn() -> bool) -> io::Result<T>
-            + Send
-            + 'static,
+        operation: impl FnOnce(&ReadRequest<'_>, &dyn Fn() -> bool) -> io::Result<T> + Send + 'static,
     ) -> CallToolResult {
         let permit = match self.slots.clone().try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => return render(Err("server busy".into())),
         };
         let access = self.access.clone();
-        let cancelled = ctx.ct.clone();
+        let token = ctx.ct.clone();
         let result = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let path = Path::new(&path);
-            let (reader, grant): (&dyn ReadAccess, _) = match &access {
-                Reader::Granted(access) => (
-                    access.as_ref(),
-                    Some(access.response_grant(path).map_err(|e| e.to_string())?),
-                ),
-                Reader::Trusted(reader) => (reader.as_ref(), None),
+            let cancelled = || token.is_cancelled();
+            let request = match &access {
+                Reader::Granted(access) => {
+                    ReadRequest::Granted(access.authorize(path).map_err(|e| e.to_string())?)
+                }
+                Reader::Trusted(reader) => ReadRequest::Trusted(reader.as_ref(), path),
             };
-            let result =
-                operation(reader, path, &|| cancelled.is_cancelled()).map_err(|e| e.to_string())?;
+            let result = operation(&request, &cancelled).map_err(|e| e.to_string())?;
             let payload = serde_json::to_string(&result).map_err(|e| e.to_string())?;
+            let grant = match request {
+                ReadRequest::Granted(grant) => {
+                    grant.revalidate(&cancelled).map_err(|e| e.to_string())?;
+                    Some(grant)
+                }
+                ReadRequest::Trusted(..) => None,
+            };
             Ok::<_, String>((grant, payload))
         })
         .await;

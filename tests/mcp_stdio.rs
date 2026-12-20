@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(all(unix, feature = "experimental-mcp"))]
 use rmcp::{model::CallToolRequestParams, ServiceExt};
 use std::process::{Child, Command, Stdio};
 

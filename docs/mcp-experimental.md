@@ -1,10 +1,14 @@
 # Experimental MCP host
 
 This prototype remains under development and is unsuitable as a security boundary.
-Run `pairfinder-mcp --root PATH` to explicitly grant metadata access to one local
-root over standard input and output. Stopping the process revokes its grant.
+The host is disabled in default builds. For developer evaluation, run
+`cargo run --features experimental-mcp --bin pairfinder-mcp -- --root PATH`
+to grant metadata access to one local root over standard input and output.
+Stopping the process revokes its grant.
 On Unix, `SIGUSR1` revokes it while keeping the connection open. An embedding
-application can call `Access::revoke`. Overlapping roots are rejected.
+application can call `Access::revoke` with the registered path or the canonical
+path at grant time. Revocation uses that registration even if a link later
+points somewhere else. Overlapping grants are rejected.
 
 The Unix host advertises list, filename search, and preview. Preview reports the
 type and byte size of one regular file using a metadata lookup. Listings and
@@ -13,16 +17,17 @@ searches report truncation. Both return up to 1,000 results. Search visits up to
 does not open files for content reads. Write, disk usage and duplicate detection
 tools remain unavailable.
 
-Each request is anchored to the configured root path or its canonical path at
-grant time. Child directories are opened relative to pinned parent descriptors
+Each request uses one grant from path resolution through response validation.
+Requests use the configured root path or its canonical path at grant time.
+Child directories are opened relative to pinned parent descriptors
 with no-follow and directory-only flags. A preview inspects its target without
 following links. Lists and searches can report symlink names as directory entries.
 Directories and preview targets on a different device are rejected.
 
 Workers check cancellation and revocation between entries and discard a response
 if a directory used in it has observably moved or changed identity. An observed
-change to the granted root invalidates that grant. The server checks cancellation
-and revocation again after the worker serializes a response. At most four blocking
+change to the granted root invalidates that grant. The server rechecks cancellation
+and the original grant after serializing the response. At most four blocking
 operations run concurrently, with each slot held until its worker exits. A
 filesystem operation already blocked in the kernel can delay a worker's exit.
 

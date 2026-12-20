@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(all(unix, feature = "experimental-mcp"))]
 use pairfinder_core::mcp::{Access, Server};
 use rmcp::model::CallToolRequestParams;
 use rmcp::ServiceExt;
@@ -193,6 +193,45 @@ async fn client_can_see_when_a_list_is_truncated() {
     assert_eq!(body["truncated"], true);
     client.cancel().await.unwrap();
     running.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn revoking_a_retargeted_alias_twice_preserves_the_other_grant() {
+    use std::{fs, os::unix::fs::symlink};
+    let parent = tempfile::tempdir().unwrap();
+    let first = parent.path().join("first");
+    let second = parent.path().join("second");
+    let alias = parent.path().join("alias");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    fs::write(second.join("note"), "hello").unwrap();
+    symlink(&first, &alias).unwrap();
+    let access = Arc::new(Access::default());
+    access.grant(&alias, false).unwrap();
+    access.grant(&second, false).unwrap();
+    let server_access = access.clone();
+    let (server_io, client_io) = tokio::io::duplex(8192);
+    let server =
+        tokio::spawn(async move { Server::new(server_access).serve(server_io).await.unwrap() });
+    let client = ().serve(client_io).await.unwrap();
+    let running = server.await.unwrap();
+    fs::remove_file(&alias).unwrap();
+    symlink(&second, &alias).unwrap();
+    access.revoke(&alias).unwrap();
+    access.revoke(&alias).unwrap();
+    let args = serde_json::json!({"path": second.join("note")});
+    let result = client
+        .call_tool(
+            CallToolRequestParams::new("preview").with_arguments(args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    client.cancel().await.unwrap();
+    running.cancel().await.unwrap();
+    assert_ne!(result.is_error, Some(true));
+    let body: serde_json::Value =
+        serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
+    assert_eq!(body, serde_json::json!({"kind": "file", "size_bytes": 5}));
 }
 
 #[tokio::test]

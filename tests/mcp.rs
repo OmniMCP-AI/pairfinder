@@ -1,3 +1,5 @@
+#![cfg(feature = "experimental-mcp")]
+
 use pairfinder_core::mcp::Access;
 use std::fs;
 
@@ -86,6 +88,33 @@ fn regranting_a_retargeted_root_revokes_the_previous_grant() -> std::io::Result<
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn regranting_a_retargeted_alias_preserves_a_separate_grant() -> std::io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let parent = tempfile::tempdir()?;
+    let first = parent.path().join("first");
+    let second = parent.path().join("second");
+    let alias = parent.path().join("alias");
+    fs::create_dir(&first)?;
+    fs::create_dir(&second)?;
+    fs::write(second.join("note"), "hello")?;
+    symlink(&first, &alias)?;
+    let access = Access::default();
+    access.grant(&alias, false)?;
+    access.grant(&second, false)?;
+    fs::remove_file(&alias)?;
+    symlink(&second, &alias)?;
+    assert_eq!(
+        access.grant(&alias, false).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert!(access.list(&alias, 10).is_err());
+    access.revoke(&alias)?;
+    assert_eq!(access.list(&second, 10)?.len(), 1);
+    Ok(())
+}
+
 #[test]
 fn conflicting_overlapping_grants_are_rejected() -> std::io::Result<()> {
     let tree = tempfile::tempdir()?;
@@ -107,7 +136,7 @@ fn conflicting_overlapping_grants_are_rejected() -> std::io::Result<()> {
 }
 
 #[test]
-fn revocation_does_not_wait_for_a_paused_search() -> std::io::Result<()> {
+fn a_paused_search_cannot_switch_to_a_reissued_grant() -> std::io::Result<()> {
     use std::sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
@@ -135,7 +164,10 @@ fn revocation_does_not_wait_for_a_paused_search() -> std::io::Result<()> {
     let revoke_access = access.clone();
     let root = tree.path().to_path_buf();
     let revoke = std::thread::spawn(move || {
-        revoked_tx.send(revoke_access.revoke(root)).unwrap();
+        let reissued = revoke_access
+            .revoke(&root)
+            .and_then(|()| revoke_access.grant(&root, false));
+        revoked_tx.send(reissued).unwrap();
     });
     let completed = revoked_rx.recv_timeout(Duration::from_millis(500));
     resume_tx.send(()).unwrap();
@@ -146,6 +178,7 @@ fn revocation_does_not_wait_for_a_paused_search() -> std::io::Result<()> {
         result.unwrap_err().kind(),
         std::io::ErrorKind::PermissionDenied
     );
+    assert!(access.list(tree.path(), 10).is_ok());
     Ok(())
 }
 
