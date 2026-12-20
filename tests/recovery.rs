@@ -73,6 +73,60 @@ fn relocation_is_reported_before_moving_or_restoring() {
 }
 
 #[test]
+fn permissions_are_checked_again_after_opening_recovery() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("recovery");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let recovery = Recovery::open(&root).unwrap();
+    let first = fixture.path().join("first");
+    let second = fixture.path().join("second");
+    fs::write(&first, b"first").unwrap();
+    fs::write(&second, b"second").unwrap();
+    let id = recovery.move_file(&first).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    let denied = std::io::ErrorKind::PermissionDenied;
+    assert_eq!(recovery.items().unwrap_err().kind(), denied);
+    assert_eq!(recovery.move_file(&second).unwrap_err().kind(), denied);
+    assert_eq!(recovery.restore(&id, &first).unwrap_err().kind(), denied);
+    assert_eq!(fs::read(second).unwrap(), b"second");
+    assert_eq!(fs::read(root.join(id).join("item")).unwrap(), b"first");
+}
+
+#[test]
+fn file_operands_with_directory_only_suffixes_are_rejected() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("recovery");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let recovery = Recovery::open(&root).unwrap();
+    let source = fixture.path().join("report");
+    fs::write(&source, b"contents").unwrap();
+    let invalid = std::io::ErrorKind::InvalidInput;
+    for path in ["report/", "report/."] {
+        assert_eq!(
+            recovery
+                .move_file(fixture.path().join(path))
+                .unwrap_err()
+                .kind(),
+            invalid
+        );
+    }
+    let id = recovery.move_file(&source).unwrap();
+    for path in ["report/", "report/."] {
+        assert_eq!(
+            recovery
+                .restore(&id, fixture.path().join(path))
+                .unwrap_err()
+                .kind(),
+            invalid
+        );
+    }
+    recovery.restore(&id, &source).unwrap();
+    assert_eq!(fs::read(source).unwrap(), b"contents");
+}
+
+#[test]
 fn conflict_preserves_both_versions_and_allows_an_alternate_restore() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().join("recovery");

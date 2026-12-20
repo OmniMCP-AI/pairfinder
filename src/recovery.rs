@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString, OsStr};
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -66,6 +66,8 @@ impl std::error::Error for AmbiguousOutcome {}
 pub struct Recovery {
     root: PathBuf,
     dir: File,
+    #[cfg(test)]
+    after_rename: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -147,6 +149,14 @@ fn split(path: &Path) -> io::Result<(&Path, &OsStr)> {
     if !path.is_absolute() {
         return Err(invalid("path must be absolute"));
     }
+    let leaf = path
+        .as_os_str()
+        .as_bytes()
+        .rsplit(|byte| *byte == b'/')
+        .next();
+    if matches!(leaf, Some(b"" | b"." | b"..")) {
+        return Err(invalid("path must end in a file name"));
+    }
     Ok((
         path.parent().ok_or_else(|| invalid("missing parent"))?,
         path.file_name()
@@ -217,12 +227,24 @@ fn directory_names(_: &File) -> io::Result<Vec<String>> {
     ))
 }
 
+fn check_privacy(metadata: &Metadata) -> io::Result<()> {
+    if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "recovery directory must be owned by the user and private",
+        ));
+    }
+    Ok(())
+}
+
 impl Recovery {
     fn check_root(&self) -> io::Result<()> {
         let current = open_dir(&self.root).and_then(|dir| dir.metadata());
         let pinned = self.dir.metadata()?;
         match current {
-            Ok(current) if (current.dev(), current.ino()) == (pinned.dev(), pinned.ino()) => Ok(()),
+            Ok(current) if (current.dev(), current.ino()) == (pinned.dev(), pinned.ino()) => {
+                check_privacy(&current)
+            }
             _ => Err(io::Error::other(format!(
                 "recovery directory at {} is unavailable or has been relocated",
                 self.root.display()
@@ -253,16 +275,12 @@ impl Recovery {
             return Err(invalid("recovery path must be absolute"));
         }
         let dir = open_dir(root)?;
-        let metadata = dir.metadata()?;
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "recovery directory must be owned by the user and private",
-            ));
-        }
+        check_privacy(&dir.metadata()?)?;
         Ok(Self {
             root: root.to_path_buf(),
             dir,
+            #[cfg(test)]
+            after_rename: None,
         })
     }
 
@@ -328,6 +346,10 @@ impl Recovery {
         self.dir.sync_all()?;
         self.check_root()?;
         rename_exclusive(&parent, name, &entry, OsStr::new("item"))?;
+        #[cfg(test)]
+        if let Some(after_rename) = &self.after_rename {
+            after_rename();
+        }
         let result = (|| -> io::Result<()> {
             let moved = open_at(
                 &entry,
@@ -361,12 +383,38 @@ impl Recovery {
     }
 
     fn record(entry: &File) -> io::Result<Record> {
-        let mut file = open_at(entry, OsStr::new("record.json"), libc::O_RDONLY, 0)?;
+        let mut file = open_at(
+            entry,
+            OsStr::new("record.json"),
+            libc::O_RDONLY | libc::O_NONBLOCK,
+            0,
+        )?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "recovery journal is not a regular file",
+            ));
+        }
+        const MAX_RECORD_BYTES: u64 = 1024 * 1024;
         let mut data = Vec::new();
         Read::by_ref(&mut file)
-            .take(1024 * 1024)
+            .take(MAX_RECORD_BYTES + 1)
             .read_to_end(&mut data)?;
-        Ok(serde_json::from_slice(&data)?)
+        if data.len() as u64 > MAX_RECORD_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "recovery journal exceeds the size limit",
+            ));
+        }
+        let record: Record = serde_json::from_slice(&data)?;
+        let original = Path::new(OsStr::from_bytes(&record.original));
+        if !original.is_absolute() || record.original.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "recovery journal has an invalid original path",
+            ));
+        }
+        Ok(record)
     }
 
     /// List records whose item is still in recovery.
@@ -432,6 +480,10 @@ impl Recovery {
         let parent = open_dir(parent)?;
         self.check_root()?;
         rename_exclusive(&entry, OsStr::new("item"), &parent, name)?;
+        #[cfg(test)]
+        if let Some(after_rename) = &self.after_rename {
+            after_rename();
+        }
         let result = (|| -> io::Result<()> {
             let restored =
                 open_at(&parent, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)?.metadata()?;
@@ -455,32 +507,88 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
-    #[test]
-    fn post_rename_errors_identify_both_locations_and_record() {
+    fn recovery_fixture() -> (tempfile::TempDir, Recovery) {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().join("recovery");
         fs::create_dir(&root).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let recovery = Recovery::open(&root).unwrap();
-        let destination = fixture.path().join("destination");
-        let error = recovery.ambiguous(
-            "restore",
-            "1-2-3",
-            Some(&destination),
-            io::Error::other("sync failed"),
-        );
-        let outcome = error
+        (fixture, recovery)
+    }
+
+    fn outcome(error: &io::Error) -> &AmbiguousOutcome {
+        error
             .get_ref()
             .unwrap()
             .downcast_ref::<AmbiguousOutcome>()
-            .unwrap();
-        assert_eq!(outcome.id, "1-2-3");
+            .unwrap()
+    }
+
+    #[test]
+    fn move_reports_ambiguous_outcome_if_root_relocates_after_rename() {
+        let (fixture, mut recovery) = recovery_fixture();
+        let source = fixture.path().join("source");
+        fs::write(&source, b"contents").unwrap();
+        let relocated = fixture.path().join("relocated");
+        recovery.after_rename = Some(Box::new({
+            let root = recovery.root.clone();
+            let relocated = relocated.clone();
+            move || fs::rename(&root, &relocated).unwrap()
+        }));
+        let error = recovery.move_file(&source).unwrap_err();
+        let outcome = outcome(&error);
+        let relative_item = Path::new(&outcome.id).join("item");
+        assert_eq!(outcome.action, "move");
+        assert_eq!(
+            outcome.last_known_recovery_item,
+            recovery.root.join(&relative_item)
+        );
+        assert_eq!(outcome.restore_destination, None);
+        assert!(error.to_string().contains("ambiguous move after rename"));
+        assert!(!source.exists());
+        assert_eq!(
+            fs::read(relocated.join(relative_item)).unwrap(),
+            b"contents"
+        );
+        let reopened = Recovery::open(&relocated).unwrap();
+        reopened.restore(&outcome.id, &source).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), b"contents");
+    }
+
+    #[test]
+    fn restore_reports_ambiguous_outcome_if_root_relocates_after_rename() {
+        let (fixture, mut recovery) = recovery_fixture();
+        let source = fixture.path().join("source");
+        fs::write(&source, b"contents").unwrap();
+        let id = recovery.move_file(&source).unwrap();
+        let destination = fixture.path().join("alternate");
+        let relocated = fixture.path().join("relocated");
+        recovery.after_rename = Some(Box::new({
+            let root = recovery.root.clone();
+            let relocated = relocated.clone();
+            move || fs::rename(&root, &relocated).unwrap()
+        }));
+        let error = recovery.restore(&id, &destination).unwrap_err();
+        let outcome = outcome(&error);
+        assert_eq!(outcome.action, "restore");
+        assert_eq!(outcome.id, id);
+        assert_eq!(
+            outcome.last_known_recovery_item,
+            recovery.root.join(&id).join("item")
+        );
         assert_eq!(outcome.restore_destination.as_ref(), Some(&destination));
-        let error = error.to_string();
-        assert!(error.contains("ambiguous restore after rename"));
-        assert!(error.contains("1-2-3"));
-        assert!(error.contains(root.to_str().unwrap()));
-        assert!(error.contains(destination.to_str().unwrap()));
-        assert!(error.contains("sync failed"));
+        let message = error.to_string();
+        assert!(message.contains("ambiguous restore after rename"));
+        assert!(message.contains(&id));
+        assert!(message.contains(recovery.root.to_str().unwrap()));
+        assert!(message.contains(destination.to_str().unwrap()));
+        assert!(message.contains("relocated"));
+        assert_eq!(fs::read(&destination).unwrap(), b"contents");
+        assert!(!source.exists());
+        assert!(Recovery::open(&relocated)
+            .unwrap()
+            .items()
+            .unwrap()
+            .is_empty());
     }
 }
