@@ -11,6 +11,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(target_os = "macos")]
+pub mod protected_conversion;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CopyDirection {
@@ -211,25 +214,9 @@ impl ReviewedCopy {
             name,
             RenameFlags::NOREPLACE,
         )?;
-        let confirmed = (|| {
-            File::from(destination.try_clone()?).sync_all()?;
-            let current = self.destination.open_parent(path)?;
-            let published = FileState::from(fs::statat(&current, name, AtFlags::SYMLINK_NOFOLLOW)?);
-            let mut expected = staged_state;
-            expected.changed = published.changed;
-            if published != expected {
-                return Err(io::Error::other("destination changed during publication"));
-            }
-            Ok(CompletedCopy {
-                relative: self.relative.clone(),
-                destination: self.destination.clone(),
-                file: published,
-            })
-        })();
-        Ok(match confirmed {
-            Ok(receipt) => CopyConfirmation::Copied(receipt),
-            Err(error) => CopyConfirmation::NeedsInspection(error),
-        })
+        Ok(self
+            .destination
+            .confirm_publication(path, &destination, staged_state))
     }
 
     fn check_source(&self, parent: &OwnedFd, name: &OsStr) -> io::Result<()> {
@@ -292,6 +279,36 @@ fn relative_path(bytes: &[u8]) -> io::Result<&Path> {
 }
 
 impl DirectoryPath {
+    fn confirm_publication(
+        &self,
+        path: &Path,
+        destination: &OwnedFd,
+        mut expected: FileState,
+    ) -> CopyConfirmation {
+        let confirmed = (|| {
+            File::from(destination.try_clone()?).sync_all()?;
+            let current = self.open_parent(path)?;
+            let published = FileState::from(fs::statat(
+                &current,
+                path.file_name().unwrap(),
+                AtFlags::SYMLINK_NOFOLLOW,
+            )?);
+            expected.changed = published.changed;
+            if published != expected {
+                return Err(io::Error::other("destination changed during publication"));
+            }
+            Ok(CompletedCopy {
+                relative: path.as_os_str().as_bytes().to_vec(),
+                destination: self.clone(),
+                file: published,
+            })
+        })();
+        match confirmed {
+            Ok(receipt) => CopyConfirmation::Copied(receipt),
+            Err(error) => CopyConfirmation::NeedsInspection(error),
+        }
+    }
+
     fn root_path(&self) -> &Path {
         Path::new(OsStr::from_bytes(&self.root))
     }
@@ -339,6 +356,10 @@ impl<'a> Stage<'a> {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
+        Self::create(parent, name)
+    }
+
+    fn create(parent: &'a OwnedFd, name: OsString) -> io::Result<Self> {
         fs::mkdirat(parent, &name, Mode::RWXU)?;
         let directory = match fs::openat(parent, &name, directory_flags(), Mode::empty()) {
             Ok(directory) => directory,
