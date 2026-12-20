@@ -56,6 +56,83 @@ func checkReopeningRestoresTabOrderAndHistory() throws {
 }
 
 @MainActor
+func checkGroupsKeepTabsOpenAndRestoreTogether(at file: URL) throws {
+    var tabs = PaneTabs(navigation: PaneNavigation(path: "/base"))
+    let base = tabs.activeTabID
+    tabs.newTab()
+    let inbox = tabs.activeTabID
+    tabs.navigation.open("/projects/inbox")
+    tabs.newTab()
+    let done = tabs.activeTabID
+    tabs.navigation.open("/projects/done")
+
+    guard let group = tabs.createGroup(name: "  Work  ", color: .purple, tabIDs: [inbox, done]) else {
+        throw NSError(domain: "could not group tabs", code: 1)
+    }
+    tabs.toggleCollapsed(group)
+    try expect(tabs.visibleTabs.map(\.id) == [base] && tabs.activeTabID == done,
+               "collapse should hide group members without changing the active tab")
+    try expect(tabs.matching("INBOX").map(\.id) == [inbox] && tabs.matching("work").map(\.id) == [inbox, done],
+               "search should include collapsed tabs and find them by path or group name")
+
+    let library = WorkspaceLibrary(file: file)
+    try library.save(name: "Grouped", leftTabs: tabs, rightTabs: PaneTabs(navigation: PaneNavigation(path: "/right")), focus: .left)
+    guard var restored = try library.list().first?.leftTabs else {
+        throw NSError(domain: "could not restore the group", code: 1)
+    }
+    try expect(restored.groups.first?.name == "Work" && restored.groups.first?.color == .purple &&
+               restored.groups.first?.isCollapsed == true && restored.tabs.map(\.id) == [base, inbox, done],
+               "relaunch should retain the group’s name, color, collapse state, and order")
+    restored.closeGroup(group)
+    try expect(restored.tabs.map(\.id) == [base], "closing a group should leave ungrouped tabs open")
+    restored.reopenClosedTab()
+    try expect(restored.activeTabID == done && restored.visibleTabs.map(\.id) == [base, inbox, done],
+               "reopening a group should restore and reveal its tabs together")
+    restored.navigation.back()
+    try expect(restored.navigation.path == "/projects/inbox", "reopening a group should preserve its navigation history")
+}
+
+@MainActor
+func checkLocationSuggestionsRespectManualChoices(at file: URL) throws {
+    var tabs = PaneTabs(navigation: PaneNavigation(path: "/projects/manual"))
+    let manual = tabs.activeTabID
+    guard let group = tabs.createGroup(name: "Manual", color: .blue, tabIDs: [manual]) else {
+        throw NSError(domain: "could not create the manual group", code: 1)
+    }
+    tabs.move(manual, to: nil)
+    for path in ["/projects/one", "/projects/two", "/media/one", "/media/two"] {
+        tabs.newTab()
+        tabs.navigation.open(path)
+    }
+    try expect(!tabs.groups.contains { $0.id == group }, "empty groups should disappear")
+    guard let projects = tabs.locationSuggestions().first(where: { $0.location == "/projects" }),
+          let media = tabs.locationSuggestions().first(where: { $0.location == "/media" }) else {
+        throw NSError(domain: "sibling locations should produce suggestions", code: 1)
+    }
+    try expect(projects.tabIDs.count == 2 && !projects.tabIDs.contains(manual),
+               "a manual move should keep its tab out of suggestions")
+    tabs.dismissLocationSuggestion(media.location)
+    let pinned = tabs.activeTabID
+    tabs.togglePinned(pinned)
+    tabs.close(pinned)
+    let library = WorkspaceLibrary(file: file)
+    try library.save(name: "Choices", leftTabs: tabs, rightTabs: tabs, focus: .right)
+    guard var restored = try library.list().first?.leftTabs,
+          let suggestion = restored.locationSuggestions().first else {
+        throw NSError(domain: "could not restore grouping choices", code: 1)
+    }
+    try expect(restored.tabs.first(where: { $0.id == pinned })?.isPinned == true,
+               "pinning should survive restart and protect the tab from closing")
+    restored.togglePinned(pinned)
+    try expect(restored.locationSuggestions().map(\.location) == ["/projects"] &&
+               suggestion.tabIDs.count == 2 && !suggestion.tabIDs.contains(manual),
+               "manual moves and dismissal should still apply after reopening")
+    restored.acceptLocationSuggestion(suggestion.location)
+    try expect(restored.groups.first?.name == "projects" && restored.tabs.first?.groupID == nil,
+               "accepting a suggestion should group only the eligible sibling locations")
+}
+
+@MainActor
 func checkWorkspaceRestoresTabsBesideLegacySaves(at file: URL) throws {
     let legacy = Data("""
         [{"name":"Legacy","left":{"paths":["L2JlZm9yZQ==","L2FmdGVy"],"index":1},
@@ -254,6 +331,8 @@ func runChecks() throws {
     defer { try? FileManager.default.removeItem(at: directory) }
     try checkTabsKeepIndependentNavigation()
     try checkReopeningRestoresTabOrderAndHistory()
+    try checkGroupsKeepTabsOpenAndRestoreTogether(at: directory.appendingPathComponent("groups.json"))
+    try checkLocationSuggestionsRespectManualChoices(at: directory.appendingPathComponent("choices.json"))
     try checkWorkspaceRestoresTabsBesideLegacySaves(at: directory.appendingPathComponent("tabbed.json"))
     try checkNamedWorkspaceRestoresIndependentHistoryAndFocus(at: directory.appendingPathComponent("named.json"))
     try checkRelativeLocationsRestoreFromAnotherWorkingDirectory(in: directory)
