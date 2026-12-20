@@ -33,7 +33,7 @@ The job also launches the WinForms prototype twice with a private fixture and Re
 
 In a separate step, CI registers a disposable extension and Open handler under the runner account. A targeted Enter message opens the selected fixture file through the Windows shell. The check logs the registered shell verbs and requires the handler to report the exact received path, including spaces and Unicode. It removes its two registry keys and temporary files and stops any fixture processes still running. The temporary extension leaves existing file associations untouched.
 
-The Explorer CI step uses Ctrl+E on another disposable fixture and checks the selection in a newly opened Explorer window. Windows Shell automation lists the selected item's verbs and invokes a fixture context-menu verb. The receiver must acknowledge the exact path. The check logs the runner OS and Explorer window handle and closes the window it opened.
+The context-menu CI step resolves a disposable file in the Windows Shell folder namespace, lists the file's verbs, and invokes a fixture context-menu verb. The receiver must acknowledge the exact path. This step exercises the registered verb through Windows Shell automation. Explorer selection requires the interactive desktop check below.
 
 The interactive checks cover physical keyboard and mouse input, drag and drop between applications, launching an existing default app, and Explorer's visual context menus and Send To targets.
 
@@ -41,6 +41,17 @@ The interactive checks cover physical keyboard and mouse input, drag and drop be
 
 Record the Windows edition, version and build, for example with
 `Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber`.
+
+From an interactive Windows desktop, build the prototype with `dotnet build prototypes/windows-shell` and run the Explorer selection fixture:
+
+```powershell
+./prototypes/windows-shell/CheckShellHandoff.ps1 -Stage explorer `
+  -App prototypes/windows-shell/bin/Debug/net8.0-windows/PairFinder.Windows.exe `
+  -Worker target/debug/pairfinder-list.exe
+```
+
+The fixture drives Ctrl+E, requires a new Explorer window to report the exact selection, and invokes the fixture verb on that selection. It reports what Explorer selected if the check times out and closes any fixture window it finds.
+
 Use a unique temporary folder with `left` and `right` subfolders and plain text fixtures.
 
 | Check | What to record |
