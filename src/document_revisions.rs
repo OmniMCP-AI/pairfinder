@@ -348,34 +348,45 @@ pub fn compare_word(root: &Path, pair: &WordPair) -> io::Result<WordDiff> {
         return Err(root_changed());
     }
 
-    let cancel = AtomicBool::new(false);
-    let read = |entry: &ReviewedDocument| {
-        let extracted = read_word(&folder, &root_stat, entry)?;
-        check_text_lines(&extracted.text, &cancel)?;
-        Ok::<_, String>(extracted)
-    };
-    let left = read(&pair.left);
-    let right = read(&pair.right);
+    let left = read_word(&folder, &root_stat, &pair.left);
+    let right = read_word(&folder, &root_stat, &pair.right);
     if RootIdentity::from_stat(&fs::fstat(open_review_root(root)?)?) != pair.root_identity {
         return Err(root_changed());
     }
+    Ok(compare_word_bodies(left, right))
+}
 
-    match (left, right) {
-        (Ok(left), Ok(right)) => Ok(WordDiff {
+/// Compare only the two explicitly selected local .docx files, with no folder scan.
+pub fn compare_word_files(left: &Path, right: &Path) -> WordDiff {
+    compare_word_bodies(read_selected_word(left), read_selected_word(right))
+}
+
+fn compare_word_bodies(
+    left: Result<docx::ExtractedDocx, String>,
+    right: Result<docx::ExtractedDocx, String>,
+) -> WordDiff {
+    let cancel = AtomicBool::new(false);
+    let check = |extracted: docx::ExtractedDocx| {
+        check_text_lines(&extracted.text, &cancel)?;
+        Ok(extracted)
+    };
+
+    match (left.and_then(check), right.and_then(check)) {
+        (Ok(left), Ok(right)) => WordDiff {
             diff: align(&left.text, &right.text, &cancel),
             left_issue: left.issue,
             right_issue: right.issue,
-        }),
+        },
         (left, right) => {
             let inputs = [(DiffSide::Left, left.err()), (DiffSide::Right, right.err())]
                 .into_iter()
                 .filter_map(|(side, reason)| reason.map(|reason| SkippedInput { side, reason }))
                 .collect();
-            Ok(WordDiff {
+            WordDiff {
                 diff: TextDiff::Skipped { inputs },
                 left_issue: None,
                 right_issue: None,
-            })
+            }
         }
     }
 }
@@ -389,6 +400,35 @@ fn is_word(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("docx"))
 }
 
+fn read_selected_word(path: &Path) -> Result<docx::ExtractedDocx, String> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name().filter(|_| is_word(path)))
+    else {
+        return Err("Select a Word document (.docx).".into());
+    };
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let folder = open_review_root(parent).map_err(|error| error.to_string())?;
+    let root = fs::fstat(&folder).map_err(|error| error.to_string())?;
+    let name = Path::new(name);
+    let state = fs::statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(|error| format!("The selected document is unavailable. {error}"))?;
+    let extracted = read_word_at(
+        &folder,
+        &root,
+        name,
+        state.st_size as u64,
+        &PreviewStamp::from_stat(&state),
+    )?;
+    let current = open_review_root(parent).and_then(|fd| Ok(fs::fstat(fd)?));
+    if !current.is_ok_and(|stat| RootIdentity::from_stat(&stat) == RootIdentity::from_stat(&root)) {
+        return Err("The selected folder changed. Select the document again.".into());
+    }
+    Ok(extracted)
+}
+
 fn read_word(
     folder: &OwnedFd,
     root: &Stat,
@@ -398,13 +438,22 @@ fn read_word(
     if path.file_name() != Some(path.as_os_str()) || entry.name.starts_with('.') || !is_word(path) {
         return Err("Select a Word document from the reviewed folder.".into());
     }
+    read_word_at(folder, root, path, entry.size, &entry.preview_stamp)
+}
 
+fn read_word_at(
+    folder: &OwnedFd,
+    root: &Stat,
+    path: &Path,
+    size: u64,
+    stamp: &PreviewStamp,
+) -> Result<docx::ExtractedDocx, String> {
     let changed = "The original changed or is unavailable. Review the folder again.";
     let check = |stat: &Stat| {
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
             || stat.st_dev != root.st_dev
-            || stat.st_size as u64 != entry.size
-            || PreviewStamp::from_stat(stat) != entry.preview_stamp
+            || stat.st_size as u64 != size
+            || &PreviewStamp::from_stat(stat) != stamp
         {
             return Err(changed.into());
         }

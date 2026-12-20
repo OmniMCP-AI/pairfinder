@@ -80,7 +80,7 @@ struct ComparisonSheet: View {
 
     let leftPath: Data
     let rightPath: Data
-    let selectedPair: (URL, URL)?
+    let selectedPair: (left: Item, right: Item)?
     let recoveryFolder: Data?
     let refresh: () -> Void
     @ObservedObject var imageOverlay: ImageOverlayModel
@@ -115,6 +115,8 @@ struct ComparisonSheet: View {
     @State private var overlayOpen = false
     @State private var pdfOverlayOpen = false
     @State private var jsonFieldsOpen = false
+    @State private var wordDiff: TextDiffRequest?
+    @State private var wordDiffWorker = ListingWorker()
 
     private var currentLeft: Data { openedPair?.left ?? leftPath }
     private var currentRight: Data { openedPair?.right ?? rightPath }
@@ -139,10 +141,13 @@ struct ComparisonSheet: View {
         .interactiveDismissDisabled(applying)
         .sheet(isPresented: $overlayOpen) { ImageOverlaySheet(model: imageOverlay) }
         .sheet(isPresented: $pdfOverlayOpen) {
-            if let (left, right) = selectedPair { PDFOverlaySheet(left: left, right: right) }
+            if let (left, right) = selectedPair { PDFOverlaySheet(left: left.fileURL, right: right.fileURL) }
         }
         .sheet(isPresented: $jsonFieldsOpen) {
-            if let (left, right) = selectedPair { JSONFieldsSheet(left: left, right: right) }
+            if let (left, right) = selectedPair { JSONFieldsSheet(left: left.fileURL, right: right.fileURL) }
+        }
+        .sheet(item: $wordDiff) { request in
+            TextDiffSheet(request: request, worker: wordDiffWorker, saved: {}, allowsMerge: false)
         }
         .sheet(isPresented: $showHistory) {
             ManualChangeHistorySheet(recoveryRoot: recoveryFolder, onFileChange: refresh)
@@ -282,15 +287,23 @@ struct ComparisonSheet: View {
                 }
 
                 if let (left, right) = selectedPair, openedPair == nil {
-                    let leftType = left.pathExtension.lowercased()
-                    let rightType = right.pathExtension.lowercased()
+                    let leftType = left.fileURL.pathExtension.lowercased()
+                    let rightType = right.fileURL.pathExtension.lowercased()
                     if leftType == "json" || rightType == "json" {
                         Button("JSON Fields…") { jsonFieldsOpen = true }.disabled(saving)
                     } else if leftType == "pdf", rightType == "pdf" {
                         Button("PDF Overlay…") { pdfOverlayOpen = true }.disabled(saving)
+                    } else if leftType == "docx", rightType == "docx" {
+                        Button("Word Body Text Diff…") {
+                            wordDiff = TextDiffRequest(
+                                source: .wordFiles(left: left.path, right: right.path),
+                                leftName: left.name, rightName: right.name
+                            )
+                        }
+                        .disabled(saving)
                     } else {
                         Button("Image Overlay…") {
-                            imageOverlay.load(left: left, right: right)
+                            imageOverlay.load(left: left.fileURL, right: right.fileURL)
                             overlayOpen = true
                         }
                         .disabled(imageOverlay.loading || saving)

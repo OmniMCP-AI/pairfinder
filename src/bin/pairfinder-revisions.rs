@@ -1,6 +1,8 @@
 #[cfg(unix)]
 fn main() {
-    use pairfinder_core::document_revisions::{compare_word, review_folder, review_word_content};
+    use pairfinder_core::document_revisions::{
+        compare_word, compare_word_files, review_folder, review_word_content,
+    };
     use std::{
         env,
         io::{self, Write},
@@ -21,10 +23,16 @@ fn main() {
                 let pair = serde_json::from_slice(selection.as_bytes())?;
                 serde_json::to_writer(&mut output, &compare_word(Path::new(root), &pair)?)?;
             }
+            [flag, left, right] if flag == "--compare-word-files" => {
+                serde_json::to_writer(
+                    &mut output,
+                    &compare_word_files(Path::new(left), Path::new(right)),
+                )?;
+            }
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "expected: pairfinder-revisions folder, --word-evidence folder scope, or --compare-word folder selection",
+                    "expected: pairfinder-revisions folder, --word-evidence folder scope, --compare-word folder selection, or --compare-word-files left right",
                 ));
             }
         }
