@@ -16,6 +16,17 @@ final class SpaceModel: ObservableObject {
             if reading == nil { return "\(name) (Unavailable)" }
             return warning ? "\(name) (Warning)" : name
         }
+
+        func comparison(since baseline: LocalSpaceVolume.Counters, estimate: UInt64 = 0,
+                        sameVolumeRecovery: Bool = false) -> CleanupSpaceComparison? {
+            guard let reading else { return nil }
+            return CleanupSpaceComparison(
+                estimate: estimate,
+                before: .init(volume: id, capacity: baseline.capacity, free: baseline.free),
+                after: .init(volume: id, capacity: reading.capacity, free: reading.free),
+                sameVolumeRecovery: sameVolumeRecovery
+            )
+        }
     }
 
     @Published var selectedID: String?
@@ -106,13 +117,9 @@ final class SpaceModel: ObservableObject {
         selectedID.flatMap { cleanupMeasurements[$0] }
     }
 
-    var measuredChange: String? {
-        guard let volume = selected, let reading = volume.reading, let baseline = baselines[volume.id] else { return nil }
-        guard reading.free != baseline.free else { return "No measured change in free space." }
-        let bytes = reading.free > baseline.free ? reading.free - baseline.free : baseline.free - reading.free
-        let formatted = ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
-        let direction = reading.free > baseline.free ? "more" : "less"
-        return "\(formatted) \(direction) free since the baseline. This includes all volume activity."
+    var baselineComparison: CleanupSpaceComparison? {
+        guard let volume = selected, let baseline = baselines[volume.id] else { return nil }
+        return volume.comparison(since: baseline)
     }
 
     private var selections: [String: String] {
@@ -211,12 +218,11 @@ final class SpaceModel: ObservableObject {
                     }
                     self.cleanupMeasurements = self.cleanupMeasurements.filter { self.baselines[$0.key] != nil }
                     if let comparing, let before = self.baselines[comparing.id],
-                       let after = volumes.first(where: { $0.id == comparing.id })?.reading,
+                       let volume = volumes.first(where: { $0.id == comparing.id }),
                        let measurement = self.cleanupMeasurements[comparing.id] {
-                        self.cleanupMeasurements[comparing.id]?.comparison = CleanupSpaceComparison(
+                        self.cleanupMeasurements[comparing.id]?.comparison = volume.comparison(
+                            since: before,
                             estimate: measurement.candidateBytes,
-                            before: .init(volume: comparing.id, capacity: before.capacity, free: before.free),
-                            after: .init(volume: comparing.id, capacity: after.capacity, free: after.free),
                             sameVolumeRecovery: comparing.sameVolumeRecovery
                         )
                     }
@@ -366,9 +372,9 @@ struct FreeSpaceView: View {
             }
             if let measurement = model.selectedCleanupMeasurement {
                 cleanupComparison(measurement)
-            } else if let change = model.measuredChange, !model.busy {
-                Text(change).textSelection(.enabled)
-                Text("Moving files into Recovery on the same volume keeps them on that volume.")
+            } else if let comparison = model.baselineComparison, !model.busy {
+                spaceChange(comparison)
+                Text("Moving files into Recovery on this volume reclaims 0 bytes of file contents because they stay on this volume.")
                     .foregroundStyle(.secondary)
             }
             HStack {
@@ -407,22 +413,30 @@ struct FreeSpaceView: View {
             Text("Cleanup baseline for \(measurement.folder)").lineLimit(1).truncationMode(.middle)
             Text("Estimated candidate size: \(cleanupSize(measurement.candidateBytes)) logical")
             if let comparison = measurement.comparison, !model.busy {
-                switch comparison.measured {
-                case .more(let bytes): Text("Measured \(cleanupSize(bytes)) more free since the baseline.")
-                case .less(let bytes): Text("Measured \(cleanupSize(bytes)) less free since the baseline.")
-                case .unchanged: Text("Measured no change in free space since the baseline.")
-                }
+                spaceChange(comparison)
                 if comparison.retainedInRecovery {
                     Text("The file contents stayed on this volume after the Recovery move, reclaiming 0 bytes of their space.")
                 }
-                Text("The reading includes all volume activity. Allocation, clones and snapshots can affect the result.")
-                    .foregroundStyle(.secondary)
             }
             Menu("Measure After Cleanup") {
                 Button("After external archival or another change") { model.compareCleanup(sameVolumeRecovery: false) }
                 Button("After moving to Recovery on this volume") { model.compareCleanup(sameVolumeRecovery: true) }
             }.disabled(model.busy || model.selected?.reading == nil)
         }
+    }
+
+    private func spaceChange(_ comparison: CleanupSpaceComparison) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(comparison.before.free.formatted()) bytes free at baseline, \(comparison.after.free.formatted()) bytes free at follow-up.")
+            switch comparison.measured {
+            case .more(let bytes): Text("Measured \(cleanupSize(bytes)) more free since the baseline.")
+            case .less(let bytes): Text("Measured \(cleanupSize(bytes)) less free since the baseline.")
+            case .unchanged: Text("Measured no change in free space since the baseline.")
+            }
+            Text("The readings include all volume activity. Allocation, clones and snapshots can affect the result.")
+                .foregroundStyle(.secondary)
+        }
+        .textSelection(.enabled)
     }
 
     private func chooseReview(startingAt source: TagCollectionSource? = nil) {

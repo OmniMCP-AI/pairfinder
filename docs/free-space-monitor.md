@@ -44,6 +44,7 @@ in one update under an app-owned lock file.
 
 **Review a Folder** opens a no-write Spring Cleaning preview for a folder you select. To measure
 the net free-space change, record a baseline, then refresh after the operation you want to check.
+Free Space shows the exact available bytes for both readings and the change between them.
 Both readings must refer to the same volume and capacity. The delta includes background volume
 activity. A same-volume move into Recovery leaves the file on that volume and is credited with
 no reclaimed space. Measurement baselines are held for the app session and clear with the
@@ -65,9 +66,9 @@ This Folder** to reset them.
 
 Select candidates and choose **Measure Free Space Baseline** to record a reading alongside their
 estimated logical size. After you act, return to Free Space and use **Measure After Cleanup**.
-The comparison uses volume readings, which include unrelated activity. Choose the same-volume
-Recovery option when applicable to show that those file contents still occupy space on the source
-volume.
+The comparison keeps the baseline and follow-up readings alongside the estimate until you measure
+again or clear the baseline. Choose the same-volume Recovery option when applicable to show that
+those file contents still occupy space on the source volume, even when the free-space reading changes.
 
 On a disposable APFS volume, a low-reserve warning left the reviewed folder
 and Recovery untouched. Moving an 8,388,608-byte logical candidate into

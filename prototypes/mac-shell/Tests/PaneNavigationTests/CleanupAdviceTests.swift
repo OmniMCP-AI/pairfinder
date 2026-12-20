@@ -34,6 +34,8 @@ final class CleanupAdviceTests: XCTestCase {
         XCTAssertNil(CleanupSpaceComparison(estimate: 80, before: before, after: resized, sameVolumeRecovery: false))
         let result = CleanupSpaceComparison(estimate: 80, before: before, after: after, sameVolumeRecovery: true)
         XCTAssertEqual(result?.estimate, 80)
+        XCTAssertEqual(result?.before.free, 100)
+        XCTAssertEqual(result?.after.free, 160)
         XCTAssertEqual(result?.measured, .more(60))
         XCTAssertEqual(result?.retainedInRecovery, true)
     }

@@ -186,7 +186,7 @@ struct RecoverySheet: View {
             }
         } message: {
             if let root {
-                Text("PairFinder will move the selected items and any folder contents to \(display(root)). They will remain on this volume.")
+                Text("PairFinder will move the selected items and any folder contents to \(display(root)). The contents stay on this volume, so moving them reclaims 0 bytes of their space.")
             }
         }
     }

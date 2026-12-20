@@ -116,7 +116,7 @@ public struct CleanupAdvice {
 }
 
 public struct CleanupSpaceComparison: Equatable {
-    public struct Reading {
+    public struct Reading: Equatable {
         public let volume: String
         public let capacity: UInt64
         public let free: UInt64
@@ -133,6 +133,8 @@ public struct CleanupSpaceComparison: Equatable {
     }
 
     public let estimate: UInt64
+    public let before: Reading
+    public let after: Reading
     public let measured: Change
     public let retainedInRecovery: Bool
 
@@ -140,6 +142,8 @@ public struct CleanupSpaceComparison: Equatable {
         guard before.volume == after.volume, before.capacity == after.capacity,
               before.capacity > 0, before.free <= before.capacity, after.free <= after.capacity else { return nil }
         self.estimate = estimate
+        self.before = before
+        self.after = after
         retainedInRecovery = sameVolumeRecovery
         if after.free > before.free { measured = .more(after.free - before.free) }
         else if before.free > after.free { measured = .less(before.free - after.free) }
