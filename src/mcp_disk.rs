@@ -112,7 +112,8 @@ impl AuthorizedRead {
                 Ok(())
             })?;
             Ok(DiskUsage {
-                summary,
+                status: summary.status,
+                totals: summary.totals,
                 entries,
                 truncated: details.truncated,
             })
@@ -203,8 +204,8 @@ impl DetailBudget {
 
 #[derive(Serialize)]
 pub(crate) struct DiskUsage {
-    #[serde(flatten)]
-    summary: disk_usage::Summary,
+    status: disk_usage::ScanStatus,
+    totals: disk_usage::Totals,
     entries: Vec<disk_usage::Entry>,
     truncated: bool,
 }

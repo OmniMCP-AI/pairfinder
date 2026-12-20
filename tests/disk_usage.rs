@@ -65,6 +65,7 @@ fn retains_a_partial_subtotal_when_a_directory_is_denied() {
     let summary = summary.unwrap();
     assert_eq!(summary.status, ScanStatus::Partial);
     assert_eq!(summary.totals.logical_bytes, 7);
+    assert!(serde_json::to_value(summary).unwrap()["local_root"].is_null());
     assert_eq!(gaps, [b"denied".to_vec()]);
 }
 
@@ -86,6 +87,7 @@ fn cancels_without_promoting_observed_bytes_to_a_complete_total() {
     .unwrap();
     assert_eq!(summary.status, ScanStatus::Cancelled);
     assert_eq!(summary.totals.logical_bytes, 5);
+    assert!(serde_json::to_value(summary).unwrap()["local_root"].is_null());
 }
 
 #[test]

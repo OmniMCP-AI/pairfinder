@@ -49,6 +49,33 @@ final class DiskUsageHistoryTests: XCTestCase {
     }
 
     @MainActor
+    func testAnOverlappingCaptureKeepsTheBaselineAlreadySavedByAnotherWindow() async throws {
+        try withDefaults { defaults in
+            let history = DiskUsageHistory(defaults: defaults)
+            let oldScanStarted = Date(timeIntervalSince1970: 100)
+            let newScanStarted = oldScanStarted.addingTimeInterval(5)
+            let newScanCompleted = newScanStarted.addingTimeInterval(5)
+            let oldScanCompleted = newScanCompleted.addingTimeInterval(5)
+            let earlier = try summary(logical: 200, allocated: 150)
+            let recent = try summary(logical: 300, allocated: 250)
+            let revision = history.revision
+
+            XCTAssertEqual(history.observe(recent, remember: true, startedAt: newScanStarted,
+                                           revision: revision, at: newScanCompleted), .baselineSaved)
+            XCTAssertEqual(history.observe(earlier, remember: true, startedAt: oldScanStarted,
+                                           revision: revision, at: oldScanCompleted), .overlappingBaselineKept)
+            XCTAssertNil(history.observe(earlier, remember: false, startedAt: oldScanStarted,
+                                         revision: revision, at: oldScanCompleted))
+
+            let reopened = DiskUsageHistory(defaults: defaults)
+            XCTAssertEqual(reopened.observe(recent, remember: false,
+                                            startedAt: oldScanCompleted.addingTimeInterval(1),
+                                            revision: reopened.revision),
+                           .change(.init(previousDate: newScanCompleted, logical: .unchanged, allocated: .unchanged)))
+        }
+    }
+
+    @MainActor
     func testClearingHistoryRejectsScansAlreadyInFlight() async throws {
         try withDefaults { defaults in
             let history = DiskUsageHistory(defaults: defaults)
@@ -58,6 +85,10 @@ final class DiskUsageHistoryTests: XCTestCase {
             _ = history.observe(sample, remember: true, startedAt: date, revision: previousRevision, at: date)
             history.clear()
             XCTAssertNil(history.observe(sample, remember: true, startedAt: date, revision: previousRevision))
+
+            let emptyRevision = history.revision
+            history.clear()
+            XCTAssertNil(history.observe(sample, remember: true, startedAt: date, revision: emptyRevision))
             XCTAssertFalse(DiskUsageHistory(defaults: defaults).hasHistory)
         }
     }
@@ -65,7 +96,20 @@ final class DiskUsageHistoryTests: XCTestCase {
     private func withDefaults(_ body: (UserDefaults) throws -> Void) throws {
         let suite = "PairFinder.DiskUsageHistoryTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            // macOS can retain an empty plist after clearing a test-only suite.
+            _ = defaults.synchronize()
+            let file = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Preferences/\(suite).plist")
+            do {
+                try FileManager.default.removeItem(at: file)
+            } catch CocoaError.fileNoSuchFile {
+                // The preferences service already removed it.
+            } catch {
+                XCTFail("Could not remove temporary test preferences at \(file.path): \(error)")
+            }
+        }
         try body(defaults)
     }
 

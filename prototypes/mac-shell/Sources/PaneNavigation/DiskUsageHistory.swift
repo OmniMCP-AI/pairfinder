@@ -32,6 +32,7 @@ public final class DiskUsageHistory: ObservableObject {
     public enum Observation: Equatable {
         case baselineSaved
         case change(Change)
+        case overlappingBaselineKept
     }
 
     public struct Change: Equatable {
@@ -78,19 +79,20 @@ public final class DiskUsageHistory: ObservableObject {
                         at date: Date = Date()) -> Observation? {
         guard revision == self.revision, summary.status == .complete, summary.totals.gaps == 0,
               let root = summary.localRoot else { return nil }
+        let previous = samples.first { $0.root == root }
+        if let previous, previous.date >= startedAt {
+            return remember ? .overlappingBaselineKept : nil
+        }
+
         let current = Sample(root: root, date: date, logical: summary.totals.logicalBytes,
                              allocated: summary.totals.allocatedBytes)
-        let previous = samples.first { $0.root == root && $0.date < startedAt }
         if remember {
             var updated = samples.filter { $0.root != root }
             updated.insert(current, at: 0)
             let retained = Array(updated.prefix(32))
-            if let encoded = try? JSONEncoder().encode(retained) {
-                defaults.set(encoded, forKey: Self.key)
-                samples = retained
-            } else if previous == nil {
-                return nil
-            }
+            guard let encoded = try? JSONEncoder().encode(retained) else { return nil }
+            defaults.set(encoded, forKey: Self.key)
+            samples = retained
         }
         if let previous {
             return .change(Change(previousDate: previous.date,

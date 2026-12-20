@@ -445,13 +445,14 @@ struct DiskUsageWindow: View {
                 .disabled(model.isScanning)
                 .help("Scan this folder and keep its latest complete local totals on this Mac for future comparisons.")
                 Button("Clear Scan History", action: history.clear)
-                    .disabled(!history.hasHistory)
             }
             if model.historyRevision == history.revision {
                 if let observation = model.historyObservation {
                     switch observation {
                     case .baselineSaved:
                         Text("Saved a baseline for this folder.")
+                    case .overlappingBaselineKept:
+                        Text("Another window saved a baseline for this folder during this scan.")
                     case .change(let change):
                         Text("Since \(change.previousDate.formatted(date: .abbreviated, time: .shortened)) · \(changeText(change.allocated)) allocated · \(changeText(change.logical)) logical")
                             .monospacedDigit()
