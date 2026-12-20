@@ -57,19 +57,38 @@ created only while preview is open and may perform its own provider work.
 
 The shell choice remains provisional. Real-device checks are still needed for
 focus, VoiceOver, keyboard navigation, Finder handoffs and a disconnected share,
-as well as the large-directory performance targets in issue #3. Listing currently
-waits for the complete directory before showing rows. Each pane has at most one
-listing subprocess. When superseded or the window closes, it receives SIGKILL
+as well as the large-directory performance targets in issue #3. Rows arrive in
+filesystem order while listing continues. A background sort orders the rows by
+filename once the listing finishes. A loading indicator marks incomplete results,
+and a failure keeps received rows visible with an incomplete-listing error. If an
+entry's metadata is unavailable, the listing keeps the entry and reports the
+failure after visiting the directory. Each pane has at most one listing
+subprocess. When superseded or the window closes, it receives SIGKILL
 and the worker waits to reap it. If the operating system cannot terminate a
 process stuck in filesystem I/O, that pane waits for it before starting the most
 recent request; the other pane remains usable. The shell
-does not yet implement file operations or Finder integration.
+still needs file operations, Finder Services, and clipboard and drag-and-drop integration.
 
 After the direct listing process exits, the worker drains currently available
 output without waiting for descendants to close inherited pipes. It stops after
 250 ms or 4 MiB of post-exit output and reports an error if output continues
 past either limit. Descendants are not terminated by the worker; the bundled
 listing adapter does not create them.
+
+## Listing benchmark
+
+Build the optimized adapter and run `python3 tests/benchmark_listing.py
+target/release/pairfinder-list` from the repository root. The script creates and
+removes a temporary directory of 100,000 empty files, checks every output record,
+and reports process start to first output and completion over three trials.
+
+On 2026-12-18, an Apple M4 Mac mini with 24 GiB memory, macOS 27.2.1 (26B131),
+and local APFS solid-state storage produced first-output times of 0.263, 0.003,
+and 0.003 seconds, and completion times of 0.519, 0.236, and 0.238 seconds.
+The fixture had just been created; caches were warm and were not cleared. These
+measurements exclude the UI and do not establish cold launch, scrollability,
+keyboard responsiveness, or disconnected-share behavior. The release build
+succeeded with a toolchain warning that debug-info stripping failed.
 
 ## Initial spike evidence and provisional choice
 

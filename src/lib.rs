@@ -199,6 +199,18 @@ pub struct Entry {
 /// individual metadata errors remain attached to their entries. Symlinks are not followed.
 pub fn list_directory(path: impl AsRef<Path>) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
+    visit_directory(path, |entry| {
+        entries.push(entry);
+        Ok(())
+    })?;
+    entries.sort_by(|a, b| a.path.file_name().cmp(&b.path.file_name()));
+    Ok(entries)
+}
+
+pub fn visit_directory(
+    path: impl AsRef<Path>,
+    mut visit: impl FnMut(Entry) -> io::Result<()>,
+) -> io::Result<()> {
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         let path = entry.path();
@@ -218,8 +230,7 @@ pub fn list_directory(path: impl AsRef<Path>) -> io::Result<Vec<Entry>> {
                 modified: metadata.modified()?,
             })
         });
-        entries.push(Entry { path, metadata });
+        visit(Entry { path, metadata })?;
     }
-    entries.sort_by(|a, b| a.path.file_name().cmp(&b.path.file_name()));
-    Ok(entries)
+    Ok(())
 }

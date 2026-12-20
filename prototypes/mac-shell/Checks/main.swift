@@ -24,6 +24,38 @@ func runChecks() throws {
     let first = ListingWorker()
     let second = ListingWorker()
     defer { first.cancel(); second.cancel() }
+    let streaming = directory.appendingPathComponent("streaming")
+    try "#!/bin/sh\nprintf 'first\\0'\nexec /bin/sleep 30\n".write(to: streaming, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: streaming.path)
+    var received = Data()
+    first.submit(executable: streaming.path, path: "unused", onData: { received.append($0) }) { _ in }
+    let streamDeadline = Date().addingTimeInterval(5)
+    while received.isEmpty && Date() < streamDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    try check(received == Data([102, 105, 114, 115, 116, 0]), "rows were not delivered before the process finished")
+    first.cancel()
+    var trailingOutput = Data()
+    var trailingResult: Result<Data, Error>?
+    first.submit(executable: "/bin/echo", path: "trailing", onStart: {
+        Thread.sleep(forTimeInterval: 0.3)
+    }, onData: {
+        trailingOutput.append($0)
+        Thread.sleep(forTimeInterval: 0.3)
+    }) { trailingResult = $0 }
+    let trailingDeadline = Date().addingTimeInterval(5)
+    while trailingResult == nil && Date() < trailingDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    try check(trailingOutput == Data("trailing\n".utf8), "trailing rows were dropped")
+    try check((try? trailingResult?.get()) != nil, "delivery time consumed the post-exit drain allowance")
+    let failing = directory.appendingPathComponent("failing")
+    try "#!/bin/sh\nprintf 'partial\\0'\necho unavailable >&2\nexit 1\n".write(to: failing, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: failing.path)
+    var partial = Data()
+    var failed = false
+    first.submit(executable: failing.path, path: "unused", onData: { partial.append($0) }) { result in
+        if case .failure = result { failed = true }
+    }
+    let failureDeadline = Date().addingTimeInterval(5)
+    while !failed && Date() < failureDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    try check(failed && partial == Data("partial\0".utf8), "partial rows and failure were not both delivered")
     var rawArgumentPassed = false
     first.submit(executable: "/bin/echo", rawPath: nonUTF8) { result in
         if case .success(let data) = result { rawArgumentPassed = data == nonUTF8 + Data([10]) }
@@ -31,6 +63,16 @@ func runChecks() throws {
     let rawDeadline = Date().addingTimeInterval(5)
     while !rawArgumentPassed && Date() < rawDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
     try check(rawArgumentPassed, "listing process did not receive raw path bytes")
+    var argumentResult: Result<Data, Error>?
+    first.submit(executable: "/usr/bin/printf", arguments: [Data("%s\\n".utf8), nonUTF8, Data("right folder".utf8)]) {
+        argumentResult = $0
+    }
+    let argumentsDeadline = Date().addingTimeInterval(5)
+    while argumentResult == nil && Date() < argumentsDeadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+    }
+    let output = try argumentResult?.get()
+    try check(output == nonUTF8 + Data("\nright folder\n".utf8), "worker changed the comparison arguments")
     var obsolete = false
     var independent = false
     var replacement = false

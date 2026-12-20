@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 public final class ListingWorker {
-    private typealias Request = (Int, String, [Data], () -> Void, (Result<Data, Error>) -> Void)
+    private typealias Request = (Int, String, [Data], () -> Void, ((Data) -> Void)?, (Result<Data, Error>) -> Void)
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "pairfinder.listing", qos: .userInitiated)
     private var pending: Request?
@@ -13,20 +13,20 @@ public final class ListingWorker {
     public init() {}
 
     @discardableResult
-    public func submit(executable: String, path: String, onStart: @escaping () -> Void = {}, completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
-        submit(executable: executable, rawPath: Data(path.utf8), onStart: onStart, completion: completion)
+    public func submit(executable: String, path: String, onStart: @escaping () -> Void = {}, onData: ((Data) -> Void)? = nil, completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
+        submit(executable: executable, rawPath: Data(path.utf8), onStart: onStart, onData: onData, completion: completion)
     }
 
     @discardableResult
-    public func submit(executable: String, rawPath: Data, onStart: @escaping () -> Void = {}, completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
-        submit(executable: executable, arguments: [rawPath], onStart: onStart, completion: completion)
+    public func submit(executable: String, rawPath: Data, onStart: @escaping () -> Void = {}, onData: ((Data) -> Void)? = nil, completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
+        submit(executable: executable, arguments: [rawPath], onStart: onStart, onData: onData, completion: completion)
     }
 
     @discardableResult
-    public func submit(executable: String, arguments: [Data], onStart: @escaping () -> Void = {}, completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
+    public func submit(executable: String, arguments: [Data], onStart: @escaping () -> Void = {}, onData: ((Data) -> Void)? = nil, completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
         lock.lock()
         generation += 1
-        pending = (generation, executable, arguments, onStart, completion)
+        pending = (generation, executable, arguments, onStart, onData, completion)
         let waiting = running
         if !running {
             running = true
@@ -61,7 +61,7 @@ public final class ListingWorker {
             lock.lock()
             let current = generation == request.0
             lock.unlock()
-            if current { DispatchQueue.main.async { request.4(result) } }
+            if current { deliver(request.0) { request.5(result) } }
         }
     }
 
@@ -118,7 +118,7 @@ public final class ListingWorker {
         let started = generation == request.0
         if !started { kill(pid, SIGKILL) }
         lock.unlock()
-        if started { DispatchQueue.main.async { request.3() } }
+        if started { deliver(request.0, request.3) }
 
         var descriptors = [pollfd(fd: out[0], events: Int16(POLLIN), revents: 0), pollfd(fd: err[0], events: Int16(POLLIN), revents: 0)]
         var buffers = [Data(), Data()]
@@ -152,7 +152,17 @@ public final class ListingWorker {
                     var bytes = [UInt8](repeating: 0, count: 16_384)
                     let count = read(descriptors[index].fd, &bytes, bytes.count)
                     if count > 0 {
-                        buffers[index].append(contentsOf: bytes.prefix(count))
+                        let chunk = Data(bytes.prefix(count))
+                        if index == 0, let onData = request.4 {
+                            let deliveryStarted = ProcessInfo.processInfo.systemUptime
+                            deliver(request.0) { onData(chunk) }
+                            if exited {
+                                // Pause the drain deadline while waiting on the main queue.
+                                postExitDeadline += ProcessInfo.processInfo.systemUptime - deliveryStarted
+                            }
+                        } else if index == 0 || buffers[index].count < 65_536 {
+                            buffers[index].append(chunk)
+                        }
                         if exited { postExitBytes += count }
                     }
                     else if count == 0 || errno != EINTR { descriptors[index].fd = -1 }
@@ -185,5 +195,14 @@ public final class ListingWorker {
 
     private func posixError(_ code: Int32) -> Error {
         NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+    }
+
+    private func deliver(_ id: Int, _ callback: @escaping () -> Void) {
+        DispatchQueue.main.sync {
+            self.lock.lock()
+            let current = self.generation == id
+            self.lock.unlock()
+            if current { callback() }
+        }
     }
 }
