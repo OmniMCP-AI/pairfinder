@@ -18,6 +18,27 @@ struct FileAction: Identifiable {
     let initialName: Data
 }
 
+enum FileOperations {
+    static func submit(
+        worker: ListingWorker, arguments: [Data], withHistory: Bool = true,
+        completion: @escaping (Result<Data, Error>) -> Void
+    ) throws {
+        let manager = FileManager.default
+        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_FILEOPS"]
+            ?? URL(fileURLWithPath: manager.currentDirectoryPath)
+                .appendingPathComponent("target/debug/pairfinder-fileops").path
+        var arguments = arguments
+        if withHistory {
+            let support = try manager.url(
+                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+            )
+            let journal = support.appendingPathComponent("PairFinder Manual Changes", isDirectory: true)
+            arguments.insert(contentsOf: [Data("--journal".utf8), Data(journal.path.utf8)], at: 0)
+        }
+        worker.submit(executable: executable, arguments: arguments, completion: completion)
+    }
+}
+
 private struct FileActionResult: Decodable {
     let status: String
     let path: String
@@ -29,6 +50,7 @@ struct FileActionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name: String?
     @State private var keepBoth = true
+    @State private var recordUndo = true
     @State private var running = false
     @State private var succeeded = false
     @State private var message: String?
@@ -61,8 +83,17 @@ struct FileActionSheet: View {
                 Text("Skip").tag(false)
             }
             .disabled(running || succeeded)
-            Text("PairFinder cannot undo this operation yet.")
-                .foregroundStyle(.secondary)
+            if action.kind == .move || action.kind == .rename {
+                Toggle("Record undo for regular files", isOn: $recordUndo)
+                    .disabled(running || succeeded)
+                Text(recordUndo
+                    ? "Use Manual Change History in Recovery to undo regular-file changes."
+                    : "PairFinder cannot undo this operation.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("PairFinder cannot undo this operation yet.")
+                    .foregroundStyle(.secondary)
+            }
             if running { ProgressView("Working…") }
             if let message { Text(message).textSelection(.enabled) }
             HStack {
@@ -91,21 +122,24 @@ struct FileActionSheet: View {
         var arguments = [Data(action.kind.rawValue.utf8), Data((keepBoth ? "--keep-both" : "--skip").utf8)]
         if let source = action.source { arguments.append(source) }
         arguments.append(destination)
-        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_FILEOPS"]
-            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-fileops").path
         running = true
         message = nil
-        worker.submit(executable: executable, arguments: arguments) { result in
-            running = false
-            refresh()
-            do {
-                let response = try JSONDecoder().decode(FileActionResult.self, from: result.get())
-                message = "\(response.status.capitalized) \(response.path)"
-                succeeded = response.status != "skipped"
-            } catch {
-                message = error.localizedDescription
+        do {
+            let reversible = action.kind == .move || action.kind == .rename
+            try FileOperations.submit(worker: worker, arguments: arguments, withHistory: reversible && recordUndo) { result in
+                running = false
+                refresh()
+                do {
+                    let response = try JSONDecoder().decode(FileActionResult.self, from: result.get())
+                    message = "\(response.status.capitalized) \(response.path)"
+                    succeeded = response.status != "skipped"
+                } catch {
+                    message = error.localizedDescription
+                }
             }
+        } catch {
+            running = false
+            message = error.localizedDescription
         }
     }
 }

@@ -6,6 +6,8 @@ pub mod free_space;
 pub mod mcp;
 #[cfg(all(unix, feature = "experimental-mcp"))]
 mod mcp_server;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod operation_journal;
 #[cfg(unix)]
 pub mod recovery;
 

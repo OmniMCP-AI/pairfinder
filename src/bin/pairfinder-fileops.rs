@@ -1,5 +1,7 @@
 //! Draft adapter for direct, user-selected local file operations.
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use pairfinder_core::operation_journal::OperationJournal;
 use pairfinder_core::{
     copy_file, create_empty_file, move_item, CollisionPolicy, CopyOutcome, CreateOutcome,
     MoveOutcome,
@@ -11,9 +13,13 @@ use std::process::ExitCode;
 
 const USAGE: &str = "pairfinder-fileops create --skip|--keep-both DESTINATION
 pairfinder-fileops copy|move|rename --skip|--keep-both SOURCE DESTINATION
+pairfinder-fileops --journal DIR move|rename --skip|--keep-both SOURCE DESTINATION
+pairfinder-fileops --journal DIR history
+pairfinder-fileops --journal DIR undo ID
 
 Draft adapter for direct local operations. Use paths you are authorized to
-change and keep protected locations out of the request. No journal or undo.";
+change and keep protected locations out of the request. A private journal
+enables undo for same-volume moves and renames of regular files.";
 
 fn main() -> ExitCode {
     match run() {
@@ -30,8 +36,65 @@ fn run() -> io::Result<()> {
     if args.len() == 1 && args[0] == "--help" {
         return writeln!(io::stdout(), "{USAGE}");
     }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let [flag, path, command @ ..] = args.as_slice() {
+        if flag == "--journal" {
+            let path = mutable_path(Path::new(path))?;
+            let journal = OperationJournal::open(&path)?;
+            return journal_operation(command, &journal);
+        }
+    }
+    operation(
+        &args,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        None,
+    )
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn journal_operation(args: &[std::ffi::OsString], journal: &OperationJournal) -> io::Result<()> {
+    use serde_json::json;
+    match args {
+        [action] if action == "history" => {
+            let items: Vec<_> = journal
+                .items()?
+                .iter()
+                .map(|item| {
+                    json!({
+                        "id": item.id,
+                        "source": item.source.as_deref().map(Path::to_string_lossy),
+                        "destination": item.destination.as_deref().map(Path::to_string_lossy),
+                        "status": item.status,
+                        "error": item.error,
+                    })
+                })
+                .collect();
+            writeln!(io::stdout(), "{}", json!(items))
+        }
+        [action, id] if action == "undo" => {
+            let id = id
+                .to_str()
+                .ok_or_else(|| io::Error::other("invalid operation ID"))?;
+            let path = journal.undo(id, |path| {
+                if mutable_path(path)? == path {
+                    return Ok(());
+                }
+                Err(io::Error::other(
+                    "recorded path now resolves to a different location",
+                ))
+            })?;
+            write_outcome("undone", path)
+        }
+        _ => operation(args, Some(journal)),
+    }
+}
+
+fn operation(
+    args: &[std::ffi::OsString],
+    #[cfg(any(target_os = "macos", target_os = "linux"))] journal: Option<&OperationJournal>,
+) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
-    let [action, policy, paths @ ..] = args.as_slice() else {
+    let [action, policy, paths @ ..] = args else {
         return Err(invalid());
     };
     let policy = match policy.to_str() {
@@ -39,10 +102,18 @@ fn run() -> io::Result<()> {
         Some("--keep-both") => CollisionPolicy::KeepBoth,
         _ => return Err(invalid()),
     };
+    let validate = |path: &Path| {
+        let path = mutable_path(path)?;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(journal) = journal {
+            journal.protect(&path)?;
+        }
+        Ok::<_, io::Error>(path)
+    };
     let warn = || eprintln!("This operation has no undo in PairFinder.");
     let (status, path) = match (action.to_str(), paths) {
         (Some("create"), [destination]) => {
-            let destination = mutable_path(Path::new(destination))?;
+            let destination = validate(Path::new(destination))?;
             warn();
             match create_empty_file(destination, policy)? {
                 CreateOutcome::Created(path) => ("created", path),
@@ -50,7 +121,7 @@ fn run() -> io::Result<()> {
             }
         }
         (Some("copy"), [source, destination]) => {
-            let destination = mutable_path(Path::new(destination))?;
+            let destination = validate(Path::new(destination))?;
             warn();
             match copy_file(source, destination, policy)? {
                 CopyOutcome::Copied(path) => ("copied", path),
@@ -58,8 +129,14 @@ fn run() -> io::Result<()> {
             }
         }
         (Some("move" | "rename"), [source, destination]) => {
-            let source = mutable_path(Path::new(source))?;
-            let destination = mutable_path(Path::new(destination))?;
+            let source = validate(Path::new(source))?;
+            let destination = validate(Path::new(destination))?;
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Some(journal) = journal {
+                if std::fs::symlink_metadata(&source)?.is_file() {
+                    return write_move(journal.move_file(&source, &destination, policy)?);
+                }
+            }
             warn();
             match move_item(source, destination, policy)? {
                 MoveOutcome::Moved(path) => ("moved", path),
@@ -68,6 +145,18 @@ fn run() -> io::Result<()> {
         }
         _ => return Err(invalid()),
     };
+    write_outcome(status, path)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn write_move(outcome: MoveOutcome) -> io::Result<()> {
+    match outcome {
+        MoveOutcome::Moved(path) => write_outcome("moved", path),
+        MoveOutcome::Skipped(path) => write_outcome("skipped", path),
+    }
+}
+
+fn write_outcome(status: &str, path: PathBuf) -> io::Result<()> {
     let output = match path.to_str() {
         Some(path) => serde_json::json!({ "status": status, "path": path }),
         None => serde_json::json!({
