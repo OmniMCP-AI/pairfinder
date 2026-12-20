@@ -16,6 +16,8 @@
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>PairFinder uses Terminal to open the SSH session you choose.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

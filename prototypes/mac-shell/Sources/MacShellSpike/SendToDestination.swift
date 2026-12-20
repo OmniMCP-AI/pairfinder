@@ -28,10 +28,8 @@ enum SendToDestination: Codable, Hashable, Identifiable {
     }
 
     init(alias: String, account: String, directory: String) throws {
-        let directoryBytes = directory.utf8
         guard Self.validSSHName(alias), Self.validSSHName(account),
-              directoryBytes.count <= 4096, directoryBytes.first == 47,
-              !directoryBytes.contains(0) else {
+              Self.validSSHDirectory(directory.utf8) else {
             throw CocoaError(.fileReadInvalidFileName)
         }
         self = .ssh(SSH(alias: alias, account: account, directory: directory))
@@ -45,7 +43,11 @@ enum SendToDestination: Codable, Hashable, Identifiable {
         }
     }
 
-    private static func validSSHName(_ name: String) -> Bool {
+    static func validSSHDirectory(_ bytes: some Collection<UInt8>) -> Bool {
+        bytes.count <= 4096 && bytes.first == 47 && !bytes.contains(0)
+    }
+
+    static func validSSHName(_ name: String) -> Bool {
         let bytes = name.utf8
         return !bytes.isEmpty && bytes.count <= 255 && bytes.first != 45
             && bytes.allSatisfy { (48...57).contains($0) || (65...90).contains($0)
