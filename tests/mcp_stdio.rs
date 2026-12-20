@@ -53,10 +53,9 @@ async fn explicit_root_enables_a_stdio_client() {
     let stdout = tokio::process::ChildStdout::from_std(child.0.stdout.take().unwrap()).unwrap();
     let stdin = tokio::process::ChildStdin::from_std(child.0.stdin.take().unwrap()).unwrap();
     let client = ().serve((stdout, stdin)).await.unwrap();
-    assert!(!client
-        .list_all_tools()
-        .await
-        .unwrap()
+    let tools = client.list_all_tools().await.unwrap();
+    assert!(tools.iter().any(|tool| tool.name == "find_duplicates"));
+    assert!(!tools
         .iter()
         .any(|tool| tool.name == "spring_cleaning_review_v1"));
     assert!(client
@@ -154,6 +153,7 @@ async fn explicit_root_enables_a_stdio_client() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     assert!(denied, "grant was not revoked");
+    assert!(client.list_all_tools().await.unwrap().is_empty());
     assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while child.0.try_wait().unwrap().is_none() {
@@ -197,6 +197,7 @@ async fn explicitly_granted_spring_cleaning_v1_can_be_reviewed_and_revoked_over_
     let tool = tools.iter().find(|tool| tool.name == name).unwrap();
     let move_tool = "spring_cleaning_propose_move_v1";
     assert!(!tools.iter().any(|tool| tool.name == move_tool));
+    assert!(!tools.iter().any(|tool| tool.name == "find_duplicates"));
     assert!(client
         .call_tool(CallToolRequestParams::new(move_tool))
         .await

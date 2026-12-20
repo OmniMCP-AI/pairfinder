@@ -6,7 +6,10 @@ use crate::mcp::{
 use crate::mcp::{SpringCleaningMove, SpringCleaningMoveAccess};
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig},
+    model::{
+        CacheScope, CallToolResult, ContentBlock, ListToolsResult, PaginatedRequestParams,
+        ProtocolVersion, ServerCapabilities, ServerConfig,
+    },
     schemars,
     service::RequestContext,
     tool, tool_handler, tool_router, RoleServer, ServerHandler,
@@ -396,6 +399,32 @@ fn render(result: Result<String, String>) -> CallToolResult {
 
 #[tool_handler(router = self.available_tools())]
 impl ServerHandler for Server {
+    async fn list_tools(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, rmcp::ErrorData> {
+        rmcp::handler::server::common::reject_cursor(request.as_ref())?;
+        let mut tools = self.available_tools().list_all();
+        if let Reader::Granted(access) = &self.access {
+            let (metadata, duplicates) = access.read_capabilities();
+            tools.retain(|tool| match tool.name.as_ref() {
+                "list" | "search" | "preview" | "disk_usage" => metadata,
+                "find_duplicates" => duplicates,
+                _ => true,
+            });
+        }
+        let mut result = ListToolsResult::with_all_items(tools);
+        if context
+            .protocol_version()
+            .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28)
+        {
+            result.ttl_ms = Some(0);
+            result.cache_scope = Some(CacheScope::Private);
+        }
+        Ok(result)
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
     }

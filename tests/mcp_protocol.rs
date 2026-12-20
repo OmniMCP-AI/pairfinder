@@ -131,22 +131,39 @@ async fn cancellation_reaches_an_in_flight_reader() {
 }
 
 #[tokio::test]
-async fn client_sees_only_read_only_tools() {
+async fn client_sees_only_tools_for_current_grants() {
+    let metadata = tempfile::tempdir().unwrap();
+    let duplicates = tempfile::tempdir().unwrap();
+    let access = Arc::new(Access::default());
+    let server_access = access.clone();
     let (server_io, client_io) = tokio::io::duplex(8192);
-    let server = tokio::spawn(async move {
-        Server::new(Arc::new(Access::default()))
-            .serve(server_io)
-            .await
-            .unwrap()
-    });
+    let server =
+        tokio::spawn(async move { Server::new(server_access).serve(server_io).await.unwrap() });
     let client = ().serve(client_io).await.unwrap();
     let running = server.await.unwrap();
-    let tools = client.list_all_tools().await.unwrap();
-    let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+    let names = || async {
+        client
+            .list_all_tools()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|tool| tool.name.into_owned())
+            .collect::<Vec<_>>()
+    };
+
+    assert!(names().await.is_empty());
+    access.grant(metadata.path(), false).unwrap();
+    assert_eq!(names().await, ["disk_usage", "list", "preview", "search"]);
+    access.grant_with_duplicates(duplicates.path()).unwrap();
     assert_eq!(
-        names,
+        names().await,
         ["disk_usage", "find_duplicates", "list", "preview", "search"]
     );
+    access.revoke(duplicates.path()).unwrap();
+    assert_eq!(names().await, ["disk_usage", "list", "preview", "search"]);
+    access.revoke_all();
+    assert!(names().await.is_empty());
+
     client.cancel().await.unwrap();
     running.cancel().await.unwrap();
 }

@@ -71,6 +71,11 @@ Enable exact duplicate detection explicitly with
 Results contain counts, sizes, and relative names. Raw content preview and
 `--allow-content` remain unavailable.
 
+Tool discovery reflects the active grants. A metadata-only connection lists
+directory, search, metadata preview and disk usage tools. Duplicate scanning
+appears only with an active duplicate grant. Clients can refresh the tool list
+after grants change, and each call still checks its own path and permissions.
+
 Both disk tools take a directory `path` and a numeric `limit` for result details.
 They use the same counting and byte comparison as the local tools. Both scan up
 to 10,000 entries and 64 directory levels, and duplicate verification reads up

@@ -307,6 +307,21 @@ impl Access {
         }
     }
 
+    #[cfg(unix)]
+    pub(crate) fn read_capabilities(&self) -> (bool, bool) {
+        let roots = self.roots.lock().unwrap();
+        let mut metadata = false;
+        for grant in roots.values() {
+            if grant.check_active().is_ok() {
+                metadata = true;
+                if grant.allow_duplicates {
+                    return (true, true);
+                }
+            }
+        }
+        (metadata, false)
+    }
+
     pub(crate) fn authorize(&self, path: &Path) -> io::Result<AuthorizedRead> {
         let path = absolute(path)?;
         let roots = self.roots.lock().unwrap();
