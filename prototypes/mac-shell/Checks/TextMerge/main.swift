@@ -69,3 +69,18 @@ for (url, (_, text)) in zip(inputs, fixtures) {
 }
 let entries = try files.contentsOfDirectory(atPath: root.path)
 precondition(entries.count == fixtures.count + 3, "Merge staging must be removed after success and failure")
+
+let shared = root.appendingPathComponent("acl-inheritance", isDirectory: true)
+try files.createDirectory(at: shared, withIntermediateDirectories: false)
+let chmod = Process()
+chmod.executableURL = URL(fileURLWithPath: "/bin/chmod")
+chmod.arguments = ["+a", "everyone allow list,search,read,readattr,file_inherit,directory_inherit", shared.path]
+try chmod.run()
+chmod.waitUntilExit()
+precondition(chmod.terminationStatus == 0)
+do {
+    _ = try draft.save(to: shared.appendingPathComponent("unsafe.txt"))
+    preconditionFailure("Saving must refuse a staging directory with inherited access")
+} catch TextMergeDraft.SaveError.privateStaging {}
+let sharedEntries = try files.contentsOfDirectory(atPath: shared.path)
+precondition(sharedEntries.isEmpty)

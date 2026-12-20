@@ -70,35 +70,63 @@ struct TextMergeDraft {
             return inputPath.compare(outputPath, options: .caseInsensitive) == .orderedSame
         }) else { throw SaveError.exists }
 
-        let files = FileManager.default
-        let staging = destination.deletingLastPathComponent()
-            .appendingPathComponent(".pairfinder-merge-\(UUID().uuidString)", isDirectory: true)
-        try files.createDirectory(at: staging, withIntermediateDirectories: false,
-                                  attributes: [.posixPermissions: 0o700])
-        defer { try? files.removeItem(at: staging) }
-        let temporary = staging.appendingPathComponent("draft", isDirectory: false)
-        try Data(preview.utf8).write(to: temporary, options: .withoutOverwriting)
-        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
-        try temporary.withUnsafeFileSystemRepresentation { source in
-            try destination.withUnsafeFileSystemRepresentation { target in
-                guard let source, let target else { throw POSIXError(.EINVAL) }
-                guard renamex_np(source, target, UInt32(RENAME_EXCL)) == 0 else {
-                    let code = errno
-                    if code == EEXIST { throw SaveError.exists }
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
-                }
-            }
+        let parent = destination.deletingLastPathComponent()
+        let parentFD = try parent.withUnsafeFileSystemRepresentation { path in
+            guard let path else { throw POSIXError(.EINVAL) }
+            let fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            guard fd >= 0 else { throw Self.posixError() }
+            return fd
+        }
+        defer { close(parentFD) }
+
+        let stage = ".pairfinder-merge-\(UUID().uuidString)"
+        guard mkdirat(parentFD, stage, 0o700) == 0 else { throw Self.posixError() }
+        defer { unlinkat(parentFD, stage, AT_REMOVEDIR) }
+        let stageFD = openat(parentFD, stage, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard stageFD >= 0 else { throw Self.posixError() }
+        defer { close(stageFD) }
+        try Self.requirePrivateDirectory(stageFD)
+
+        let draftFD = openat(stageFD, "draft", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard draftFD >= 0 else { throw Self.posixError() }
+        defer { unlinkat(stageFD, "draft", 0) }
+        let handle = FileHandle(fileDescriptor: draftFD, closeOnDealloc: true)
+        try handle.write(contentsOf: Data(preview.utf8))
+        try handle.close()
+        guard renameatx_np(stageFD, "draft", parentFD, destination.lastPathComponent, UInt32(RENAME_EXCL)) == 0 else {
+            let code = errno
+            if code == EEXIST { throw SaveError.exists }
+            throw Self.posixError(code)
         }
         return true
     }
 
+    private static func requirePrivateDirectory(_ fd: Int32) throws {
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw posixError() }
+        guard info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
+            throw SaveError.privateStaging
+        }
+        // An inherited macOS ACL can grant access independently of mode bits.
+        if let acl = acl_get_fd(fd) {
+            acl_free(UnsafeMutableRawPointer(acl))
+            throw SaveError.privateStaging
+        }
+        guard errno == ENOENT else { throw SaveError.privateStaging }
+    }
+
+    private static func posixError(_ code: Int32 = errno) -> NSError {
+        NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+    }
+
     enum SaveError: LocalizedError {
-        case unresolved, exists
+        case unresolved, exists, privateStaging
 
         var errorDescription: String? {
             switch self {
             case .unresolved: "Resolve every conflict before saving."
             case .exists: "A file already has that name. Choose a different name."
+            case .privateStaging: "PairFinder couldn’t prepare a private draft in this folder. Choose another folder."
             }
         }
     }
