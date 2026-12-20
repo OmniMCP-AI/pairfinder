@@ -2,6 +2,7 @@
 
 pub mod folder_purpose;
 pub mod free_space;
+pub mod text_diff;
 
 use std::fs;
 use std::io;
