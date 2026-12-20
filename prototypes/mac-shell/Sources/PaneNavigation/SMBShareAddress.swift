@@ -34,6 +34,30 @@ public struct SMBShareAddress {
     }
 }
 
+public struct SMBPaneConnection {
+    public let address: SMBShareAddress
+    private let mountRoot: Data
+
+    public init(address: SMBShareAddress, mountPath: String) {
+        self.address = address
+        self.mountRoot = Self.mountPathBytes(mountPath)
+    }
+
+    public func contains(_ path: Data) -> Bool {
+        path == mountRoot || path.starts(with: mountRoot + Data([47]))
+    }
+
+    public func matchesMount(at path: String) -> Bool {
+        Self.mountPathBytes(path) == mountRoot
+    }
+
+    private static func mountPathBytes(_ path: String) -> Data {
+        var bytes = Data(path.utf8)
+        while bytes.count > 1 && bytes.last == 47 { bytes.removeLast() }
+        return bytes
+    }
+}
+
 public enum SMBMountOutcome: Equatable {
     case mounted(String)
     case cancelled

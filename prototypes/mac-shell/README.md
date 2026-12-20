@@ -695,8 +695,13 @@ The mounted path is browsed on demand. Press Space on a selected file to
 preview it. Open a local folder in the other pane and choose **Copy to Other
 Pane…** to copy a regular file there. PairFinder shows when a copy is running
 and reports the outcome. Use Finder to eject a mounted share.
-If a share becomes unavailable, use **Refresh** after reconnecting or navigate
-back to another folder. The address fixture checks parsing and mount outcomes.
+After macOS reports an unmount, PairFinder clears the disconnected pane’s
+file list. Choose **Reconnect…** next to the host while the pane is still at
+that share. Confirm **Reconnect** to open the share root in the same pane, even
+if macOS assigns a new mount path. The pane remembers the address of its most
+recent PairFinder SMB connection for the life of the window. macOS handles
+sign-in. The SMB check covers address validation, mount outcomes, and mount
+path matching before and after reconnecting.
 
 A separate macOS test used an isolated loopback SMB2 server. The mount refused
 incorrect credentials and the read-only share refused a write. The app listed
