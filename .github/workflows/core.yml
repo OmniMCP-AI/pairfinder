@@ -15,7 +15,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test
       - run: cargo test --features experimental-mcp --test mcp --test mcp_protocol --test mcp_stdio
-      - name: Check the Mac shell and listing worker
+      - name: Check the Mac shell and native fixtures
         if: runner.os == 'macOS'
         run: |
           set -eu
@@ -30,6 +30,12 @@ jobs:
           swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
             -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/main.swift -o "$check_dir/worker-check"
           TMPDIR="$check_dir" "$check_dir/worker-check"
+          swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/Preview/main.swift -o "$check_dir/preview-check"
+          TMPDIR="$check_dir" "$check_dir/preview-check"
+          swiftc -target "$target" prototypes/mac-shell/Sources/MacShellSpike/PurposeStorage.swift \
+            prototypes/mac-shell/PurposeChecks/main.swift -o "$check_dir/purpose-check"
+          TMPDIR="$check_dir" "$check_dir/purpose-check"
           swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
             -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/ImageOverlay/main.swift -o "$check_dir/overlay-check"
           TMPDIR="$check_dir" "$check_dir/overlay-check"
