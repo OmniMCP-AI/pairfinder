@@ -6,7 +6,7 @@ edition = "2021"
 [features]
 default = ["ssh-browse"]
 experimental-mcp = ["dep:cap-std", "dep:rmcp", "dep:tokio"]
-ssh-browse = ["dep:futures-util", "dep:openssh-sftp-client", "dep:tokio"]
+ssh-browse = ["dep:futures-util", "dep:getrandom", "dep:openssh-sftp-client", "dep:tokio"]
 
 [[bin]]
 name = "pairfinder-mcp"
@@ -24,6 +24,7 @@ zip = { version = "=9.10.0", default-features = false, features = ["deflate-flat
 
 [target.'cfg(unix)'.dependencies]
 futures-util = { version = "0.3", optional = true, default-features = false }
+getrandom = { version = "0.4", optional = true }
 openssh-sftp-client = { version = "0.15", optional = true, default-features = false }
 rmcp = { version = "3.16", optional = true, default-features = false, features = ["server", "client", "macros", "transport-io"] }
 rustix = { version = "1", features = ["fs"] }

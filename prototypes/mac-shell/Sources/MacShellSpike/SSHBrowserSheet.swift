@@ -30,14 +30,51 @@ private final class SSHBrowserModel: ObservableObject {
         let protected: [[UInt8]]
     }
 
+    struct UploadPreview: Decodable {
+        let source: [UInt8]
+        let destination: [UInt8]
+    }
+
+    private struct UploadRequest: Encodable {
+        let directory: [UInt8]
+        let source: [UInt8]
+    }
+
+    private struct PrepareUpload: Encodable {
+        let prepareUpload: UploadRequest
+
+        private enum CodingKeys: String, CodingKey {
+            case prepareUpload = "prepare_upload"
+        }
+    }
+
+    private struct UploadDecision: Encodable {
+        let upload: Bool
+    }
+
     private struct ConfirmedDownload: Encodable {
         let download: DownloadRequest
+    }
+
+    private struct UploadResult: Decodable {
+        let transfer: String?
+        let error: String?
+        let stage: [UInt8]?
     }
 
     private struct Reply: Decodable {
         let listing: SSHListing?
         let error: String?
         let transfer: String?
+        let uploadPreview: UploadPreview?
+        let uploading: [UInt8]?
+        let uploadResult: UploadResult?
+
+        private enum CodingKeys: String, CodingKey {
+            case listing, error, transfer, uploading
+            case uploadPreview = "upload_preview"
+            case uploadResult = "upload_result"
+        }
     }
 
     @Published private(set) var host: String?
@@ -47,6 +84,10 @@ private final class SSHBrowserModel: ObservableObject {
     @Published private(set) var error: String?
     @Published private(set) var notice: String?
     @Published private(set) var downloadStage: String?
+    @Published private(set) var uploadStage: String?
+    @Published private(set) var uploadPreview: UploadPreview?
+    var transferStage: String? { uploadStage ?? downloadStage }
+    private var uploadStagePath: [UInt8]?
     var downloaded: (() -> Void)?
     private var input: FileHandle?
     private var process: Process?
@@ -103,6 +144,24 @@ private final class SSHBrowserModel: ObservableObject {
         send(ConfirmedDownload(download: request))
     }
 
+    func prepareUpload(directory: [UInt8], source: [UInt8]) {
+        guard !loading, listing?.path == directory else { return }
+        send(PrepareUpload(prepareUpload: .init(directory: directory, source: source)))
+    }
+
+    func backFromUploadPreview() {
+        guard !loading, uploadPreview != nil else { return }
+        uploadPreview = nil
+        send(UploadDecision(upload: false))
+    }
+
+    func upload() {
+        guard !loading, uploadPreview != nil, listing != nil, input != nil else { return }
+        uploadPreview = nil
+        uploadStage = "Checking the local file and SSH destination…"
+        send(UploadDecision(upload: true))
+    }
+
     private func send(_ request: some Encodable) {
         guard !loading, let input else { return }
         loading = true
@@ -113,10 +172,18 @@ private final class SSHBrowserModel: ObservableObject {
             data.append(10)
             try input.write(contentsOf: data)
         } catch {
-            let wasDownloading = downloadStage != nil
+            let interruption: String
+            if uploadStage != nil {
+                interruption = "The SSH upload was interrupted."
+            } else if downloadStage != nil {
+                interruption = "The SSH download was interrupted."
+            } else {
+                interruption = "The SSH connection closed."
+            }
+            uploadStage = nil
             downloadStage = nil
             disconnect()
-            self.error = wasDownloading ? "The SSH download was interrupted." : "The SSH connection closed."
+            self.error = interruption
         }
     }
 
@@ -128,6 +195,7 @@ private final class SSHBrowserModel: ObservableObject {
     func disconnect() {
         guard let input else { return }
         disconnecting = true
+        uploadPreview = nil
         loading = false
         listing = nil
         self.input = nil
@@ -136,13 +204,25 @@ private final class SSHBrowserModel: ObservableObject {
 
     private func receive(_ bytes: Data) {
         if bytes.isEmpty {
-            if downloadStage != nil {
+            if uploadStage != nil {
+                if let uploadStagePath {
+                    let location = host ?? "the SSH host"
+                    error = "The SSH connection closed before the upload outcome was confirmed. Check the destination and the possible staging folder on \(location).\n\(displaySSHPath(uploadStagePath))"
+                } else if disconnecting {
+                    notice = "Upload canceled."
+                } else if error == nil {
+                    error = "The SSH upload was interrupted."
+                }
+            } else if downloadStage != nil {
                 if disconnecting { notice = "Download canceled." }
                 else if error == nil { error = "The SSH download was interrupted." }
             } else if !disconnecting, error == nil {
                 error = "The SSH connection closed."
             }
             downloadStage = nil
+            uploadStage = nil
+            uploadStagePath = nil
+            uploadPreview = nil
             try? input?.close()
             input = nil
             process = nil
@@ -153,7 +233,7 @@ private final class SSHBrowserModel: ObservableObject {
             output.removeAll()
             return
         }
-        guard !disconnecting || downloadStage != nil else { return }
+        guard !disconnecting || transferStage != nil else { return }
         output.append(bytes)
         guard output.count <= 5 * 1024 * 1024 else {
             disconnect()
@@ -165,6 +245,16 @@ private final class SSHBrowserModel: ObservableObject {
             do {
                 let reply = try JSONDecoder().decode(Reply.self, from: output.prefix(upTo: newline))
                 if let listing = reply.listing { self.listing = listing }
+                if let preview = reply.uploadPreview { uploadPreview = preview }
+                if let stage = reply.uploading {
+                    uploadStage = "Uploading to the SSH directory…"
+                    uploadStagePath = stage
+                    continue
+                }
+                if let result = reply.uploadResult {
+                    receiveUpload(result)
+                    continue
+                }
                 if reply.transfer == "downloading" {
                     downloadStage = "Downloading to the selected folder…"
                     continue
@@ -179,6 +269,7 @@ private final class SSHBrowserModel: ObservableObject {
                     error = reply.error
                 }
                 downloadStage = nil
+                uploadStage = nil
                 loading = false
             } catch {
                 disconnect()
@@ -186,6 +277,24 @@ private final class SSHBrowserModel: ObservableObject {
                 return
             }
         }
+    }
+
+    private func receiveUpload(_ result: UploadResult) {
+        switch result.transfer {
+        case "uploaded":
+            notice = "Upload complete. Refresh to see the file."
+        case "skipped":
+            notice = "Skipped. An item already exists at the SSH destination."
+        default:
+            error = result.error
+        }
+        if let stage = result.stage {
+            let leftover = "A private staging folder may remain on \(host ?? "the SSH host").\n\(displaySSHPath(stage))"
+            error = [error, leftover].compactMap { $0 }.joined(separator: "\n")
+        }
+        uploadStage = nil
+        uploadStagePath = nil
+        loading = false
     }
 }
 
@@ -212,9 +321,10 @@ struct SSHBrowserSheet: View {
                 Label(host, systemImage: "network")
                     .accessibilityLabel("SSH host \(host)")
                 if browser.disconnecting {
-                    ProgressView(browser.downloadStage == nil ? "Disconnecting…" : "Canceling download…")
+                    ProgressView(browser.uploadStage != nil ? "Canceling upload…" :
+                        (browser.downloadStage != nil ? "Canceling download…" : "Disconnecting…"))
                 } else if browser.loading {
-                    ProgressView(browser.downloadStage ?? (browser.listing == nil ? "Connecting to \(host)…" : "Reading directory…"))
+                    ProgressView(browser.transferStage ?? (browser.listing == nil ? "Connecting to \(host)…" : "Reading directory…"))
                 }
             } else {
                 HStack {
@@ -235,9 +345,9 @@ struct SSHBrowserSheet: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Download this file?").font(.headline)
                     Text("From \(selection.host) · OpenSSH account configured for this host")
-                    Text(display(join(selection.directory, selection.name))).textSelection(.enabled)
+                    Text(displaySSHPath(join(selection.directory, selection.name))).textSelection(.enabled)
                     Text("To this Mac")
-                    Text(display(join(selection.folder, selection.name))).textSelection(.enabled)
+                    Text(displaySSHPath(join(selection.folder, selection.name))).textSelection(.enabled)
                     Text("PairFinder skips the download if the destination already exists.")
                         .foregroundStyle(.secondary)
                     HStack {
@@ -246,9 +356,24 @@ struct SSHBrowserSheet: View {
                     }
                 }
             }
+            if let preview = browser.uploadPreview, let host = browser.host {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Upload this file?").font(.headline)
+                    Text("From this Mac")
+                    Text(displaySSHPath(preview.source)).textSelection(.enabled)
+                    Text("To \(host) · OpenSSH account configured for this host")
+                    Text(displaySSHPath(preview.destination)).textSelection(.enabled)
+                    Text("PairFinder skips the upload if the destination already exists.")
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Button("Back", action: browser.backFromUploadPreview)
+                        Button("Upload", action: browser.upload)
+                    }
+                }
+            }
             if let listing = browser.listing {
                 HStack {
-                    Text(display(listing.path)).lineLimit(1).truncationMode(.middle)
+                    Text(displaySSHPath(listing.path)).lineLimit(1).truncationMode(.middle)
                         .textSelection(.enabled)
                     Spacer()
                     Button("Up") {
@@ -257,8 +382,9 @@ struct SSHBrowserSheet: View {
                     }
                         .disabled(listing.path == [47])
                     Button("Refresh") { browser.open(listing.path) }
+                    Button("Upload…") { chooseSource(directory: listing.path) }
                 }
-                .disabled(browser.loading || pendingDownload != nil)
+                .disabled(browser.loading || pendingDownload != nil || browser.uploadPreview != nil)
                 if listing.entries.isEmpty {
                     Text("This directory is empty.").foregroundStyle(.secondary)
                     Spacer()
@@ -268,20 +394,20 @@ struct SSHBrowserSheet: View {
                             Button {
                                 browser.open(listing.path + (listing.path.last == 47 ? [] : [47]) + entry.name)
                             } label: {
-                                Label(display(entry.name), systemImage: entry.icon).lineLimit(1)
+                                Label(displaySSHPath(entry.name), systemImage: entry.icon).lineLimit(1)
                             }
                             .buttonStyle(.plain)
-                            .disabled(browser.loading || pendingDownload != nil)
+                            .disabled(browser.loading || pendingDownload != nil || browser.uploadPreview != nil)
                         } else if entry.kind == "file" {
                             HStack {
-                                Label(display(entry.name), systemImage: entry.icon).lineLimit(1)
+                                Label(displaySSHPath(entry.name), systemImage: entry.icon).lineLimit(1)
                                 Spacer()
                                 Button("Download…") { chooseDestination(directory: listing.path, name: entry.name) }
-                                    .accessibilityLabel("Download \(display(entry.name))")
+                                    .accessibilityLabel("Download \(displaySSHPath(entry.name))")
                             }
-                            .disabled(browser.loading || pendingDownload != nil)
+                            .disabled(browser.loading || pendingDownload != nil || browser.uploadPreview != nil)
                         } else {
-                            Label(display(entry.name), systemImage: entry.icon).lineLimit(1)
+                            Label(displaySSHPath(entry.name), systemImage: entry.icon).lineLimit(1)
                         }
                     }
                 }
@@ -291,20 +417,46 @@ struct SSHBrowserSheet: View {
             HStack {
                 Spacer()
                 if browser.host != nil {
-                    Button(browser.downloadStage != nil ? "Cancel Download" : (browser.loading ? "Cancel" : "Disconnect")) {
+                    Button(disconnectTitle) {
                         pendingDownload = nil
                         browser.disconnect()
                     }
                     .disabled(browser.disconnecting)
                 }
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Close") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(browser.uploadStage != nil)
             }
         }
         .padding(16)
         .frame(minWidth: 540, minHeight: 400)
+        .interactiveDismissDisabled(browser.uploadStage != nil)
         .onAppear { browser.downloaded = onFileChange }
         .onChange(of: browser.host) { _ in pendingDownload = nil }
         .onDisappear(perform: browser.disconnect)
+    }
+
+    private var disconnectTitle: String {
+        if browser.uploadStage != nil { return "Cancel Upload" }
+        if browser.downloadStage != nil { return "Cancel Download" }
+        return browser.loading ? "Cancel" : "Disconnect"
+    }
+
+    private func chooseSource(directory: [UInt8]) {
+        guard let host = browser.host else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Choose a local file to upload"
+        panel.prompt = "Review Upload"
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.resolvesAliases = false
+        panel.directoryURL = localPaneURL
+        panel.begin { response in
+            guard response == .OK, browser.host == host, browser.listing?.path == directory,
+                  let source = panel.url.flatMap(pathBytes) else { return }
+            browser.prepareUpload(directory: directory, source: source)
+        }
     }
 
     private func chooseDestination(directory: [UInt8], name: [UInt8]) {
@@ -317,10 +469,7 @@ struct SSHBrowserSheet: View {
         panel.canCreateDirectories = false
         panel.allowsMultipleSelection = false
         panel.resolvesAliases = false
-        let path = localFolder.map { CChar(bitPattern: $0) } + [0]
-        panel.directoryURL = path.withUnsafeBufferPointer { buffer in
-            buffer.baseAddress.map { URL(fileURLWithFileSystemRepresentation: $0, isDirectory: true, relativeTo: nil) }
-        }
+        panel.directoryURL = localPaneURL
         panel.begin { response in
             guard response == .OK, browser.host == host, browser.listing?.path == directory,
                   let folder = panel.url.flatMap(pathBytes) else { return }
@@ -344,6 +493,13 @@ struct SSHBrowserSheet: View {
                                folder: selection.folder, protected: protected))
     }
 
+    private var localPaneURL: URL? {
+        let path = localFolder.map { CChar(bitPattern: $0) } + [0]
+        return path.withUnsafeBufferPointer { buffer in
+            buffer.baseAddress.map { URL(fileURLWithFileSystemRepresentation: $0, isDirectory: true, relativeTo: nil) }
+        }
+    }
+
     private func pathBytes(_ url: URL) -> [UInt8]? {
         url.withUnsafeFileSystemRepresentation { pointer in
             pointer.map { Array(Data(bytes: $0, count: strlen($0))) }
@@ -358,12 +514,12 @@ struct SSHBrowserSheet: View {
         let host = alias.trimmingCharacters(in: .whitespacesAndNewlines)
         if !host.isEmpty { browser.connect(alias: host) }
     }
+}
 
-    private func display(_ bytes: [UInt8]) -> String {
-        if let name = String(bytes: bytes, encoding: .utf8),
-           name.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) {
-            return name
-        }
-        return "0x" + bytes.map { String(format: "%02x", $0) }.joined()
+private func displaySSHPath(_ bytes: [UInt8]) -> String {
+    if let name = String(bytes: bytes, encoding: .utf8),
+       name.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) {
+        return name
     }
+    return "0x" + bytes.map { String(format: "%02x", $0) }.joined()
 }

@@ -18,6 +18,8 @@ use tokio::time::timeout;
 
 mod download;
 use download::download;
+mod upload;
+use upload::{Upload, UploadActivity, UploadPreview, UploadReport};
 
 #[cfg(test)]
 mod tests;
@@ -46,14 +48,18 @@ struct Listing {
 enum Reply<'a> {
     Listing(&'a Listing),
     Transfer(Transfer),
+    UploadPreview(UploadPreview<'a>),
+    Uploading(&'a [u8]),
+    UploadResult(UploadReport),
     Error(&'static str),
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Transfer {
     Downloading,
     Downloaded,
+    Uploaded,
     Skipped,
 }
 
@@ -62,6 +68,14 @@ enum Transfer {
 enum Request {
     Browse(Vec<u8>),
     Download { download: DownloadRequest },
+    PrepareUpload { prepare_upload: PrepareUpload },
+    Upload { upload: bool },
+}
+
+#[derive(Deserialize)]
+struct PrepareUpload {
+    directory: Vec<u8>,
+    source: Vec<u8>,
 }
 
 #[derive(Deserialize)]
@@ -296,33 +310,79 @@ async fn serve(
         }
     };
     let mut diagnostics = transport.diagnostics.take().unwrap();
+    let mut upload = UploadActivity::default();
     let result = tokio::select! {
         biased;
         _ = &mut stop => Ok(()),
         message = &mut diagnostics => Err(message.unwrap_or(CONNECTION_ERROR)),
-        result = browse(&sftp, requests) => result,
+        result = browse(&sftp, requests, &mut upload) => result,
+    };
+    let result = if upload.in_progress() {
+        let _ = send(Reply::UploadResult(upload.finish(&sftp).await));
+        Ok(())
+    } else {
+        result
     };
     transport.stop().await;
     diagnostics.abort();
     result
 }
 
-async fn browse(sftp: &Sftp, mut requests: mpsc::Receiver<Request>) -> Result<(), &'static str> {
+async fn browse(
+    sftp: &Sftp,
+    mut requests: mpsc::Receiver<Request>,
+    activity: &mut UploadActivity,
+) -> Result<(), &'static str> {
     let mut current = None;
+    let mut pending_upload = None;
     let mut request = Request::Browse(b".".to_vec());
     loop {
         let reply = match request {
-            Request::Browse(path) => match timeout(TIMELIMIT, list(sftp, &path)).await {
-                Ok(Ok(listing)) => Reply::Listing(current.insert(listing)),
-                Ok(Err(error)) => Reply::Error(error),
-                Err(_) => return Err("The SSH directory request timed out."),
-            },
+            Request::Browse(path) => {
+                pending_upload = None;
+                match timeout(TIMELIMIT, list(sftp, &path)).await {
+                    Ok(Ok(listing)) => Reply::Listing(current.insert(listing)),
+                    Ok(Err(error)) => Reply::Error(error),
+                    Err(_) => return Err("The SSH directory request timed out."),
+                }
+            }
             Request::Download { download } => {
+                pending_upload = None;
                 match confirmed_download(sftp, current.as_ref(), download).await {
                     Ok(status) => Reply::Transfer(status),
                     Err(error) => Reply::Error(error),
                 }
             }
+            Request::PrepareUpload { prepare_upload } => {
+                pending_upload = None;
+                match Upload::prepare(
+                    sftp,
+                    current.as_ref(),
+                    &prepare_upload.directory,
+                    &prepare_upload.source,
+                ) {
+                    Ok(upload) => Reply::UploadPreview(pending_upload.insert(upload).preview()),
+                    Err(error) => Reply::Error(error),
+                }
+            }
+            Request::Upload { upload: false } => {
+                pending_upload = None;
+                Reply::UploadResult(UploadReport {
+                    transfer: None,
+                    error: None,
+                    stage: None,
+                })
+            }
+            Request::Upload { upload: true } => match pending_upload.take() {
+                Some(upload) => Reply::UploadResult(
+                    activity
+                        .run(sftp, upload, |stage| {
+                            send(Reply::Uploading(stage.as_os_str().as_bytes()))
+                        })
+                        .await,
+                ),
+                None => Reply::Error("Review the source and destination before uploading."),
+            },
         };
         send(reply).map_err(|_| "The SSH browser closed.")?;
         let Some(next) = requests.recv().await else {
@@ -432,4 +492,23 @@ fn listing_error(error: Error) -> &'static str {
         }
         _ => "Can’t read the SSH directory.",
     }
+}
+
+fn same_remote_file(before: MetaData, after: MetaData) -> bool {
+    // Reading can update the access time. The available v3 attributes contain no inode.
+    (
+        before.file_type(),
+        before.len(),
+        before.modified(),
+        before.permissions(),
+        before.uid(),
+        before.gid(),
+    ) == (
+        after.file_type(),
+        after.len(),
+        after.modified(),
+        after.permissions(),
+        after.uid(),
+        after.gid(),
+    )
 }
