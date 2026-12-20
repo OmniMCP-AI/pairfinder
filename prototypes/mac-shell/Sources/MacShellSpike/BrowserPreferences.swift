@@ -37,6 +37,14 @@ enum BrowserKeyboard: String, CaseIterable {
 
 @MainActor
 final class BrowserPreferences: ObservableObject {
+    struct SelectionDurationField: Codable {
+        static let maximumLabelLength = 60
+
+        fileprivate(set) var label: String
+        fileprivate(set) var isEnabled: Bool
+        fileprivate var previousLabel: String?
+    }
+
     struct MenuChange {
         let showsShare: Bool
 
@@ -52,6 +60,7 @@ final class BrowserPreferences: ObservableObject {
     private static let experienceKey = "PairFinder.browserExperience"
     private static let keyboardKey = "PairFinder.browserKeyboard"
     private static let shareMenuKey = "PairFinder.shareMenu"
+    private static let selectionDurationKey = "PairFinder.selectionDurationField"
     private let defaults: UserDefaults
 
     @Published var experience: BrowserExperience {
@@ -63,15 +72,28 @@ final class BrowserPreferences: ObservableObject {
     @Published private var shareMenu: ShareMenuState {
         didSet { defaults.set(shareMenu.rawValue, forKey: Self.shareMenuKey) }
     }
+    @Published private(set) var selectionDurationField: SelectionDurationField? {
+        didSet {
+            if let field = selectionDurationField, let data = try? JSONEncoder().encode(field) {
+                defaults.set(data, forKey: Self.selectionDurationKey)
+            } else {
+                defaults.removeObject(forKey: Self.selectionDurationKey)
+            }
+        }
+    }
 
     var showsShare: Bool { shareMenu == .shown || shareMenu == .shownWithUndo }
     var canUndoMenuChange: Bool { shareMenu == .shownWithUndo || shareMenu == .hiddenWithUndo }
+    var canRollBackSelectionDuration: Bool { selectionDurationField?.previousLabel != nil }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         experience = defaults.string(forKey: Self.experienceKey).flatMap(BrowserExperience.init(rawValue:)) ?? .standard
         keyboard = defaults.string(forKey: Self.keyboardKey).flatMap(BrowserKeyboard.init(rawValue:)) ?? .pairFinder
         shareMenu = defaults.string(forKey: Self.shareMenuKey).flatMap(ShareMenuState.init(rawValue:)) ?? .shown
+        if let data = defaults.data(forKey: Self.selectionDurationKey) {
+            selectionDurationField = try? JSONDecoder().decode(SelectionDurationField.self, from: data)
+        }
     }
 
     func previewMenuChange(_ request: String) -> MenuChange? {
@@ -100,5 +122,39 @@ final class BrowserPreferences: ObservableObject {
     func undoMenuChange() {
         guard canUndoMenuChange else { return }
         shareMenu = showsShare ? .hidden : .shown
+    }
+
+    static func suggestSelectionDuration(_ description: String) -> String? {
+        let words = Set(description.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init))
+        guard !words.isDisjoint(with: ["duration", "runtime", "length"]),
+              !words.isDisjoint(with: ["video", "videos", "clip", "clips", "footage", "mp4", "m4v", "mov"]),
+              !words.isDisjoint(with: ["selection", "selected", "total", "status"])
+        else { return nil }
+        return "Video Duration"
+    }
+
+    func applySelectionDuration(_ label: String) {
+        let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty, label.count <= SelectionDurationField.maximumLabelLength,
+              label != selectionDurationField?.label
+        else { return }
+        selectionDurationField = SelectionDurationField(
+            label: label, isEnabled: selectionDurationField?.isEnabled ?? true, previousLabel: selectionDurationField?.label
+        )
+    }
+
+    func rollbackSelectionDuration() {
+        guard var field = selectionDurationField, let previousLabel = field.previousLabel else { return }
+        field.label = previousLabel
+        field.previousLabel = nil
+        selectionDurationField = field
+    }
+
+    func setSelectionDurationEnabled(_ enabled: Bool) {
+        selectionDurationField?.isEnabled = enabled
+    }
+
+    func removeSelectionDuration() {
+        selectionDurationField = nil
     }
 }

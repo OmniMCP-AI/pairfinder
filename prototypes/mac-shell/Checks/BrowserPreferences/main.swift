@@ -83,10 +83,54 @@ private func requireChange(_ change: BrowserPreferences.MenuChange?) throws -> B
     return change
 }
 
+@MainActor
+func checkLearnedField(defaults: UserDefaults) throws {
+    let unrelated = ["access": "approved-folder", "confirmation": "required", "videoInspector": "spotlight"]
+    for (key, value) in unrelated { defaults.set(value, forKey: key) }
+    let preferences = BrowserPreferences(defaults: defaults)
+    preferences.experience = .air
+    preferences.keyboard = .finder
+    preferences.apply(try requireChange(preferences.previewMenuChange("Hide Share")))
+    try expect(preferences.selectionDurationField == nil, "A new browser has no learned field.")
+    try expect(BrowserPreferences.suggestSelectionDuration("Show the resolution of every file") == nil,
+               "Unsupported requests do not generate a field.")
+    guard let suggestion = BrowserPreferences.suggestSelectionDuration("Show the total runtime of the selected clips.") else {
+        throw CocoaError(.featureUnsupported)
+    }
+    try expect(preferences.selectionDurationField == nil, "The suggestion does not enable the field.")
+    preferences.applySelectionDuration(suggestion)
+    let reopened = BrowserPreferences(defaults: defaults)
+    try expect(reopened.selectionDurationField?.label == "Video Duration", "Enable persists the default display name.")
+    try expect(reopened.selectionDurationField?.isEnabled == true, "Enable persists across launch.")
+
+    reopened.applySelectionDuration("Clip Runtime")
+    let afterEdit = BrowserPreferences(defaults: defaults)
+    try expect(afterEdit.selectionDurationField?.label == "Clip Runtime", "The edited title survives reopening.")
+    try expect(afterEdit.canRollBackSelectionDuration, "An edit records the previous display name.")
+    afterEdit.rollbackSelectionDuration()
+    try expect(afterEdit.selectionDurationField?.label == "Video Duration", "Rollback restores the previous display name.")
+
+    afterEdit.setSelectionDurationEnabled(false)
+    let disabled = BrowserPreferences(defaults: defaults)
+    try expect(disabled.selectionDurationField?.isEnabled == false, "Disable preserves the saved field across launch.")
+    disabled.setSelectionDurationEnabled(true)
+    try expect(disabled.selectionDurationField?.isEnabled == true, "Enable can restore a disabled field.")
+    disabled.removeSelectionDuration()
+    let removed = BrowserPreferences(defaults: defaults)
+    try expect(removed.selectionDurationField == nil && !removed.canRollBackSelectionDuration,
+               "Remove clears the field and its history.")
+    try expect(removed.experience == .air && removed.keyboard == .finder && !removed.showsShare,
+               "The feature lifecycle preserves the browser layout and menu preferences.")
+    for (key, value) in unrelated {
+        try expect(defaults.string(forKey: key) == value, "The feature lifecycle preserves grants and tool preferences.")
+    }
+}
+
 do {
     try MainActor.assumeIsolated {
         try withDefaults(checkExperienceAndKeyboard)
         try withDefaults(checkMenuChange)
+        try withDefaults(checkLearnedField)
     }
     print("Browser preferences validation passed")
 } catch {

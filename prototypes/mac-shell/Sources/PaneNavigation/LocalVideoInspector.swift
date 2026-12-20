@@ -63,6 +63,11 @@ public struct LocalVideoInspector: Sendable {
         ["mp4", "m4v", "mov"].contains((filename as NSString).pathExtension.lowercased())
     }
 
+    static func supports(file: URL) -> Bool {
+        file.isFileURL && !file.hasDirectoryPath && file.path.hasPrefix("/")
+            && supports(filename: file.lastPathComponent) && isLocalRegularFile(file)
+    }
+
     public func resolve(preferred: Tool?, unixOnly: Bool) -> Selection {
         let installed = Tool.allCases.compactMap { tool -> Command? in
             guard !unixOnly || tool == .ffprobe else { return nil }
@@ -92,9 +97,7 @@ public struct LocalVideoInspector: Sendable {
     }
 
     public func inspect(_ file: URL, using command: Command) throws -> Details {
-        guard file.isFileURL, file.path.hasPrefix("/"), Self.supports(filename: file.lastPathComponent),
-              Self.isLocalRegularFile(file)
-        else { throw Failure.invalidInput }
+        guard Self.supports(file: file) else { throw Failure.invalidInput }
 
         let arguments: [String]
         switch command.tool {

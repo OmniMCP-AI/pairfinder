@@ -305,6 +305,7 @@ private struct ShellView: View {
     @State private var openWithItem: Item?
     @State private var zipItem: Item?
     @State private var videoItem: Item?
+    @State private var teachingSelection: SelectionDurationInput?
     @State private var conversionItem: Item?
     @State private var finderTagSelection: FinderTagSelection?
     @State private var finderTagUndo: FinderTagUndo?
@@ -325,6 +326,17 @@ private struct ShellView: View {
 
     private var activeModel: PaneModel { lastActive.active == .right ? right : left }
     private var previewPath: Data? { activeModel.selectedItem?.path }
+    private var durationInput: SelectionDurationInput {
+        let model = activeModel
+        let selected = model.selection
+        guard !selected.isEmpty else { return SelectionDurationInput(samples: [], count: 0) }
+        let items = model.items.lazy.filter { selected.contains($0.id) }.prefix(SelectionVideoDuration.limit)
+        let samples = items.map { item in
+            let file = !item.directory && String(data: item.path, encoding: .utf8) != nil ? item.fileURL : nil
+            return SelectionVideoDuration.Sample(name: item.name, file: file)
+        }
+        return SelectionDurationInput(samples: Array(samples), count: selected.count)
+    }
     private var sendToDestinations: [SendToDestination] {
         (try? JSONDecoder().decode([SendToDestination].self, from: storedSendToDestinations)) ?? []
     }
@@ -346,6 +358,18 @@ private struct ShellView: View {
             if previewOpen {
                 PreviewPane(path: previewPath, worker: previewWorker, close: { previewOpen = false })
                     .frame(minWidth: 220, idealWidth: 320, maxWidth: 500)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let field = browserPreferences.selectionDurationField, field.isEnabled {
+                VStack(spacing: 0) {
+                    Divider()
+                    SelectionDurationReadout(label: field.label, selection: durationInput)
+                        .font(.caption)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                }
+                .background(.bar)
             }
         }
         .background(WindowReader(onWindow: { window = $0 }, serviceSelection: {
@@ -383,6 +407,8 @@ private struct ShellView: View {
                 questionRequest = FolderQuestionRequest(root: model.navigation.rawPath, selection: leaf,
                                                         pane: lastActive.active, generation: model.generation)
             }
+            Button("Teach Interface…") { teachingSelection = durationInput }
+                .help("Preview, enable, or manage a selection status field")
             Button("Compare") { compareOpen = true }
             Button("Google Drive…") { cloudBrowserOpen = true }
             Button("SSH…") { sshBrowserOpen = true }
@@ -555,6 +581,9 @@ private struct ShellView: View {
         }
         .sheet(item: $videoItem) { item in
             VideoInspectionSheet(file: item.fileURL)
+        }
+        .sheet(item: $teachingSelection) { selection in
+            TeachInterfaceSheet(preferences: browserPreferences, selection: selection)
         }
         .sheet(item: $conversionItem) { item in
             ProtectedConversionSheet(source: item.fileURL, recoveryFolder: recoveryFolder) {

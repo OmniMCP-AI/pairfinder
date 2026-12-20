@@ -39,6 +39,27 @@ func run() throws {
     let restricted = inspector.resolve(preferred: .spotlight, unixOnly: true)
     try require(restricted.command == nil && restricted.alternatives == [command], "Unix-only should block Spotlight")
 
+    let second = folder.appendingPathComponent("second.mov")
+    let unreadable = folder.appendingPathComponent("broken.mov")
+    try Data("second".utf8).write(to: second)
+    try Data("broken".utf8).write(to: unreadable)
+    let samples: [SelectionVideoDuration.Sample] = [
+        .init(name: "First clip", file: video),
+        .init(name: "Second clip", file: second),
+        .init(name: "Notes.txt", file: folder.appendingPathComponent("Notes.txt")),
+        .init(name: "Broken clip", file: unreadable)
+    ]
+    let mixed = try SelectionVideoDuration.inspect(samples, preferred: nil, unixOnly: false, with: inspector)
+    try require(mixed.total == 7 && mixed.measuredCount == 2, "Total should include both measured videos.")
+    try require(mixed.unsupportedCount == 1 && mixed.unavailableCount == 1,
+                "Distinguish an unsupported selection item from a video without readable metadata.")
+    try require(mixed.entries.map(\.name) == samples.map(\.name), "Explain every sample in selection order.")
+    let blocked = try SelectionVideoDuration.inspect(samples, preferred: .spotlight, unixOnly: true, with: inspector)
+    try require(blocked.total == nil && blocked.tool.command == nil && blocked.unavailableCount == 3,
+                "Report the missing chosen capability without silently substituting a tool.")
+    try require(blocked.tool.explanation == "Unix tools only excludes Spotlight." && blocked.unsupportedCount == 1,
+                "Show the policy reason and distinguish unsupported files even without a usable tool.")
+
     let link = folder.appendingPathComponent("linked clip.mov")
     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: video)
     do {
@@ -77,7 +98,7 @@ func run() throws {
 func runFixture() throws {
     let args = CommandLine.arguments
     guard let input = args.last,
-          URL(fileURLWithPath: input).lastPathComponent == "selected clip $value.mp4"
+          ["selected clip $value.mp4", "second.mov", "broken.mov"].contains(URL(fileURLWithPath: input).lastPathComponent)
     else { exit(2) }
     if args[1] == "-name" {
         print("""
@@ -94,6 +115,10 @@ func runFixture() throws {
     case "fixture":
         print("""
         {"streams":[{"width":640,"height":360}],"format":{"duration":"2.5"}}
+        """)
+    case "second":
+        print("""
+        {"streams":[{"width":640,"height":360}],"format":{"duration":"4.5"}}
         """)
     case "oversize":
         print(String(repeating: "x", count: 70_000))
