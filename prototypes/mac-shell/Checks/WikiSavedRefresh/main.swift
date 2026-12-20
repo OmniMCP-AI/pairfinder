@@ -3,7 +3,16 @@ import PaneNavigation
 
 @main
 struct WikiSavedRefreshChecks {
-    static func main() async throws {
+    static func main() async {
+        do {
+            try await runFixture()
+        } catch {
+            FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+            exit(1)
+        }
+    }
+
+    private static func runFixture() async throws {
         guard CommandLine.arguments.count == 3 else {
             throw failure("Pass the pairfinder-wiki executable and an existing scratch folder.")
         }
@@ -145,6 +154,15 @@ struct WikiSavedRefreshChecks {
         catch { redirectError = error.localizedDescription }
         try expect(redirectError.contains("resolved vault"), "A scheduled check refuses a redirected vault.")
         try expect(files.contentsOfDirectory(atPath: movedVault.path) == ["Pilot.md"], "The redirected vault remains intact.")
+        try files.removeItem(at: vault)
+        try files.copyItem(at: movedVault, to: vault)
+        let priorApproval = refused.arguments
+        var replacementError = ""
+        do { _ = try await run(priorApproval) }
+        catch { replacementError = error.localizedDescription }
+        try expect(replacementError.contains("The recorded source scope changed."),
+                   "A replacement directory needs a fresh review even when the note bytes match.")
+        try expect(Data(contentsOf: note) == Data(edited.utf8), "A refused check preserves the replacement note.")
         print("Scheduled wiki opt-in, hourly checks, stale results, scope refusal and vault pinning passed.")
     }
 

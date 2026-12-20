@@ -83,7 +83,7 @@ pub fn refresh_reviewed(
         }
         require_new_note(revision)?;
     }
-    let previous = read_note(note)?;
+    let previous = read_note(note, identity)?;
     let page = render(topic, sources, Some((vault, identity)))?;
     let Some(existing) = read_baseline(&previous) else {
         if revision.is_some() {
@@ -108,7 +108,7 @@ pub fn refresh_reviewed(
             ));
         }
         require_matching_preview(&report, expected_preview)?;
-        if read_note(note)? != previous {
+        if read_note(note, identity)? != previous {
             return Err(io::Error::other(
                 "The original note changed during refresh. Review it again.",
             ));
@@ -129,34 +129,62 @@ pub fn refresh_reviewed(
 /// List the exact paths recorded in a published note for the caller to review.
 /// The returned scope fingerprint covers the path list. This reads only the note.
 pub fn refresh_scope(note: &Path) -> io::Result<String> {
-    vault_for(note)?;
-    let previous = read_note(note)?;
+    scope_report(note, false)
+}
+
+/// Review source paths together with the resolved vault's directory identity.
+pub fn refresh_resolved_scope(note: &Path) -> io::Result<String> {
+    scope_report(note, true)
+}
+
+fn scope_report(note: &Path, bind_vault: bool) -> io::Result<String> {
+    let (_, identity) = vault_for(note)?;
+    let previous = read_note(note, identity)?;
     let existing = read_baseline(&previous).ok_or_else(missing_baseline)?;
     let sources = &existing.baseline.sources;
     let mut report = String::from("Recorded source paths\n");
     for path in sources.keys() {
         writeln!(report, "- {}", path.escape_debug()).unwrap();
     }
-    writeln!(report, "\nSource scope: {}", source_scope(sources)?).unwrap();
+    let scope = source_scope(sources, bind_vault.then_some(identity))?;
+    writeln!(report, "\nSource scope: {scope}").unwrap();
     Ok(report)
 }
 
 /// Preview an existing topic using the exact source paths the caller approved
 /// after reviewing `refresh_scope`. Reads are bounded and links are skipped.
 pub fn refresh_saved(topic: &str, note: &Path, expected_scope: &str) -> io::Result<String> {
+    refresh_saved_preview(topic, note, expected_scope, false)
+}
+
+/// Preview using a scope that also binds the selected vault's identity.
+pub fn refresh_resolved_saved(
+    topic: &str,
+    note: &Path,
+    expected_scope: &str,
+) -> io::Result<String> {
+    refresh_saved_preview(topic, note, expected_scope, true)
+}
+
+fn refresh_saved_preview(
+    topic: &str,
+    note: &Path,
+    expected_scope: &str,
+    bind_vault: bool,
+) -> io::Result<String> {
     let vault = vault_for(note)?;
-    let previous = read_note(note)?;
+    let previous = read_note(note, vault.1)?;
     let existing = read_baseline(&previous).ok_or_else(missing_baseline)?;
     let sources = &existing.baseline.sources;
-    if source_scope(sources)? != expected_scope {
+    if source_scope(sources, bind_vault.then_some(vault.1))? != expected_scope {
         return Err(invalid(
-            "The recorded source scope changed. Run refresh-scope to review the paths before approving them.",
+            "The recorded source scope changed. Review the vault and saved paths again before approving them.",
         ));
     }
     let paths = sources.keys().map(PathBuf::from).collect();
     let page = render_paths(topic, paths, Some(vault), read_recorded_text)?;
     let report = compare_baseline(&existing, &page).0;
-    if vault_for(note)? != vault || read_note(note)? != previous {
+    if vault_for(note)? != vault || read_note(note, vault.1)? != previous {
         return Err(io::Error::other(
             "The original note changed during refresh. Review it again.",
         ));
@@ -168,14 +196,21 @@ fn missing_baseline() -> io::Error {
     invalid("This note has no usable PairFinder refresh baseline. Run refresh with explicitly selected sources.")
 }
 
-fn source_scope(sources: &SourceVersions) -> io::Result<String> {
+fn source_scope(
+    sources: &SourceVersions,
+    vault_identity: Option<(u64, u64)>,
+) -> io::Result<String> {
     if sources.is_empty() || sources.len() > MAX_SOURCES {
         return Err(invalid(
             "The published note needs between 1 and 32 recorded sources.",
         ));
     }
     let paths: Vec<_> = sources.keys().collect();
-    Ok(digest(&serde_json::to_string(&paths)?))
+    let payload = match vault_identity {
+        Some(identity) => serde_json::to_string(&(identity, paths))?,
+        None => serde_json::to_string(&paths)?,
+    };
+    Ok(digest(&payload))
 }
 
 fn compare_baseline(existing: &PublishedNote<'_>, page: &TopicPage) -> (String, bool, bool) {
@@ -269,11 +304,15 @@ fn write_new_note(
     Ok(())
 }
 
-fn read_note(path: &Path) -> io::Result<String> {
+fn read_note(path: &Path, vault_identity: (u64, u64)) -> io::Result<String> {
     let name = path
         .file_name()
         .ok_or_else(|| invalid("Choose a Markdown note."))?;
     let parent = open_resolved_directory(path.parent().ok_or_else(|| invalid("Choose a vault."))?)?;
+    let parent_stat = at::fstat(&parent)?;
+    if (parent_stat.st_dev as u64, parent_stat.st_ino as u64) != vault_identity {
+        return Err(invalid("The resolved vault changed. Review it again."));
+    }
     let expected = at::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
     if FileType::from_raw_mode(expected.st_mode) != FileType::RegularFile {
         return Err(invalid("Refresh requires a regular Markdown note."));

@@ -25,8 +25,8 @@ After reviewing paths, choose **Schedule Hourly Check** to check one topic now
 and hourly while PairFinder is open. Open **Scheduled Reviews → Manage
 Schedule… → Wiki Topic** to see the latest read-only report, pause or revoke the
 schedule. **Stop All Scheduled Reviews** also stops wiki checks. The schedule
-expires when PairFinder quits. If the recorded paths change, revoke the
-schedule and review the updated paths before scheduling again. Use **Refresh
+expires when PairFinder quits. PairFinder requires a fresh review if the vault
+directory is replaced or the recorded source paths change. Use **Refresh
 Topic** to review and save any revision yourself.
 
 ## Use the CLI

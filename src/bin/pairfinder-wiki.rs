@@ -44,10 +44,10 @@ fn run() -> std::io::Result<()> {
             let name = note_name(args.next().ok_or_else(invalid)?)?;
             let requested = vault.join(name);
             let destination = local_destination::mutable_path(&requested)?;
-            if matches!(command.to_str(), Some("refresh-scope" | "refresh-saved"))
-                && args.next_if_eq("--resolved-vault").is_some()
-                && destination != requested
-            {
+            let resolved_scope =
+                matches!(command.to_str(), Some("refresh-scope" | "refresh-saved"))
+                    && args.next_if_eq("--resolved-vault").is_some();
+            if resolved_scope && destination != requested {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "The resolved vault path changed. Choose the vault again.",
@@ -57,7 +57,11 @@ fn run() -> std::io::Result<()> {
                 if expected_preview.is_some() || args.next().is_some() {
                     return Err(invalid());
                 }
-                let report = source_wiki::refresh_scope(&destination)?;
+                let report = if resolved_scope {
+                    source_wiki::refresh_resolved_scope(&destination)?
+                } else {
+                    source_wiki::refresh_scope(&destination)?
+                };
                 return io::stdout().lock().write_all(report.as_bytes());
             }
             if command == "refresh-saved" {
@@ -69,7 +73,11 @@ fn run() -> std::io::Result<()> {
                 if expected_preview.is_some() || args.next().is_some() {
                     return Err(invalid());
                 }
-                let report = source_wiki::refresh_saved(&topic, &destination, &scope)?;
+                let report = if resolved_scope {
+                    source_wiki::refresh_resolved_saved(&topic, &destination, &scope)?
+                } else {
+                    source_wiki::refresh_saved(&topic, &destination, &scope)?
+                };
                 return io::stdout().lock().write_all(report.as_bytes());
             }
             let revision =
