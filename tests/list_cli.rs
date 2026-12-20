@@ -26,12 +26,18 @@ fn adapter_preserves_non_utf8_path_bytes() -> std::io::Result<()> {
 }
 
 #[test]
-fn adapter_reports_unavailable_link_target_and_keeps_listing_entries() -> std::io::Result<()> {
+fn adapter_keeps_folder_types_and_reports_unavailable_link_targets() -> std::io::Result<()> {
     let tree = tempfile::tempdir()?;
     let dangling = tree.path().join("dangling");
     let available = tree.path().join("available");
+    let linked_directory = tree.path().join("linked-directory");
+    let file = tree.path().join("regular-file");
+    let linked_file = tree.path().join("linked-file");
     std::os::unix::fs::symlink("missing", &dangling)?;
     std::fs::create_dir(&available)?;
+    std::os::unix::fs::symlink("available", &linked_directory)?;
+    std::fs::write(&file, b"")?;
+    std::os::unix::fs::symlink("regular-file", &linked_file)?;
     let output = Command::new(env!("CARGO_BIN_EXE_pairfinder-list"))
         .arg(tree.path())
         .output()?;
@@ -41,15 +47,19 @@ fn adapter_reports_unavailable_link_target_and_keeps_listing_entries() -> std::i
     assert!(error.contains("dangling"));
     let mut records: Vec<_> = output.stdout.split_inclusive(|byte| *byte == 0).collect();
     records.sort();
-    let mut available_record = b"d".to_vec();
-    available_record.extend_from_slice(available.as_os_str().as_bytes());
-    available_record.push(0);
-    let mut dangling_record = b"f".to_vec();
-    dangling_record.extend_from_slice(dangling.as_os_str().as_bytes());
-    dangling_record.push(0);
-    assert_eq!(
-        records,
-        [available_record.as_slice(), dangling_record.as_slice()]
-    );
+    let expected = [
+        (b'd', available),
+        (b'd', linked_directory),
+        (b'f', dangling),
+        (b'f', linked_file),
+        (b'f', file),
+    ]
+    .map(|(kind, path)| {
+        let mut record = vec![kind];
+        record.extend_from_slice(path.as_os_str().as_bytes());
+        record.push(0);
+        record
+    });
+    assert_eq!(records, expected.each_ref().map(Vec::as_slice));
     Ok(())
 }

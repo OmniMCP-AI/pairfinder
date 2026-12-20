@@ -208,30 +208,40 @@ struct MacShellSpike: App {
 
     var body: some Scene {
         let schedule = scheduledReviews
+        // DesktopFolderOpen handles external folder requests. Every scene opts
+        // out of SwiftUI's automatic window creation for the same event.
         WindowGroup("PairFinder", id: "browser", for: DesktopFolderRequest.self) { $request in
             BrowserScene(desktop: desktop, request: request)
                 .environmentObject(space)
                 .environmentObject(browserPreferences)
                 .frame(minWidth: 700, minHeight: 400)
         }
+        .handlesExternalEvents(matching: [])
         .commands {
             ScheduledReviewCommands(model: schedule)
             WikiTopicCommands()
         }
         Window("Wiki Topic", id: "wiki-topic") { WikiTopicView() }
+            .handlesExternalEvents(matching: [])
         WindowGroup("Compare Folders", id: "desktop-comparison", for: DesktopFolderRequest.self) { $request in
             if let request, let right = request.right {
                 DesktopComparisonScene(left: request.left, right: right).environmentObject(space)
             }
         }
+        .handlesExternalEvents(matching: [])
         .commandsRemoved()
         Window("Free Space", id: "free-space") { FreeSpaceView(model: space) }
+            .handlesExternalEvents(matching: [])
         Window("Tag Collections", id: "tag-collections") { TagCollectionsView() }
+            .handlesExternalEvents(matching: [])
         Window("Scheduled Reviews", id: "scheduled-reviews") { ScheduledReviewsWindow(model: schedule) }
+            .handlesExternalEvents(matching: [])
         Settings { BrowserSettingsView(preferences: browserPreferences) }
+            .handlesExternalEvents(matching: [])
         WindowGroup("Disk Usage", for: DiskUsageRequest.self) { $request in
             if let request { DiskUsageWindow(request: request).environmentObject(space) }
         }
+        .handlesExternalEvents(matching: [])
     }
 }
 
