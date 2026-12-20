@@ -17,6 +17,8 @@ private struct CleaningReport: Decodable {
         let size: Int64?
         let reason: String
         let proposed: [String]?
+
+        var pathBytes: [Data] { path.map { Data($0.utf8) } }
     }
 
     enum Status: String, Decodable {
@@ -67,6 +69,12 @@ struct SpringCleaningSheet: View {
     @State private var editingPurpose = false
     @State private var selected: Int?
     @State private var previewOpen = false
+    @State private var keptInPlace = Set<[Data]>()
+
+    private var selectedEntry: CleaningReport.Entry? {
+        guard let report, let selected, report.entries.indices.contains(selected) else { return nil }
+        return report.entries[selected]
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -98,11 +106,14 @@ struct SpringCleaningSheet: View {
                 if let refinementError { Text(refinementError).foregroundStyle(.secondary) }
                 Text(summary(report)).foregroundStyle(.secondary)
                 HSplitView {
-                    CleaningTree(title: "Original", showProposal: false, entries: report.entries, selected: $selected)
-                    CleaningTree(title: "Proposed", showProposal: true, entries: report.entries, selected: $selected)
+                    CleaningTree(title: "Original", showProposal: false, entries: report.entries, keptInPlace: keptInPlace, selected: $selected)
+                    CleaningTree(title: "Proposed", showProposal: true, entries: report.entries, keptInPlace: keptInPlace, selected: $selected)
                 }
-                if previewOpen, let selected, report.entries.indices.contains(selected) {
-                    preview(report.entries[selected])
+                if let entry = selectedEntry {
+                    if entry.proposed != nil {
+                        Toggle("Keep selected file in place", isOn: keepBinding(for: entry))
+                    }
+                    if previewOpen { preview(entry) }
                 }
             }
             Spacer(minLength: 0)
@@ -110,7 +121,7 @@ struct SpringCleaningSheet: View {
                 Spacer()
                 Button(previewOpen ? "Hide Preview" : "Preview") { previewOpen.toggle() }
                     .keyboardShortcut(.space, modifiers: [])
-                    .disabled(report == nil || selected == nil || input != nil)
+                    .disabled(selectedEntry == nil || input != nil)
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
@@ -153,12 +164,13 @@ struct SpringCleaningSheet: View {
     }
 
     private func summary(_ report: CleaningReport) -> String {
-        let moves = report.entries.count { $0.proposed != nil }
+        let proposals = report.entries.count { $0.proposed != nil }
+        let kept = report.entries.count { $0.proposed != nil && keptInPlace.contains($0.pathBytes) }
         let unresolved = report.entries.count { [.missing, .uncertain, .unavailable].contains($0.status) }
         let skipped = report.entries.count { [.excluded, .unchecked].contains($0.status) }
         let drafts = draftsWithCustomers ? "Drafts under each customer." : "Drafts grouped together."
         let limit = report.limited ? " Scan limit reached. Some paths remained unchecked." : ""
-        return "\(moves) proposed locations · \(unresolved) unresolved · \(skipped) skipped. \(drafts)\(limit)"
+        return "\(proposals - kept) proposed locations · \(kept) kept in place · \(unresolved) unresolved · \(skipped) skipped. \(drafts)\(limit)"
     }
 
     private func preview(_ entry: CleaningReport.Entry) -> some View {
@@ -167,13 +179,21 @@ struct SpringCleaningSheet: View {
             Text(entry.path.joined(separator: "/")).textSelection(.enabled)
             if let size = entry.size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
             if let proposed = entry.proposed {
-                Text("Proposed location: \(proposed.joined(separator: "/"))").textSelection(.enabled)
+                Text(keptInPlace.contains(entry.pathBytes) ? "Kept in its original location." : "Proposed location: \(proposed.joined(separator: "/"))")
+                    .textSelection(.enabled)
             }
             Text(entry.reason).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func keepBinding(for entry: CleaningReport.Entry) -> Binding<Bool> {
+        Binding(get: { keptInPlace.contains(entry.pathBytes) }, set: { keep in
+            if keep { keptInPlace.insert(entry.pathBytes) }
+            else { keptInPlace.remove(entry.pathBytes) }
+        })
     }
 
     private func refine() {
@@ -236,13 +256,14 @@ private struct CleaningTree: View {
     let title: String
     let showProposal: Bool
     let entries: [CleaningReport.Entry]
+    let keptInPlace: Set<[Data]>
     @Binding var selected: Int?
     @State private var folder: [String] = []
 
     private var rows: [Row] {
         var result: [Data: Row] = [:]
         for (index, entry) in entries.enumerated() {
-            let path = showProposal ? entry.proposed ?? entry.path : entry.path
+            let path = showProposal && !keptInPlace.contains(entry.pathBytes) ? entry.proposed ?? entry.path : entry.path
             guard path.count > folder.count,
                   zip(path, folder).allSatisfy({ $0.utf8.elementsEqual($1.utf8) }) else { continue }
             let name = path[folder.count]
@@ -280,7 +301,8 @@ private struct CleaningTree: View {
                         if let index = row.entry {
                             let entry = entries[index]
                             if entry.status != .folder {
-                                Text(entry.status.label).font(.caption).foregroundStyle(.secondary)
+                                let kept = entry.proposed != nil && keptInPlace.contains(entry.pathBytes)
+                                Text(kept ? "Keep in place" : entry.status.label).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }

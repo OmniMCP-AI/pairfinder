@@ -52,8 +52,10 @@ signed records and editable files can suggest a client-handoff purpose.
 **Review and Remember…** opens the purpose editor for explicit approval.
 Browse the original and proposed trees independently. The review keeps signed
 and editable versions, marks draft archive candidates and leaves ambiguous
-files in place. It supports “Keep drafts under each customer” and “Group drafts
-together” as offline refinements. The proposed tree is a simulation. The review
+files in place. Select a proposed file and use **Keep selected file in place**
+to remove its move from the simulation. This choice survives the supported
+offline refinements, “Keep drafts under each customer” and “Group drafts
+together”. The proposed tree is a simulation. The review
 has no apply action and content Quick Look remains available in the file panes.
 Set `PAIRFINDER_CLEANING` to use a custom review adapter path.
 
