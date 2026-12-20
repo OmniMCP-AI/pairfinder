@@ -165,6 +165,20 @@ opens the selection there, and **Refresh** rereads tags after a Finder edit.
 current session. It preserves later changes to other tags and reports conflicts
 if the edited tag or item changed. The editor supports modern Finder tags.
 
+Open **Tag Collections…** in the toolbar to save a name, Finder tag, optional
+color and filename filter. Choose the folders to search, then save. **Refresh**
+reads current tags and lists matching original file paths. Each folder reports
+its own matches, unavailable volume or revoked access. **Revoke Access** and
+**Clear Collection Access** keep the rule and saved folder paths. To restore
+access, select the saved folder again. A replacement directory at the same path
+requires approval.
+
+Collection rules and folder approvals are stored in Application Support/
+PairFinder/Tag Collections. Results are held in memory. Scans check regular files
+and skip symbolic links and nested volumes. Each selected folder has a limit of
+20,000 entries, 500 matches and 32 levels of subfolders. Partial results are
+marked in the collection window.
+
 Use **New File** in the toolbar. From a row, choose **Rename**, **Copy to Other
 Pane**, or **Move to Other Pane**. The sheet shows the destination and allows
 skipping a collision or keeping both items. Select multiple rows to review a
@@ -317,6 +331,33 @@ a batch after the active item and check each result in the sheet. Restore preser
 file already at the destination. Set `PAIRFINDER_RECOVERY` to use a custom adapter path. See
 [Safe Delete and Recovery](../../docs/recovery.md) for setup and filesystem
 requirements.
+
+Select files or folders in one pane and choose **Cold Storage…**. Select an archive
+folder outside the selection, preferably on a separate disk. Review the included
+paths and choose **Create Verified Archive**. PairFinder checks the selection
+again and compares SHA-256 digests of the copied regular-file data before
+publishing a new version. Each version stores the original relative tree,
+including empty folders, with a verification manifest. Originals stay in place.
+PairFinder keeps every archive version until the user manages it outside the app.
+
+Choose **Search Catalog** to find archived paths and versions with the archive
+disk disconnected. PairFinder keeps the catalog under Application Support at
+`PairFinder/ArchiveCatalog`. To restore a selected file or folder tree, reconnect
+its archive at the recorded path, choose a destination folder, and use **Keep
+Both** or choose another folder if the name already exists. Missing verification
+data, inconsistent manifests and damaged selected files block restoration.
+
+Cold Storage requires UTF-8 names, trusted local paths and a destination
+filesystem with exclusive rename and an owner-only staging folder. Inherited
+macOS ACLs on the staging folder stop the copy before it writes file data.
+A selection containing links, special files,
+unreadable entries, or another mounted volume fails the preview. The copy
+preserves regular-file modification times and permissions and copies file
+extended attributes on macOS. Verification covers regular-file data bytes.
+Directory metadata and hard-link relationships are outside this format. An abrupt
+termination can leave a private staging folder at the destination. Set
+`PAIRFINDER_ARCHIVE` to use a custom adapter, or run
+`target/debug/pairfinder-archive --help`.
 
 Select one file in each pane and choose **Text Diff…** to read aligned lines with
 their original line numbers and line endings. The diff accepts UTF-8 regular

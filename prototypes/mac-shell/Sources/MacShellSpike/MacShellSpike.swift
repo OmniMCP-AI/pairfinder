@@ -168,6 +168,7 @@ struct MacShellSpike: App {
             ShellView().environmentObject(space).frame(minWidth: 700, minHeight: 400)
         }
         Window("Free Space", id: "free-space") { FreeSpaceView(model: space) }
+        Window("Tag Collections", id: "tag-collections") { TagCollectionsView() }
         WindowGroup("Disk Usage", for: DiskUsageRequest.self) { $request in
             if let request { DiskUsageWindow(request: request) }
         }
@@ -205,6 +206,7 @@ private struct ShellView: View {
     @State private var sshBrowserOpen = false
     @State private var smbConnectRequest: SMBConnectRequest?
     @State private var duplicateRequest: ExactDuplicatesRequest?
+    @State private var archiveRequest: ColdStorageRequest?
     @State private var textDiffRequest: TextDiffRequest?
     @State private var textDiffWorker = ListingWorker()
     @StateObject private var imageOverlay = ImageOverlayModel()
@@ -262,6 +264,7 @@ private struct ShellView: View {
             }
             .help("Scan disk usage in the active pane’s folder")
             Button("Workspaces") { workspacesOpen = true }
+            Button("Tag Collections…") { openWindow(id: "tag-collections") }
             Menu("Spring Cleaning") {
                 Button("Review Folder…") {
                     cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath)
@@ -295,6 +298,11 @@ private struct ShellView: View {
                                         initialName: Data("Untitled".utf8))
             }
             Button("Paste Files") { paste(into: activeModel) }
+            Button("Cold Storage…") {
+                let model = activeModel
+                archiveRequest = ColdStorageRequest(source: model.navigation.rawPath,
+                                                    names: model.selectedItems.map(\.rawName))
+            }
             Button("Text Diff…") {
                 guard let files = selectedFiles else { return }
                 textDiffRequest = TextDiffRequest(
@@ -346,6 +354,13 @@ private struct ShellView: View {
         }
         .sheet(item: $duplicateRequest) { request in
             ExactDuplicatesSheet(request: request)
+        }
+        .sheet(item: $archiveRequest) { request in
+            ColdStorageSheet(request: request) {
+                left.reload()
+                right.reload()
+                space.sample()
+            }
         }
         .sheet(isPresented: $compareOpen) {
             ComparisonSheet(

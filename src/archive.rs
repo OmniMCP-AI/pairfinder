@@ -1,0 +1,705 @@
+//! Verified, separately versioned file-tree copies and their local catalog.
+//! Use paths under the caller's control. The source is a live tree, never modified here.
+
+use crate::{candidate_path, CollisionPolicy};
+use rustix::fs::{self as at, Dir, FileType, Mode, OFlags, RenameFlags};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs::{self, File, Metadata};
+use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MANIFEST: &str = "manifest.json";
+const FORMAT: u32 = 1;
+const MAX_MANIFEST_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_ENTRIES: usize = 100_000;
+const MAX_DEPTH: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Contents {
+    Directory,
+    File { size: u64, sha256: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub path: PathBuf,
+    #[serde(flatten)]
+    pub contents: Contents,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Preview {
+    pub source: PathBuf,
+    pub destination: PathBuf,
+    pub entries: Vec<Entry>,
+    pub approval: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Archive {
+    pub id: String,
+    pub package: PathBuf,
+    pub source: PathBuf,
+    pub created_at: u64,
+    format: u32,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchMatch {
+    pub id: String,
+    pub package: PathBuf,
+    pub source: PathBuf,
+    pub created_at: u64,
+    #[serde(flatten)]
+    pub entry: Entry,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct SearchReport {
+    pub matches: Vec<SearchMatch>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case", tag = "status", content = "path")]
+pub enum RestoreOutcome {
+    Restored(PathBuf),
+    Conflict(PathBuf),
+}
+
+struct Directory {
+    path: PathBuf,
+    handle: File,
+    identity: (u64, u64),
+}
+
+impl Directory {
+    fn open(path: &Path) -> io::Result<Self> {
+        if !path.is_absolute() {
+            return Err(invalid("Choose an absolute folder path."));
+        }
+        let path = path.canonicalize()?;
+        let handle = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&path)?;
+        let identity = identity(&handle.metadata()?);
+        Ok(Self {
+            path,
+            handle,
+            identity,
+        })
+    }
+
+    fn recheck(&self) -> io::Result<()> {
+        if Self::open(&self.path)?.identity != self.identity {
+            return Err(io::Error::other(format!(
+                "Folder changed or was disconnected: {}",
+                self.path.display()
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn identity(metadata: &Metadata) -> (u64, u64) {
+    (metadata.dev(), metadata.ino())
+}
+
+fn stamp(metadata: &Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
+    (
+        metadata.dev(),
+        metadata.ino(),
+        metadata.len(),
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    )
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+fn valid_path(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_bytes();
+    !bytes.is_empty()
+        && bytes
+            .split(|byte| *byte == b'/')
+            .all(|part| !matches!(part, b"" | b"." | b"..") && !part.contains(&0))
+        && path.to_str().is_some()
+}
+
+fn leaf(path: &Path) -> io::Result<&OsStr> {
+    if !valid_path(path) || path.components().count() != 1 {
+        return Err(invalid(format!(
+            "Expected a single UTF-8 name: {}",
+            path.display()
+        )));
+    }
+    Ok(path.as_os_str())
+}
+
+// Compare directory identities as well as paths so case aliases and links do
+// not turn a selected folder or its ancestor into a valid destination.
+fn contains(parent: &Path, child: &Path) -> io::Result<bool> {
+    let parent = parent.canonicalize()?;
+    let child = child.canonicalize()?;
+    let parent_id = identity(&fs::metadata(&parent)?);
+    for ancestor in child.ancestors() {
+        if identity(&fs::metadata(ancestor)?) == parent_id {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn disjoint(left: &Path, right: &Path) -> io::Result<()> {
+    if contains(left, right)? || contains(right, left)? {
+        return Err(invalid(format!(
+            "Choose independent locations. {} overlaps {}.",
+            left.display(),
+            right.display()
+        )));
+    }
+    Ok(())
+}
+
+fn open_entry(parent: &File, name: &OsStr) -> io::Result<File> {
+    let stat = at::statat(parent, name, at::AtFlags::SYMLINK_NOFOLLOW)?;
+    let mut flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    match FileType::from_raw_mode(stat.st_mode) {
+        FileType::Directory => flags |= OFlags::DIRECTORY,
+        FileType::RegularFile => {}
+        _ => {
+            return Err(invalid(format!(
+                "Links and special files cannot be archived or restored: {}",
+                name.to_string_lossy()
+            )))
+        }
+    }
+    let file = File::from(at::openat(parent, name, flags, Mode::empty())?);
+    let metadata = file.metadata()?;
+    if !(metadata.is_dir() || metadata.is_file()) {
+        return Err(invalid("The entry changed while it was opened."));
+    }
+    Ok(file)
+}
+
+fn open_relative(root: &File, path: &Path) -> io::Result<File> {
+    if !valid_path(path) {
+        return Err(invalid("Invalid path in archive."));
+    }
+    let mut current = root.try_clone()?;
+    let device = current.metadata()?.dev();
+    for component in path.components() {
+        let Component::Normal(name) = component else {
+            return Err(invalid("Invalid path in archive."));
+        };
+        current = open_entry(&current, name)?;
+        if current.metadata()?.dev() != device {
+            return Err(invalid("An item crosses into another mounted volume."));
+        }
+    }
+    Ok(current)
+}
+
+fn hash(file: &mut File) -> io::Result<(u64, String)> {
+    let mut hash = Sha256::new();
+    let size = io::copy(file, &mut hash)?;
+    Ok((size, format!("{:x}", hash.finalize())))
+}
+
+fn scan(
+    parent: &File,
+    path: &Path,
+    name: &OsStr,
+    device: u64,
+    depth: usize,
+    entries: &mut BTreeMap<PathBuf, Contents>,
+) -> io::Result<()> {
+    if depth > MAX_DEPTH || entries.len() >= MAX_ENTRIES {
+        return Err(invalid(
+            "Selection exceeds 100,000 entries or 64 directory levels.",
+        ));
+    }
+    if !valid_path(path) {
+        return Err(invalid(format!(
+            "Archive paths must be UTF-8: {}",
+            path.display()
+        )));
+    }
+    let mut file = open_entry(parent, name)?;
+    let before = file.metadata()?;
+    if before.dev() != device {
+        return Err(invalid(format!(
+            "Selection crosses into another volume: {}",
+            path.display()
+        )));
+    }
+    if before.is_dir() {
+        entries.insert(path.to_path_buf(), Contents::Directory);
+        for child in Dir::read_from(&file)? {
+            let child = child?;
+            let name = OsStr::from_bytes(child.file_name().to_bytes());
+            if !matches!(name.as_bytes(), b"." | b"..") {
+                scan(&file, &path.join(name), name, device, depth + 1, entries)?;
+            }
+        }
+    } else {
+        let (size, sha256) = hash(&mut file)?;
+        entries.insert(path.to_path_buf(), Contents::File { size, sha256 });
+    }
+    if stamp(&file.metadata()?) != stamp(&before) {
+        return Err(io::Error::other(format!(
+            "Selection changed while reading {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn prepare(
+    source: &Directory,
+    destination: &Directory,
+    catalog: &Directory,
+    selected: &[PathBuf],
+) -> io::Result<Preview> {
+    if selected.is_empty() {
+        return Err(invalid("Select at least one file or folder."));
+    }
+    disjoint(&destination.path, &catalog.path)?;
+    let mut entries = BTreeMap::new();
+    for path in selected {
+        let name = leaf(path)?;
+        let item = source.path.join(path);
+        // Reject links before resolving the selection for overlap checks.
+        open_entry(&source.handle, name)?;
+        disjoint(&item, &destination.path)?;
+        disjoint(&item, &catalog.path)?;
+        if !entries.contains_key(path) {
+            scan(
+                &source.handle,
+                path,
+                name,
+                source.identity.0,
+                0,
+                &mut entries,
+            )?;
+        }
+    }
+    source.recheck()?;
+    destination.recheck()?;
+    catalog.recheck()?;
+    let entries: Vec<Entry> = entries
+        .into_iter()
+        .map(|(path, contents)| Entry { path, contents })
+        .collect();
+    let approval = serde_json::to_vec(&(
+        FORMAT,
+        &source.path,
+        source.identity,
+        &destination.path,
+        destination.identity,
+        &catalog.path,
+        catalog.identity,
+        &entries,
+    ))?;
+    if approval.len() as u64 > MAX_MANIFEST_BYTES / 2 {
+        return Err(invalid(
+            "The selection is too large for the archive catalog.",
+        ));
+    }
+    Ok(Preview {
+        source: source.path.clone(),
+        destination: destination.path.clone(),
+        entries,
+        approval: format!("{:x}", Sha256::digest(&approval)),
+    })
+}
+
+pub fn preview(
+    source: &Path,
+    destination: &Path,
+    catalog: &Path,
+    selected: &[PathBuf],
+) -> io::Result<Preview> {
+    prepare(
+        &Directory::open(source)?,
+        &Directory::open(destination)?,
+        &Directory::open(catalog)?,
+        selected,
+    )
+}
+
+pub fn create(
+    source: &Path,
+    destination: &Path,
+    catalog: &Path,
+    requested: &str,
+    selected: &[PathBuf],
+) -> io::Result<Archive> {
+    let source = Directory::open(source)?;
+    let destination = Directory::open(destination)?;
+    let catalog = Directory::open(catalog)?;
+    let preview = prepare(&source, &destination, &catalog, selected)?;
+    if preview.approval != requested {
+        return Err(invalid(
+            "The selection or destination changed. Review a new preview.",
+        ));
+    }
+    let stage = tempfile::Builder::new()
+        .prefix(".pairfinder-archive-")
+        .rand_bytes(16)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(&destination.path)?;
+    let staged = Directory::open(stage.path())?;
+    crate::recovery::private_directory_metadata(&staged.handle)?;
+    let stage_name = stage.path().file_name().unwrap();
+    let id = stage_name
+        .to_str()
+        .unwrap()
+        .trim_start_matches('.')
+        .to_owned();
+    let package = destination.path.join(&id);
+    let payload = stage.path().join("files");
+    fs::create_dir(&payload)?;
+    destination.recheck()?;
+    copy_entries(&source.handle, &preview.entries, &payload, Path::new(""))?;
+    File::open(&payload)?.sync_all()?;
+    if prepare(&source, &destination, &catalog, selected)?.approval != requested {
+        return Err(invalid(
+            "The selection or destination changed while copying. Review a new preview.",
+        ));
+    }
+    let archive = Archive {
+        id,
+        package,
+        source: preview.source,
+        entries: preview.entries,
+        format: FORMAT,
+        created_at: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+    };
+    let bytes = serde_json::to_vec(&archive)?;
+    let mut manifest = File::create_new(stage.path().join(MANIFEST))?;
+    manifest.write_all(&bytes)?;
+    manifest.sync_all()?;
+    staged.handle.sync_all()?;
+    let mut record = tempfile::NamedTempFile::new_in(&catalog.path)?;
+    record.write_all(&bytes)?;
+    record.as_file().sync_all()?;
+    destination.recheck()?;
+    catalog.recheck()?;
+    staged.recheck()?;
+    at::renameat_with(
+        &destination.handle,
+        stage_name,
+        &destination.handle,
+        &archive.id,
+        RenameFlags::NOREPLACE,
+    )?;
+    // Publish the offline record only after the destination copy is published.
+    let record_result = destination.handle.sync_all().and_then(|()| {
+        destination.recheck()?;
+        catalog.recheck()?;
+        record
+            .persist_noclobber(catalog.path.join(format!("{}.json", archive.id)))
+            .map_err(|error| error.error)?;
+        catalog.handle.sync_all()
+    });
+    record_result.map_err(|error| {
+        io::Error::other(format!(
+            "Check the archive at {}. Publication or catalog confirmation failed: {error}",
+            archive.package.display()
+        ))
+    })?;
+    Ok(archive)
+}
+
+fn copy_entries(root: &File, entries: &[Entry], target: &Path, prefix: &Path) -> io::Result<()> {
+    for entry in entries {
+        let relative = entry
+            .path
+            .strip_prefix(prefix)
+            .map_err(|_| invalid("Invalid subtree in archive."))?;
+        let output = if relative.as_os_str().is_empty() {
+            target.to_path_buf()
+        } else {
+            target.join(relative)
+        };
+        let mut input = open_relative(root, &entry.path)?;
+        let before = input.metadata()?;
+        match &entry.contents {
+            Contents::Directory if before.is_dir() => fs::create_dir(&output)?,
+            Contents::File { size, sha256 } if before.is_file() => {
+                let mut written = fs::OpenOptions::new()
+                    .write(true)
+                    .read(true)
+                    .create_new(true)
+                    .open(&output)?;
+                copy_data(&mut input, &mut written)?;
+                written.set_permissions(fs::Permissions::from_mode(before.mode() & 0o777))?;
+                written.set_times(fs::FileTimes::new().set_modified(before.modified()?))?;
+                written.sync_all()?;
+                let (copied_size, copied_hash) = hash(&mut File::open(&output)?)?;
+                if stamp(&input.metadata()?) != stamp(&before)
+                    || copied_size != *size
+                    || copied_hash != *sha256
+                {
+                    return Err(io::Error::other(format!(
+                        "Content verification failed for {}",
+                        entry.path.display()
+                    )));
+                }
+            }
+            _ => {
+                return Err(invalid(format!(
+                    "Entry type changed: {}",
+                    entry.path.display()
+                )))
+            }
+        }
+    }
+    for entry in entries
+        .iter()
+        .rev()
+        .filter(|entry| entry.contents == Contents::Directory)
+    {
+        let relative = entry.path.strip_prefix(prefix).unwrap();
+        let folder = if relative.as_os_str().is_empty() {
+            target.to_path_buf()
+        } else {
+            target.join(relative)
+        };
+        File::open(folder)?.sync_all()?;
+    }
+    Ok(())
+}
+
+fn copy_data(input: &mut File, output: &mut File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        if unsafe {
+            libc::fcopyfile(
+                input.as_raw_fd(),
+                output.as_raw_fd(),
+                std::ptr::null_mut(),
+                libc::COPYFILE_DATA | libc::COPYFILE_XATTR,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    io::copy(input, output)?;
+    Ok(())
+}
+
+fn valid_id(id: &str) -> bool {
+    id.strip_prefix("pairfinder-archive-")
+        .is_some_and(|suffix| {
+            suffix.len() == 16 && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+}
+
+fn load_archive(root: &File, name: &OsStr) -> io::Result<Archive> {
+    let file = open_entry(root, name)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
+        return Err(invalid("Invalid archive verification record."));
+    }
+    let archive: Archive =
+        serde_json::from_reader(file.take(MAX_MANIFEST_BYTES)).map_err(|error| {
+            invalid(format!(
+                "Missing or invalid archive verification data: {error}"
+            ))
+        })?;
+    if archive.format != FORMAT
+        || !valid_id(&archive.id)
+        || !archive.source.is_absolute()
+        || !archive.package.is_absolute()
+        || archive.package.file_name() != Some(OsStr::new(&archive.id))
+        || archive.entries.is_empty()
+        || archive.entries.len() > MAX_ENTRIES
+    {
+        return Err(invalid("Invalid archive verification record."));
+    }
+    let mut paths = BTreeMap::new();
+    for entry in &archive.entries {
+        if !valid_path(&entry.path)
+            || entry.path.components().count() > MAX_DEPTH + 1
+            || matches!(&entry.contents, Contents::File { sha256, .. }
+                if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            || entry.path.parent().is_some_and(|parent| {
+                !parent.as_os_str().is_empty() && paths.get(parent) != Some(&&Contents::Directory)
+            })
+            || paths.insert(entry.path.clone(), &entry.contents).is_some()
+        {
+            return Err(invalid(
+                "Invalid path or checksum in archive verification record.",
+            ));
+        }
+    }
+    Ok(archive)
+}
+
+pub fn search(catalog: &Path, query: &str) -> io::Result<SearchReport> {
+    let catalog = Directory::open(catalog)?;
+    let mut report = SearchReport::default();
+    let query = query.to_lowercase();
+    for child in Dir::read_from(&catalog.handle)? {
+        let child = child?;
+        let Some(name) = child.file_name().to_str().ok() else {
+            continue;
+        };
+        if !name.strip_suffix(".json").is_some_and(valid_id) {
+            continue;
+        }
+        match load_archive(&catalog.handle, OsStr::new(name)) {
+            Ok(archive) if name.strip_suffix(".json") == Some(archive.id.as_str()) => {
+                for entry in archive.entries {
+                    if archive
+                        .source
+                        .join(&entry.path)
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .contains(&query)
+                    {
+                        report.matches.push(SearchMatch {
+                            id: archive.id.clone(),
+                            package: archive.package.clone(),
+                            source: archive.source.clone(),
+                            created_at: archive.created_at,
+                            entry,
+                        });
+                    }
+                }
+            }
+            Ok(_) => report.errors.push(format!(
+                "{name}: catalog version does not match its filename."
+            )),
+            Err(error) => report.errors.push(format!("{name}: {error}")),
+        }
+    }
+    report.matches.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then(a.id.cmp(&b.id))
+            .then(a.entry.path.cmp(&b.entry.path))
+    });
+    Ok(report)
+}
+
+pub fn restore(
+    catalog: &Path,
+    id: &str,
+    item: &Path,
+    destination: &Path,
+    name: &Path,
+    policy: CollisionPolicy,
+) -> io::Result<RestoreOutcome> {
+    if !valid_id(id) || !valid_path(item) {
+        return Err(invalid("Invalid archive version or item."));
+    }
+    leaf(name)?;
+    let catalog = Directory::open(catalog)?;
+    let record = format!("{id}.json");
+    let archive = load_archive(&catalog.handle, OsStr::new(&record)).map_err(|error| {
+        invalid(format!(
+            "Local archive verification data unavailable: {error}"
+        ))
+    })?;
+    if archive.id != id {
+        return Err(invalid("Catalog version does not match its filename."));
+    }
+    let package = Directory::open(&archive.package).map_err(|error| {
+        io::Error::other(format!(
+            "Reconnect the archive at {}: {error}",
+            archive.package.display()
+        ))
+    })?;
+    let manifest = load_archive(&package.handle, OsStr::new(MANIFEST))
+        .map_err(|error| invalid(format!("Archive verification data unavailable: {error}")))?;
+    if manifest != archive {
+        return Err(invalid(
+            "Archive verification data does not match the local catalog.",
+        ));
+    }
+    let destination = Directory::open(destination)?;
+    disjoint(&package.path, &destination.path)?;
+    disjoint(&catalog.path, &destination.path)?;
+    let entries: Vec<Entry> = archive
+        .entries
+        .into_iter()
+        .filter(|entry| entry.path.starts_with(item))
+        .collect();
+    if entries.first().map(|entry| entry.path.as_path()) != Some(item) {
+        return Err(invalid("Item was not found in this archive version."));
+    }
+    if policy == CollisionPolicy::Skip {
+        match at::statat(&destination.handle, name, at::AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => return Ok(RestoreOutcome::Conflict(destination.path.join(name))),
+            Err(rustix::io::Errno::NOENT) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let stage = tempfile::Builder::new()
+        .prefix(".pairfinder-restore-")
+        .rand_bytes(16)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(&destination.path)?;
+    let stage_handle = Directory::open(stage.path())?;
+    crate::recovery::private_directory_metadata(&stage_handle.handle)?;
+    let staged = stage.path().join("item");
+    destination.recheck()?;
+    let payload = open_relative(&package.handle, Path::new("files"))?;
+    copy_entries(&payload, &entries, &staged, item)?;
+    package.recheck()?;
+    destination.recheck()?;
+    stage_handle.recheck()?;
+    for number in 1..=10_000 {
+        let candidate = candidate_path(name, number)?;
+        match at::renameat_with(
+            &stage_handle.handle,
+            "item",
+            &destination.handle,
+            &candidate,
+            RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => {
+                let path = destination.path.join(&candidate);
+                destination
+                    .handle
+                    .sync_all()
+                    .and_then(|()| destination.recheck())
+                    .map_err(|error| {
+                        io::Error::other(format!(
+                            "Check {0}. Restore publication could not be confirmed: {error}",
+                            path.display()
+                        ))
+                    })?;
+                return Ok(RestoreOutcome::Restored(path));
+            }
+            Err(rustix::io::Errno::EXIST) if policy == CollisionPolicy::Skip => {
+                return Ok(RestoreOutcome::Conflict(destination.path.join(candidate)));
+            }
+            Err(rustix::io::Errno::EXIST) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(invalid("No available restore name. Choose another name."))
+}

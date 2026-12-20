@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-public enum FinderTagColor: Int, CaseIterable, Sendable {
+public enum FinderTagColor: Int, CaseIterable, Codable, Sendable {
     case none = 0, gray, green, purple, blue, yellow, red, orange
 }
 
@@ -50,8 +50,12 @@ public enum FinderTags {
 
     public static func read(from file: URL) throws -> [FinderTag] {
         try withFile(file) { fd, _ in
-            try records(readAttribute(fd)).map(tag(from:))
+            try read(fromDescriptor: fd)
         }
+    }
+
+    static func read(fromDescriptor fd: Int32) throws -> [FinderTag] {
+        try records(readAttribute(fd)).map(tag(from:))
     }
 
     /// Returns only the change to the requested tag, for merge-aware undo.
