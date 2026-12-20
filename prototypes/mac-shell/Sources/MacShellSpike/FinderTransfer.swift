@@ -68,10 +68,7 @@ enum FinderTransfer {
         for url in urls {
             guard let path = path(for: url) else { throw Rejection.invalidURL }
             guard seen.insert(path).inserted else { continue }
-            let bytes = path.map(CChar.init(bitPattern:)) + [0]
-            var info = stat()
-            guard lstat(bytes, &info) == 0 else { throw Rejection.unsupportedItem }
-            switch info.st_mode & S_IFMT {
+            switch try fileType(at: path) {
             case S_IFDIR:
                 guard openFolder, urls.count == 1 else { throw Rejection.folder }
                 return .folder(path)
@@ -83,6 +80,17 @@ enum FinderTransfer {
             }
         }
         return .files(files)
+    }
+
+    static func isRegularFile(_ path: Data) -> Bool {
+        (try? fileType(at: path)) == S_IFREG
+    }
+
+    private static func fileType(at path: Data) throws -> mode_t {
+        let bytes = path.map(CChar.init(bitPattern:)) + [0]
+        var info = stat()
+        guard lstat(bytes, &info) == 0 else { throw Rejection.unsupportedItem }
+        return info.st_mode & S_IFMT
     }
 
     static func path(for url: URL) -> Data? {

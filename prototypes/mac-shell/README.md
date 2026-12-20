@@ -231,12 +231,15 @@ and skip symbolic links and nested volumes. Each selected folder has a limit of
 20,000 entries, 500 matches and 32 levels of subfolders. Partial results are
 marked in the collection window.
 
-Use **New File** or **New Folder** in the toolbar. From a row, choose **Rename**, **Copy to Other
-Pane**, or **Move to Other Pane**. The sheet shows the destination and allows
-skipping a collision or keeping both items. Select multiple rows to review a
-batch copy or move to the other pane. The batch lists each result, including
-failures. **Stop After Current** lets the active operation finish and leaves
-the remaining items untouched. Use **Recovery → Manual Change History** to undo
+In the toolbar’s **New** menu, choose **New File** or **New Folder** for one item,
+or **New Files…** or **New Folders…** to enter one name per row in the active pane.
+From a row, choose **Rename**, **Copy to Other Pane**, or **Move to Other Pane**.
+Select multiple regular files to edit their names with **Rename Files**. Leave a
+name alone to omit that file from the batch. You can also select multiple rows to
+copy or move them to the other pane. Choose **Skip** or **Keep Both** for collisions.
+The app runs the batch in order and lists each result, including failures.
+**Stop After Current** lets the active operation finish. Use
+**Recovery → Manual Change History** to undo each completed change, including
 recorded creations, regular-file copies, or same-volume regular-file moves and
 renames after restart. To undo a creation or copy, first choose a private
 Recovery folder on the same volume as the item to undo. Undo moves the unchanged
