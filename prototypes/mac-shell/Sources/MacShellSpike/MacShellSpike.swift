@@ -915,14 +915,14 @@ private struct ShellView: View {
     }
 
     private func paste(into model: PaneModel) {
-        receive(into: model, openFolder: false) { completion in
+        receive(into: model, mode: .copy) { completion in
             completion(FinderTransfer.read(from: .general))
         }
     }
 
     @discardableResult
     private func receive(
-        into model: PaneModel, openFolder: Bool,
+        into model: PaneModel, mode: FinderTransfer.DropMode,
         read: (@escaping ([URL]) -> Void) -> Void
     ) -> Bool {
         guard window?.attachedSheet == nil, fileTransfer == nil, incomingTransfer == nil else { return false }
@@ -932,7 +932,9 @@ private struct ShellView: View {
         let destinationTab = model.tabState.activeTabID
         read { urls in
             DispatchQueue.global(qos: .userInitiated).async {
-                let input = Result { try FinderTransfer.prepare(urls, openFolder: openFolder) }
+                let input = Result {
+                    try FinderTransfer.prepare(urls, openFolder: mode == .openSingleFolder, forMove: mode == .move)
+                }
                 DispatchQueue.main.async {
                     guard incomingTransfer == token else { return }
                     incomingTransfer = nil
@@ -945,7 +947,8 @@ private struct ShellView: View {
                         focus = target
                         model.open(rawPath: path)
                     case .success(.files(let files)):
-                        fileTransfer = FileTransfer(files: files, destination: destination)
+                        let kind: FileTransfer.Kind = mode == .move ? .move : .copy
+                        fileTransfer = FileTransfer(files: files, destination: destination, kind: kind)
                     case .failure(let error):
                         model.error = error.localizedDescription
                     }
@@ -1049,8 +1052,8 @@ private struct ShellView: View {
                     model.selection = [item.id]
                     model.activate(item)
                 },
-                onDrop: { urls in
-                    receive(into: model, openFolder: true) { $0(urls) }
+                onDrop: { urls, mode in
+                    receive(into: model, mode: mode) { $0(urls) }
                 },
                 buildMenu: { selected, menu, share in
                     itemMenu(selected, in: model, pane: pane, menu: menu, share: share)

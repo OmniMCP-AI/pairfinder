@@ -20,7 +20,7 @@ struct FileTransfer: Identifiable {
     var actions: [FileAction] {
         files.map {
             FileAction(kind: kind == .copy ? .copy : .move, source: $0.path,
-                       destinationFolder: destination, initialName: $0.name)
+                       destinationFolder: destination, initialName: $0.name, sourceIdentity: $0.moveIdentity)
         }
     }
 }

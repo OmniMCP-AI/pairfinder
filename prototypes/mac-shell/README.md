@@ -433,7 +433,11 @@ folder or multi-item selection. Dropping files or multiple items opens the same
 review sheet.
 Choose **Skip** or **Keep both** for conflicts, then **Copy** to start or **Cancel**
 to close the review. Use **Stop After Current** to leave the rest of a running
-batch untouched. A drop with a single folder opens it in the receiving pane.
+batch untouched. An unmodified drop with a single folder opens it in the
+receiving pane. Hold Option to review a copy, including for a single folder.
+Hold Command between PairFinder panes to review a move. The move checks that
+the source is still the item dropped and records successful moves for Undo.
+Transfers to and from other apps use copy.
 Incoming transfers enable **Record undo** by default. Turn it off to copy without
 adding items to Manual Change History. A folder copy preserves nested symlinks as
 links. A folder that contains a mounted volume or a special file fails as a single

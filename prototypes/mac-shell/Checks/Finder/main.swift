@@ -44,6 +44,15 @@ struct FinderChecks {
         precondition(pasteboard.writeObjects([file as NSURL, "text" as NSString]))
         precondition(FinderTransfer.readDrop(from: pasteboard).isEmpty)
 
+        precondition(FinderTransfer.dropMode(modifiers: [], operations: .copy, sourceIsPane: false) == .openSingleFolder)
+        precondition(FinderTransfer.dropMode(modifiers: .option, operations: .copy, sourceIsPane: false) == .copy)
+        precondition(FinderTransfer.dropMode(modifiers: .command, operations: .move, sourceIsPane: true) == .move)
+        precondition(FinderTransfer.dropMode(modifiers: .command, operations: .generic, sourceIsPane: true) == .move)
+        precondition(FinderTransfer.DropMode.move.operation(offered: .generic) == .generic)
+        precondition(FinderTransfer.dropMode(modifiers: .command, operations: .move, sourceIsPane: false) == nil)
+        precondition(FinderTransfer.dropMode(modifiers: .command, operations: .generic, sourceIsPane: false) == nil)
+        precondition(FinderTransfer.dropMode(modifiers: [.option, .command], operations: [.copy, .move], sourceIsPane: true) == nil)
+
         pasteboard.clearContents()
         precondition(pasteboard.writeObjects([destination as NSURL]))
         let folderDrop = FinderTransfer.readDrop(from: pasteboard)
@@ -91,7 +100,55 @@ struct FinderChecks {
         try await checkBatch(in: root, files: folders + files)
         try await checkCreateBatch(in: root)
         try await checkRenameBatch(in: root)
+        try await checkDropMove(in: root, source: file, bytes: sourceData)
         print("Finder transfer fixtures passed")
+    }
+
+    @MainActor
+    private static func checkDropMove(in root: URL, source: URL, bytes: Data) async throws {
+        let manager = FileManager.default
+        let receiving = root.appendingPathComponent("Move Destinations", isDirectory: true)
+        try manager.createDirectory(at: receiving, withIntermediateDirectories: false)
+        let worker = ListingWorker()
+        let journal = root.appendingPathComponent("Drop Journal", isDirectory: true)
+        let requested = path(receiving)
+        let destination = receiving.appendingPathComponent(source.lastPathComponent)
+        guard case .files(let selected) = try FinderTransfer.prepare([source], openFolder: false, forMove: true),
+              let item = selected.first, item.moveIdentity != nil,
+              let move = FileTransfer(files: selected, destination: requested, kind: .move).actions.first else {
+            preconditionFailure("A move drop should capture the original's identity")
+        }
+        precondition(move.sourceIdentity == item.moveIdentity)
+        precondition(!manager.fileExists(atPath: destination.path))
+        let beforeApproval = try Data(contentsOf: source)
+        precondition(beforeApproval == bytes)
+        let moved: FileActionResult = try await withCheckedThrowingContinuation { continuation in
+            move.submit(name: item.name, keepBoth: false, recordUndo: true, journal: journal, on: worker) {
+                continuation.resume(with: $0)
+            }
+        }
+        precondition(moved.status == "moved" && !manager.fileExists(atPath: source.path))
+        let afterApproval = try Data(contentsOf: destination)
+        precondition(afterApproval == bytes)
+        let history = try JSONDecoder().decode([ManualChange].self, from: await operation(["history"], journal: journal))
+        precondition(history.count == 1 && history[0].status == "ready")
+        _ = try await operation(["undo", history[0].id], journal: journal)
+        let restored = try Data(contentsOf: source)
+        precondition(restored == bytes && !manager.fileExists(atPath: destination.path))
+
+        let aside = root.appendingPathComponent("original from drop.txt")
+        try manager.moveItem(at: source, to: aside)
+        try Data("replacement".utf8).write(to: source)
+        do {
+            let _: FileActionResult = try await withCheckedThrowingContinuation { continuation in
+                move.submit(name: item.name, keepBoth: false, on: worker) { continuation.resume(with: $0) }
+            }
+            preconditionFailure("The move review must reject a changed source")
+        } catch {
+            precondition(error.localizedDescription.contains("missing or was replaced"))
+        }
+        let replacement = try Data(contentsOf: source)
+        precondition(replacement == Data("replacement".utf8) && !manager.fileExists(atPath: destination.path))
     }
 
     @MainActor

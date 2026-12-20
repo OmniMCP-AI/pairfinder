@@ -4,6 +4,7 @@ enum FinderTransfer {
     struct File: Sendable {
         let path: Data
         let name: Data
+        var moveIdentity: FileIdentity?
     }
 
     struct FileIdentity: Equatable, Sendable {
@@ -17,6 +18,15 @@ enum FinderTransfer {
     enum Input: Sendable {
         case folder(Data)
         case files([File])
+    }
+
+    enum DropMode: Equatable, Sendable {
+        case openSingleFolder, copy, move
+
+        func operation(offered: NSDragOperation) -> NSDragOperation {
+            guard self == .move else { return .copy }
+            return offered.contains(.move) ? .move : .generic
+        }
     }
 
     enum Rejection: LocalizedError {
@@ -47,20 +57,34 @@ enum FinderTransfer {
         return urls.count == items.count ? urls : []
     }
 
-    static func prepare(_ urls: [URL], openFolder: Bool) throws -> Input {
+    static func dropMode(modifiers: NSEvent.ModifierFlags, operations: NSDragOperation,
+                         sourceIsPane: Bool) -> DropMode? {
+        let command = modifiers.contains(.command)
+        let option = modifiers.contains(.option)
+        if command {
+            let offersMove = !operations.intersection([.move, .generic]).isEmpty
+            return !option && sourceIsPane && offersMove ? .move : nil
+        }
+        guard operations.contains(.copy) else { return nil }
+        return option ? .copy : .openSingleFolder
+    }
+
+    static func prepare(_ urls: [URL], openFolder: Bool, forMove: Bool = false) throws -> Input {
         guard !urls.isEmpty else { throw Rejection.invalidURL }
         var files: [File] = []
         var seen = Set<Data>()
         for url in urls {
             guard let path = path(for: url) else { throw Rejection.invalidURL }
             guard seen.insert(path).inserted else { continue }
-            switch try fileInfo(at: path).st_mode & S_IFMT {
+            let info = try fileInfo(at: path)
+            switch info.st_mode & S_IFMT {
             case S_IFDIR where openFolder && urls.count == 1:
                 return .folder(path)
             case S_IFREG, S_IFDIR:
                 guard let separator = path.lastIndex(of: 47), separator != path.index(before: path.endIndex)
                 else { throw Rejection.unsupportedItem }
-                files.append(File(path: path, name: Data(path[path.index(after: separator)...])))
+                files.append(File(path: path, name: Data(path[path.index(after: separator)...]),
+                                  moveIdentity: forMove ? identity(of: info) : nil))
             default:
                 throw Rejection.unsupportedItem
             }
@@ -72,9 +96,12 @@ enum FinderTransfer {
         guard let info = try? fileInfo(at: path) else { return nil }
         let kind = info.st_mode & S_IFMT
         guard kind == S_IFREG || kind == S_IFDIR else { return nil }
-        return FileIdentity(kind: kind, device: info.st_dev, inode: info.st_ino,
-                            birthSeconds: info.st_birthtimespec.tv_sec,
-                            birthNanoseconds: info.st_birthtimespec.tv_nsec)
+        return identity(of: info)
+    }
+
+    private static func identity(of info: stat) -> FileIdentity {
+        FileIdentity(kind: info.st_mode & S_IFMT, device: info.st_dev, inode: info.st_ino,
+                     birthSeconds: info.st_birthtimespec.tv_sec, birthNanoseconds: info.st_birthtimespec.tv_nsec)
     }
 
     static func usesCaseInsensitiveNames(at path: Data) -> Bool {

@@ -12,7 +12,7 @@ struct PaneTable: NSViewRepresentable {
     let onFocus: () -> Void
     let onSelect: (Set<Item.ID>) -> Void
     let onOpen: (Item) -> Void
-    let onDrop: ([URL]) -> Bool
+    let onDrop: ([URL], FinderTransfer.DropMode) -> Bool
     let buildMenu: ([Item], NSMenu, @escaping ([URL]) -> Void) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -42,7 +42,8 @@ struct PaneTable: NSViewRepresentable {
             return coordinator?.menu(for: event, in: table)
         }
         table.registerForDraggedTypes([.fileURL])
-        table.setDraggingSourceOperationMask(.copy, forLocal: true)
+        // NSTableView's legacy drag source can report Command as .generic.
+        table.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: true)
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
 
         let scroll = NSScrollView()
@@ -178,15 +179,22 @@ struct PaneTable: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
                        proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
-            guard info.draggingPasteboard.availableType(from: [.fileURL]) != nil else { return [] }
+            guard info.draggingPasteboard.availableType(from: [.fileURL]) != nil,
+                  let mode = dropMode(info) else { return [] }
             tableView.setDropRow(-1, dropOperation: .on)
-            return .copy
+            return mode.operation(offered: info.draggingSourceOperationMask)
         }
 
         func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
                        dropOperation: NSTableView.DropOperation) -> Bool {
             let urls = FinderTransfer.readDrop(from: info.draggingPasteboard)
-            return !urls.isEmpty && view.onDrop(urls)
+            guard !urls.isEmpty, let mode = dropMode(info) else { return false }
+            return view.onDrop(urls, mode)
+        }
+
+        private func dropMode(_ info: NSDraggingInfo) -> FinderTransfer.DropMode? {
+            FinderTransfer.dropMode(modifiers: NSEvent.modifierFlags, operations: info.draggingSourceOperationMask,
+                                    sourceIsPane: info.draggingSource is FileTable)
         }
     }
 
