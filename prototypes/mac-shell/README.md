@@ -52,7 +52,7 @@ creating storage; the prototype does not yet offer another storage location.
 When the current path is not UTF-8, the path field displays its bytes in
 hexadecimal; type a normal path there to navigate to another location.
 
-Choose **Spring Cleaning…** to open a read-only review of the active folder.
+Choose **Spring Cleaning → Review Folder…** to open a read-only review of the active folder.
 It checks filenames and metadata for up to 1,000 entries and six levels on the
 selected local volume. Set exclusions as relative paths, one per line, then
 choose **Review Folder**. Links, other volumes, excluded and unreadable entries,
@@ -70,6 +70,19 @@ offline refinements, “Keep drafts under each customer” and “Group drafts
 together”. The proposed tree is a simulation. The review
 has no apply action and content Quick Look remains available in the file panes.
 Set `PAIRFINDER_CLEANING` to use a custom review adapter path.
+
+After reviewing or refining the draft grouping, choose **Export Skill…**.
+Enter a shareable name such as `customer-draft-review` for the folder containing
+`SKILL.md`. The export includes the name, draft grouping, generic workflow,
+tool requirement and sample input. Folder paths, exclusions, per-file
+corrections and saved purposes stay local. Existing exports remain intact.
+
+To replay the skill, navigate to another folder and choose **Spring Cleaning →
+Open Skill…**. Open a `SKILL.md` from PairFinder and check the shown folder
+and grouping. Choose **Review Folder** to approve a fresh, read-only preview.
+The imported review uses the currently selected folder's filenames and
+metadata to infer purpose, with no saved-purpose lookup. PairFinder accepts its
+own version 1 definitions and uses the built-in review adapter for playback.
 
 Right-click a row to open it, choose a compatible macOS application for a file,
 reveal the item in Finder, or open the system share menu. The app chooser

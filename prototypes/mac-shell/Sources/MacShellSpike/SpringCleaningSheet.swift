@@ -1,13 +1,7 @@
+import AppKit
 import Foundation
 import PaneNavigation
 import SwiftUI
-
-struct SpringCleaningRequest: Identifiable {
-    let id = UUID()
-    let root: Data
-
-    var folder: String? { String(data: root, encoding: .utf8) }
-}
 
 private struct CleaningReport: Decodable {
     struct Entry: Decodable {
@@ -66,11 +60,17 @@ struct SpringCleaningSheet: View {
     @State private var exclusions = ""
     @State private var refinement = ""
     @State private var refinementError: String?
-    @State private var draftsWithCustomers = false
+    @State private var draftsWithCustomersOverride: Bool?
+    @State private var folderApproved = false
+    @State private var exportMessage: String?
     @State private var editingPurpose = false
     @State private var selected: Int?
     @State private var previewOpen = false
     @State private var keptInPlace = Set<[Data]>()
+
+    private var draftsWithCustomers: Bool {
+        draftsWithCustomersOverride ?? request.skill?.draftsWithCustomers ?? false
+    }
 
     private var selectedEntry: CleaningReport.Entry? {
         guard let report, let selected, report.entries.indices.contains(selected) else { return nil }
@@ -80,6 +80,14 @@ struct SpringCleaningSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Spring Cleaning").font(.headline)
+            if let skill = request.skill {
+                Text("Skill “\(skill.name)” · \(draftsWithCustomers ? "Drafts under each customer" : "Drafts grouped together")")
+                    .textSelection(.enabled)
+                if !folderApproved {
+                    Text("Select Review Folder to approve a read-only preview of the folder below.")
+                        .foregroundStyle(.secondary)
+                }
+            }
             Text(request.folder ?? "Folder with a non-UTF-8 path")
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -90,7 +98,10 @@ struct SpringCleaningSheet: View {
                 TextField("Exclude relative paths (one per line)", text: $exclusions, axis: .vertical)
                     .lineLimit(1...3)
                     .focused($input, equals: .exclusions)
-                Button("Review Folder", action: load)
+                Button("Review Folder") {
+                    folderApproved = true
+                    load()
+                }
             }
             if loading {
                 ProgressView("Reviewing folder…")
@@ -118,7 +129,10 @@ struct SpringCleaningSheet: View {
                 }
             }
             Spacer(minLength: 0)
+            if let exportMessage { Text(exportMessage).foregroundStyle(.secondary) }
             HStack {
+                Button("Export Skill…", action: exportSkill)
+                    .disabled(report == nil)
                 Spacer()
                 Button(previewOpen ? "Hide Preview" : "Preview") { previewOpen.toggle() }
                     .keyboardShortcut(.space, modifiers: [])
@@ -153,8 +167,10 @@ struct SpringCleaningSheet: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Suggested purpose: \(suggested)").textSelection(.enabled)
                 Spacer()
-                Button("Review and Remember…") { editingPurpose = true }
-                    .disabled(request.folder == nil || report.purposeError != nil)
+                if request.skill == nil {
+                    Button("Review and Remember…") { editingPurpose = true }
+                        .disabled(request.folder == nil || report.purposeError != nil)
+                }
             }
             let names = report.purposeEvidence.map { $0.joined(separator: "/") }.joined(separator: ", ")
             Text("Filename evidence: \(names)").font(.caption).lineLimit(2).textSelection(.enabled)
@@ -201,9 +217,9 @@ struct SpringCleaningSheet: View {
         let instruction = refinement.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         switch instruction {
         case "keep drafts under each customer":
-            draftsWithCustomers = true
+            draftsWithCustomersOverride = true
         case "group drafts together":
-            draftsWithCustomers = false
+            draftsWithCustomersOverride = false
         default:
             refinementError = "Try “Keep drafts under each customer” or “Group drafts together”."
             return
@@ -212,7 +228,36 @@ struct SpringCleaningSheet: View {
         load()
     }
 
+    private func exportSkill() {
+        let draftsWithCustomers = draftsWithCustomers
+        let panel = NSSavePanel()
+        panel.title = "Export Spring Cleaning Skill"
+        panel.prompt = "Export"
+        panel.nameFieldStringValue = request.skill?.name ?? "spring-cleaning-review"
+        panel.message = "Choose a shareable folder name with lowercase letters, digits and hyphens. PairFinder saves only the draft grouping and generic instructions."
+        panel.begin { response in
+            guard response == .OK, let folder = panel.url else { return }
+            do {
+                let skill = try SpringCleaningSkill(name: folder.lastPathComponent, draftsWithCustomers: draftsWithCustomers)
+                try skill.export(to: folder)
+                exportMessage = "Exported \(skill.name)/SKILL.md."
+            } catch {
+                exportMessage = error.localizedDescription
+            }
+        }
+    }
+
     private func load() {
+        let manager = FileManager.default
+        let storage = request.skill == nil
+            ? manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+                .appendingPathComponent("PairFinder").path
+            : nil
+        guard let arguments = request.reviewArguments(
+            folderApproved: folderApproved, draftsWithCustomers: draftsWithCustomersOverride,
+            exclusions: exclusions, purposeStorage: storage
+        ) else { return }
+
         loading = true
         report = nil
         error = nil
@@ -220,18 +265,10 @@ struct SpringCleaningSheet: View {
         selected = nil
         previewOpen = false
         input = nil
-        let manager = FileManager.default
+        exportMessage = nil
         let executable = ProcessInfo.processInfo.environment["PAIRFINDER_CLEANING"]
             ?? URL(fileURLWithPath: manager.currentDirectoryPath)
                 .appendingPathComponent("target/debug/pairfinder-cleaning").path
-        var arguments = [request.root]
-        if let base = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            arguments += [Data("--purpose-storage".utf8), Data(base.appendingPathComponent("PairFinder").path.utf8)]
-        }
-        for path in exclusions.split(whereSeparator: \.isNewline) {
-            arguments += [Data("--exclude".utf8), Data(path.utf8)]
-        }
-        if draftsWithCustomers { arguments.append(Data("--drafts-with-customers".utf8)) }
         worker.submit(executable: executable, arguments: arguments) { result in
             loading = false
             do {

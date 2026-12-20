@@ -263,8 +263,11 @@ private struct ShellView: View {
             }
             .help("Scan disk usage in the active pane’s folder")
             Button("Workspaces") { workspacesOpen = true }
-            Button("Spring Cleaning…") {
-                cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath)
+            Menu("Spring Cleaning") {
+                Button("Review Folder…") {
+                    cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath)
+                }
+                Button("Open Skill…", action: openCleaningSkill)
             }
             .help("Review the active folder using local filenames and metadata")
             Button("Compare") { compareOpen = true }
@@ -436,6 +439,28 @@ private struct ShellView: View {
         guard !items.isEmpty else { return }
         if !FinderTransfer.write(items.map(\.fileURL), to: .general) {
             model.error = "Unable to copy the selected files to the clipboard."
+        }
+    }
+
+    private func openCleaningSkill() {
+        let root = activeModel.navigation.rawPath
+        let panel = NSOpenPanel()
+        panel.title = "Open a Spring Cleaning Skill"
+        panel.message = "Choose a SKILL.md exported by PairFinder."
+        panel.prompt = "Open Skill"
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.resolvesAliases = false
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                let skill = try SpringCleaningSkill.load(from: url)
+                cleaningRequest = SpringCleaningRequest(root: root, skill: skill)
+            } catch {
+                let alert = NSAlert(error: error)
+                if let window { alert.beginSheetModal(for: window) }
+                else { alert.runModal() }
+            }
         }
     }
 
