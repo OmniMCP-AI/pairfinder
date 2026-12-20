@@ -30,6 +30,64 @@ final class DiskUsageHistoryTests: XCTestCase {
     }
 
     @MainActor
+    func testOnlyMatchingChildFoldersReceiveByteDeltas() async throws {
+        try withDefaults { defaults in
+            let history = DiskUsageHistory(defaults: defaults)
+            let date = Date(timeIntervalSince1970: 100)
+            let later = date.addingTimeInterval(10)
+            let volume = [1, 2, 3, 4]
+            let before = try summary(volume: volume, subtrees: [
+                subtree("changed", inode: 10, logical: 13, allocated: 4096),
+                subtree("unchanged", inode: 11, logical: 200),
+                subtree("missing", inode: 12, logical: 17),
+                subtree("replaced", inode: 13, logical: 23),
+                subtree("linked", inode: 14, logical: 29, linked: true),
+            ])
+            let after = try summary(volume: volume, subtrees: [
+                subtree("changed", inode: 10, logical: 41, allocated: 8192),
+                subtree("unchanged", inode: 11, logical: 200),
+                subtree("added", inode: 15, logical: 50),
+                subtree("replaced", inode: 16, logical: 40),
+                subtree("linked", inode: 14, logical: 90),
+            ])
+            XCTAssertEqual(history.observe(before, remember: true, startedAt: date,
+                                           revision: history.revision, at: date), .baselineSaved)
+            let reopened = DiskUsageHistory(defaults: defaults)
+            guard case .change(let change) = reopened.observe(after, remember: false,
+                                                               startedAt: later, revision: reopened.revision) else {
+                return XCTFail("Expected the two complete scans to compare.")
+            }
+            let rows = try XCTUnwrap(change.subtrees)
+            XCTAssertEqual(rows.map(\.name), ["added", "changed", "linked", "missing", "replaced"].map { Data($0.utf8) })
+            XCTAssertEqual(rows.map(\.result), [
+                .unavailable(.absentBefore),
+                .change(logical: .increased(28), allocated: .increased(4096)),
+                .unavailable(.hardLinks),
+                .unavailable(.absentNow),
+                .unavailable(.replaced),
+            ])
+            let anotherVolume = try summary(volume: [5, 6, 7, 8], subtrees: [])
+            XCTAssertNil(reopened.observe(anotherVolume, remember: false,
+                                          startedAt: later, revision: reopened.revision))
+        }
+    }
+
+    @MainActor
+    func testOlderBaselinesStillCompareTotalsWithoutSubtreeAttribution() async throws {
+        try withDefaults { defaults in
+            let history = DiskUsageHistory(defaults: defaults)
+            let date = Date(timeIntervalSince1970: 100)
+            XCTAssertEqual(history.observe(try summary(logical: 25), remember: true, startedAt: date,
+                                           revision: history.revision, at: date), .baselineSaved)
+            let latest = try summary(logical: 50, volume: [1, 2, 3, 4], subtrees: [])
+            let reopened = DiskUsageHistory(defaults: defaults)
+            XCTAssertEqual(reopened.observe(latest, remember: true, startedAt: date.addingTimeInterval(1),
+                                            revision: reopened.revision),
+                           .change(.init(previousDate: date, logical: .increased(25), allocated: .unchanged)))
+        }
+    }
+
+    @MainActor
     func testIncompleteAndDifferentRootsNeverReplaceAnEligibleSample() async throws {
         try withDefaults { defaults in
             let history = DiskUsageHistory(defaults: defaults)
@@ -98,16 +156,26 @@ final class DiskUsageHistoryTests: XCTestCase {
     }
 
     private func summary(status: String = "complete", logical: UInt64 = 100, allocated: UInt64 = 80,
-                         gaps: Int = 0, device: Int = 1, inode: Int? = 2, birth: Int = 3) throws -> DiskUsageSummary {
+                         gaps: Int = 0, device: Int = 1, inode: Int? = 2, birth: Int = 3,
+                         volume: [Int]? = nil, subtrees: [[String: Any]]? = nil) throws -> DiskUsageSummary {
         var payload: [String: Any] = ["status": status, "totals": [
             "logical_bytes": logical, "allocated_bytes": allocated, "files": 1, "entries": 1, "gaps": gaps,
         ]]
         if let inode {
-            payload["local_root"] = ["device": device, "inode": inode, "birth_seconds": birth, "birth_nanoseconds": 4]
+            var root: [String: Any] = ["device": device, "inode": inode, "birth_seconds": birth, "birth_nanoseconds": 4]
+            root["volume"] = volume
+            payload["local_root"] = root
         }
+        payload["subtrees"] = subtrees
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return try decoder.decode(DiskUsageSummary.self, from: JSONSerialization.data(withJSONObject: payload))
+    }
+
+    private func subtree(_ name: String, inode: Int, logical: Int, allocated: Int = 0,
+                         linked: Bool = false) -> [String: Any] {
+        ["name": Array(name.utf8), "logical": logical, "allocated": allocated, "has_hard_links": linked,
+         "identity": ["device": 1, "inode": inode, "birth_seconds": 3, "birth_nanoseconds": 4]]
     }
 }
 
