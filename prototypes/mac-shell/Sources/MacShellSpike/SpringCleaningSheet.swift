@@ -13,6 +13,11 @@ struct SpringCleaningSheet: View {
     var onReview: () -> Void = {}
 
     private enum Input { case exclusions, refinement }
+    private struct RefinementConsent: Identifiable {
+        let id = UUID()
+        let prompt: String
+    }
+
     @Environment(\.dismiss) private var dismiss
     @FocusState private var input: Input?
     @State private var report: CleaningReport?
@@ -21,6 +26,8 @@ struct SpringCleaningSheet: View {
     @State private var exclusions = ""
     @State private var refinement = ""
     @State private var refinementError: String?
+    @State private var refinementConsent: RefinementConsent?
+    @State private var refinementTask: Task<Void, Never>?
     @State private var draftsWithCustomersOverride: Bool?
     @State private var correctionVisit = UUID()
     @State private var preferenceScope: Data?
@@ -87,7 +94,7 @@ struct SpringCleaningSheet: View {
                  : "Scans local names and metadata up to 1,000 entries and 6 levels. Space previews the selected original.")
                 .foregroundStyle(.secondary)
             HStack {
-                TextField("Exclude relative paths (one per line)", text: $exclusions, axis: .vertical)
+                TextField("Exclude relative paths (one per line)", text: exclusionInput, axis: .vertical)
                     .lineLimit(1...3)
                     .focused($input, equals: .exclusions)
                 Button("Review Folder") {
@@ -104,10 +111,20 @@ struct SpringCleaningSheet: View {
             } else if let report {
                 purpose(report)
                 HStack {
-                    TextField("Try “Keep drafts under each customer”", text: $refinement)
+                    TextField("Try “Keep drafts under each customer”", text: refinementInput)
                         .focused($input, equals: .refinement)
                         .onSubmit(refine)
                     Button("Refine", action: refine).disabled(refinement.isEmpty)
+                    Button("Refine with Ollama…") {
+                        refinementConsent = RefinementConsent(prompt: refinement.trimmingCharacters(in: .whitespacesAndNewlines))
+                    }
+                    .disabled(refinement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || refinementTask != nil)
+                }
+                if refinementTask != nil {
+                    HStack {
+                        ProgressView("Waiting for Ollama…").controlSize(.small)
+                        Button("Cancel Refinement", action: cancelModelRefinement)
+                    }
                 }
                 if let refinementError { Text(refinementError).foregroundStyle(.secondary) }
                 groupingPreference
@@ -129,9 +146,15 @@ struct SpringCleaningSheet: View {
                 Button("Export Skill…", action: exportSkill)
                     .disabled(report == nil)
                 if request.skill == nil {
-                    Button("Folder Memory…") { editingPurpose = true }
+                    Button("Folder Memory…") {
+                        cancelModelRefinement()
+                        editingPurpose = true
+                    }
                         .disabled(batchRunning || loading || request.folder == nil)
-                    Button("Spring Cleaning Preferences…") { groupingPreferencesOpen = true }
+                    Button("Spring Cleaning Preferences…") {
+                        cancelModelRefinement()
+                        groupingPreferencesOpen = true
+                    }
                         .disabled(batchRunning || loading)
                 }
                 if space != nil, request.skill == nil {
@@ -150,7 +173,10 @@ struct SpringCleaningSheet: View {
                 if batchRunning {
                     Button("Stop") { stopBatch() }
                 } else {
-                    Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Close") {
+                        cancelModelRefinement()
+                        dismiss()
+                    }.keyboardShortcut(.cancelAction)
                     if request.skill == nil {
                         Button("Review Changes…") { reviewChanges() }
                             .disabled(approvalPipe == nil || !hasProposedChanges)
@@ -165,15 +191,16 @@ struct SpringCleaningSheet: View {
             previewedEntry = nil
             archiveMessage = nil
         }
-        .onChange(of: exclusions) { _ in
-            cancelReview()
-            loading = false
-            report = nil
-            selected = nil
-            error = nil
-        }
+        .onChange(of: request.id) { _ in cancelModelRefinement() }
         .interactiveDismissDisabled(batchRunning)
         .onDisappear { cancelReview() }
+        .sheet(item: $refinementConsent) { consent in
+            OllamaConsentSheet(title: "Send Refinement to Ollama", prompt: consent.prompt, sendTitle: "Send Refinement") { model in
+                guard refinementConsent?.id == consent.id else { return }
+                refinementConsent = nil
+                refineWithModel(consent.prompt, model: model)
+            }
+        }
         .sheet(item: $approval, onDismiss: approvalSheetClosed) { review in
             CleaningPlanSheet(review: review, destinationPreview: $destinationPreview, checkingDestinations: $checkingDestinations,
                 reviewDestinations: { moves in reviewDestinations(review, moves: moves) },
@@ -237,6 +264,7 @@ struct SpringCleaningSheet: View {
                 Text("Remember this draft grouping for this folder and its subfolders?")
                     .foregroundStyle(.secondary)
                 Button("Remember") {
+                    cancelModelRefinement()
                     groupingPreferences.remember(groupingOffer, in: scope, visit: correctionVisit)
                     savedGrouping = groupingPreferences.preference(for: scope)
                     if savedGrouping?.grouping == groupingOffer { draftsWithCustomersOverride = nil }
@@ -300,7 +328,10 @@ struct SpringCleaningSheet: View {
                 Text("Suggested purpose: \(suggested)").textSelection(.enabled)
                 Spacer()
                 if request.skill == nil {
-                    Button("Review and Remember…") { editingPurpose = true }
+                    Button("Review and Remember…") {
+                        cancelModelRefinement()
+                        editingPurpose = true
+                    }
                         .disabled(request.folder == nil || report.purposeError != nil)
                 }
             }
@@ -390,6 +421,7 @@ struct SpringCleaningSheet: View {
     }
 
     private func editFolder(_ report: CleaningReport) {
+        cancelModelRefinement()
         let revision = draftRevision
         let id = reviewID
         let prefix = proposedFolder
@@ -402,6 +434,7 @@ struct SpringCleaningSheet: View {
 
     private func editSelectedDestination(_ report: CleaningReport, _ projection: CleaningDraft.Projection) {
         guard let entry = selectedEntry, let path = projection.destination(for: entry), let name = path.last else { return }
+        cancelModelRefinement()
         let revision = draftRevision
         let id = reviewID
         draftEditor = CleaningDraftEditor.Request(title: "Edit Proposed Destination", folder: path.dropLast().joined(separator: "/"),
@@ -412,6 +445,7 @@ struct SpringCleaningSheet: View {
     }
 
     private func updateDraft(_ change: () throws -> Void) {
+        cancelModelRefinement()
         draftError = nil
         do {
             try change()
@@ -463,18 +497,76 @@ struct SpringCleaningSheet: View {
         })
     }
 
+    private var exclusionInput: Binding<String> {
+        Binding(get: { exclusions }, set: { text in
+            guard text != exclusions else { return }
+            exclusions = text
+            cancelReview()
+            loading = false
+            report = nil
+            selected = nil
+            error = nil
+        })
+    }
+
+    private var refinementInput: Binding<String> {
+        Binding(get: { refinement }, set: { text in
+            guard text != refinement else { return }
+            cancelModelRefinement()
+            refinementError = nil
+            refinement = text
+        })
+    }
+
     private func refine() {
+        cancelModelRefinement()
         let instruction = refinement.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-        let grouping: DraftGrouping
         switch instruction {
         case "keep drafts under each customer":
-            grouping = .customer
+            previewGrouping(.customer)
         case "group drafts together":
-            grouping = .together
+            previewGrouping(.together)
         default:
             refinementError = "Try “Keep drafts under each customer” or “Group drafts together”."
-            return
         }
+    }
+
+    private func refineWithModel(_ prompt: String, model: String) {
+        guard report != nil, !loading, !batchRunning, approval == nil, refinementTask == nil else { return }
+        let id = reviewID
+        refinementError = nil
+        refinementTask = Task { @MainActor in
+            do {
+                let withCustomers = try await LocalQuestionModel.draftsWithCustomers(refinement: prompt, model: model)
+                guard id == reviewID, !Task.isCancelled else { return }
+                refinementTask = nil
+                previewGrouping(withCustomers ? .customer : .together)
+            } catch {
+                guard id == reviewID, !Task.isCancelled else { return }
+                refinementTask = nil
+                switch error {
+                case LocalQuestionModel.Failure.invalidInput:
+                    refinementError = "Use up to 1,024 bytes of text and the name of an installed local model."
+                case LocalQuestionModel.Failure.unsupported:
+                    refinementError = "Ollama could not choose a supported draft grouping."
+                case LocalQuestionModel.Failure.invalidReply:
+                    refinementError = "Ollama returned an invalid draft grouping."
+                case LocalQuestionModel.Failure.unavailable:
+                    refinementError = "Ollama is unavailable at 127.0.0.1:11434. The two offline refinements are still available."
+                default:
+                    refinementError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func cancelModelRefinement() {
+        refinementConsent = nil
+        refinementTask?.cancel()
+        refinementTask = nil
+    }
+
+    private func previewGrouping(_ grouping: DraftGrouping) {
         refinement = ""
         refinementError = nil
         guard grouping.draftsWithCustomers != draftsWithCustomers else { return }
@@ -518,11 +610,13 @@ struct SpringCleaningSheet: View {
         guard let report, let plan = report.plan, approvalPipe != nil else { return }
         let projection = draft.project(root: request.root, report: report)
         guard !projection.blocked, !projection.moves.isEmpty || !projection.tags.isEmpty else { return }
+        cancelModelRefinement()
         approval = CleaningApproval(id: reviewID, root: plan.rootDisplay, moves: projection.moves, tags: projection.tags,
                                     revisedMoves: projection.revisedMoves, draftRevision: draftRevision)
     }
 
     private func reviewArchive(_ source: CleaningPreviewSource, at index: Int) {
+        cancelModelRefinement()
         let id = reviewID
         archiveMessage = nil
         checkingArchiveSource = true
@@ -592,6 +686,7 @@ struct SpringCleaningSheet: View {
     }
 
     private func cancelReview() {
+        cancelModelRefinement()
         if let pipe = approvalPipe { try? pipe.fileHandleForWriting.close() }
         approvalPipe = nil
         approval = nil
