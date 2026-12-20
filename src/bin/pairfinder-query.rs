@@ -85,6 +85,7 @@ fn session(root: &std::path::Path, scope: &str, out: &mut impl io::Write) -> io:
     #[derive(Deserialize)]
     struct Location {
         path: Vec<u8>,
+        page: Option<usize>,
         line: usize,
         revision: String,
     }
@@ -133,7 +134,12 @@ fn session(root: &std::path::Path, scope: &str, out: &mut impl io::Write) -> io:
                 let path = Path::new(OsStr::from_bytes(&citation.path));
                 reply(
                     out,
-                    source_index.passage(path, citation.line, &citation.revision),
+                    source_index.cited_passage(
+                        path,
+                        citation.page,
+                        citation.line,
+                        &citation.revision,
+                    ),
                 )?;
             }
         }

@@ -12,6 +12,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+#[cfg(target_os = "macos")]
+mod pdf;
+
 pub const MAX_QUESTION_BYTES: usize = 512;
 
 const MAX_SOURCES: usize = 128;
@@ -23,6 +26,8 @@ const MAX_ISSUES: usize = 8;
 #[derive(Debug, Serialize)]
 pub struct Citation {
     pub path: Vec<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<usize>,
     pub line: usize,
     pub text: String,
     pub revision: String,
@@ -41,6 +46,7 @@ pub struct Answer {
     pub conflicts: Vec<Conflict>,
     pub conflicts_limited: bool,
     pub read: usize,
+    pub partial: usize,
     pub unreadable: usize,
     pub skipped: usize,
     pub limited: bool,
@@ -56,6 +62,8 @@ pub struct Conflict {
 
 #[derive(Debug, Serialize)]
 pub struct Passage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<usize>,
     pub line: usize,
     pub first_line: usize,
     pub lines: Vec<String>,
@@ -82,8 +90,22 @@ pub struct SourceIndex<'a> {
 
 struct IndexedSource {
     stat: Stat,
+    revision: String,
+    sections: Vec<Section>,
+    issue: Option<String>,
+}
+
+struct Section {
+    page: Option<usize>,
     text: String,
     lower: String,
+}
+
+impl Section {
+    fn new(page: Option<usize>, text: String) -> Self {
+        let lower = text.to_lowercase();
+        Self { page, text, lower }
+    }
 }
 
 impl<'a> SourceIndex<'a> {
@@ -155,7 +177,17 @@ impl<'a> SourceIndex<'a> {
     }
 
     pub fn passage(&mut self, path: &Path, line: usize, revision: &str) -> io::Result<Passage> {
-        let result = read_passage(self.root, self.scope, path, line, Some(revision));
+        self.cited_passage(path, None, line, revision)
+    }
+
+    pub fn cited_passage(
+        &mut self,
+        path: &Path,
+        page: Option<usize>,
+        line: usize,
+        revision: &str,
+    ) -> io::Result<Passage> {
+        let result = read_passage(self.root, self.scope, path, page, line, Some(revision));
         if result.is_err() {
             self.files.remove(path);
             if check_scope(self.root, self.scope).is_err() {
@@ -168,13 +200,14 @@ impl<'a> SourceIndex<'a> {
 
 /// Open a citation again under the same scope and return numbered surrounding lines.
 pub fn passage(root: &Path, scope: &str, relative: &Path, line: usize) -> io::Result<Passage> {
-    read_passage(root, scope, relative, line, None)
+    read_passage(root, scope, relative, None, line, None)
 }
 
 fn read_passage(
     root: &Path,
     scope: &str,
     relative: &Path,
+    page: Option<usize>,
     line: usize,
     revision: Option<&str>,
 ) -> io::Result<Passage> {
@@ -182,15 +215,32 @@ fn read_passage(
         return Err(invalid("Choose a cited line in an authorized text source."));
     }
     let (directory, name, stat) = resolve_source(root, scope, relative)?;
-    if revision.is_some_and(|revision| revision != source_revision(&stat)) {
-        return Err(invalid(
-            "The cited source changed. Ask again for current evidence.",
-        ));
+    let format = SourceFormat::from_path(relative).ok_or_else(|| invalid("Unsupported source."))?;
+    let requires_page = format != SourceFormat::Text;
+    if page.is_some() != requires_page || page == Some(0) {
+        return Err(invalid("Choose the original cited location."));
+    }
+    let changed = || invalid("The cited source changed. Ask again for current evidence.");
+    if format == SourceFormat::Text && revision.is_some_and(|rev| rev != source_revision(&stat)) {
+        return Err(changed());
     }
     let file = open_source(&directory, name, &stat).map_err(io::Error::other)?;
-    let text = read_source(&directory, name, &stat, file).map_err(io::Error::other)?;
+    let source = read_source(&directory, name, stat, file, format).map_err(io::Error::other)?;
+    if revision.is_some_and(|rev| rev != source.revision) {
+        return Err(changed());
+    }
+    let Some(section) = source
+        .sections
+        .into_iter()
+        .find(|section| section.page == page)
+    else {
+        return Err(invalid(
+            "The cited page is unavailable. Ask again for current evidence.",
+        ));
+    };
     let first_line = line.saturating_sub(2).max(1);
-    let lines: Vec<_> = text
+    let lines: Vec<_> = section
+        .text
         .lines()
         .skip(first_line - 1)
         .take(line - first_line + 3)
@@ -204,6 +254,7 @@ fn read_passage(
     recheck_source(root, scope, relative, &stat)?;
     check_scope(root, scope)?;
     Ok(Passage {
+        page,
         line,
         first_line,
         lines,
@@ -250,7 +301,7 @@ fn resolve_source<'a>(
             depth += 1;
             continue;
         }
-        if !supported(Path::new(name))
+        if SourceFormat::from_path(Path::new(name)).is_none()
             || FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
         {
             break;
@@ -367,9 +418,13 @@ impl Scanner<'_> {
             FileType::Directory if depth < MAX_DEPTH => {
                 self.visit(child_directory(directory, name, &stat)?, path, depth + 1);
             }
-            FileType::RegularFile if supported(path) => {
+            FileType::RegularFile => {
+                let Some(format) = SourceFormat::from_path(path) else {
+                    self.answer.skipped += 1;
+                    return Ok(());
+                };
                 let size = stat.st_size.max(0) as u64;
-                let readable_size = if size <= MAX_FILE_BYTES as u64 {
+                let readable_size = if size <= format.bytes_limit() as u64 {
                     size
                 } else {
                     0
@@ -394,13 +449,15 @@ impl Scanner<'_> {
                     {
                         return Ok(cached);
                     }
-                    let text = read_source(&parent, name, &stat, file)?;
-                    let lower = text.to_lowercase();
-                    Ok(IndexedSource { stat, text, lower })
+                    read_source(&parent, name, stat, file, format)
                 });
                 match source {
                     Ok(source) => {
                         self.answer.read += 1;
+                        if let Some(reason) = &source.issue {
+                            self.answer.partial += 1;
+                            self.record_issue(path, reason.clone());
+                        }
                         self.collect(path, &source);
                         self.files.insert(path.to_owned(), source);
                     }
@@ -414,6 +471,10 @@ impl Scanner<'_> {
 
     fn issue(&mut self, path: &Path, reason: String) {
         self.answer.unreadable += 1;
+        self.record_issue(path, reason);
+    }
+
+    fn record_issue(&mut self, path: &Path, reason: String) {
         if self.answer.issues.len() < MAX_ISSUES {
             self.answer.issues.push(SourceIssue {
                 path: path_bytes(path),
@@ -423,8 +484,16 @@ impl Scanner<'_> {
     }
 
     fn collect(&mut self, path: &Path, source: &IndexedSource) {
-        let mut best: Option<(Relevance, usize, &str)> = None;
-        for (index, (text, lower)) in source.text.lines().zip(source.lower.lines()).enumerate() {
+        let mut best = None;
+        let lines = source.sections.iter().flat_map(|section| {
+            section
+                .text
+                .lines()
+                .zip(section.lower.lines())
+                .enumerate()
+                .map(move |(index, (text, lower))| ((section.page, index + 1), text, lower))
+        });
+        for (location, text, lower) in lines {
             let matched: BTreeSet<_> = words(lower)
                 .filter(|word| self.terms.contains(word))
                 .collect();
@@ -444,16 +513,16 @@ impl Scanner<'_> {
                 has_field: field.is_some(),
             };
             if relevance.adds_information && relevance.matched == self.terms.len() {
-                self.record_field(path, index + 1, text, lower, &source.stat);
+                self.record_field(path, location, text, lower, &source.revision);
             }
             if best
                 .as_ref()
                 .is_none_or(|(previous, _, _)| relevance > *previous)
             {
-                best = Some((relevance, index + 1, text));
+                best = Some((relevance, location, text));
             }
         }
-        let Some((relevance, line, text)) = best else {
+        let Some((relevance, (page, line), text)) = best else {
             return;
         };
         self.matching_sources.push((path.to_owned(), source.stat));
@@ -470,9 +539,10 @@ impl Scanner<'_> {
                     relevance,
                     citation: Citation {
                         path: path.to_vec(),
+                        page,
                         line,
                         text: text.to_owned(),
-                        revision: source_revision(&source.stat),
+                        revision: source.revision.clone(),
                     },
                 },
             );
@@ -480,7 +550,14 @@ impl Scanner<'_> {
         }
     }
 
-    fn record_field(&mut self, path: &Path, line: usize, text: &str, lower: &str, stat: &Stat) {
+    fn record_field(
+        &mut self,
+        path: &Path,
+        (page, line): (Option<usize>, usize),
+        text: &str,
+        lower: &str,
+        revision: &str,
+    ) {
         let lower = lower.trim_start_matches([' ', '\t', '-', '*']);
         let Some((field, value)) = split_field(lower) else {
             return;
@@ -498,9 +575,10 @@ impl Scanner<'_> {
         let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
         let citation = || Citation {
             path: path_bytes(path),
+            page,
             line,
             text: text.to_owned(),
-            revision: source_revision(stat),
+            revision: revision.to_owned(),
         };
         if let Some(previous) = self.fields.get_mut(&field) {
             if previous.disagreement.is_none()
@@ -548,17 +626,66 @@ fn open_source(directory: &Dir, name: &OsStr, expected: &Stat) -> Result<File, S
 fn read_source(
     directory: &Dir,
     name: &OsStr,
-    expected: &Stat,
+    stat: Stat,
     file: File,
-) -> Result<String, String> {
-    let metadata = file.metadata().map_err(read_error)?;
-    let text = read_open_text(file, &metadata, &AtomicBool::new(false))?;
+    format: SourceFormat,
+) -> Result<IndexedSource, String> {
+    if !same_file_state(&stat, &fs::fstat(&file).map_err(read_error)?) {
+        return Err("Source changed before reading.".into());
+    }
+    let revision = source_revision(&stat);
+    let source = match format {
+        SourceFormat::Text => {
+            let metadata = file.metadata().map_err(read_error)?;
+            let text = read_open_text(file, &metadata, &AtomicBool::new(false))?;
+            IndexedSource {
+                stat,
+                revision,
+                sections: vec![Section::new(None, text)],
+                issue: None,
+            }
+        }
+        #[cfg(target_os = "macos")]
+        SourceFormat::Pdf => {
+            use sha2::{Digest, Sha256};
+            use std::io::Read;
+
+            let size = stat.st_size.max(0) as usize;
+            if size > pdf::MAX_PDF_BYTES {
+                return Err(format!(
+                    "PDF exceeds the {}-byte limit.",
+                    pdf::MAX_PDF_BYTES
+                ));
+            }
+            let mut bytes = Vec::with_capacity(size);
+            (&file)
+                .take(size as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(read_error)?;
+            if bytes.len() != size
+                || !same_file_state(&stat, &fs::fstat(&file).map_err(read_error)?)
+            {
+                return Err("Source changed while reading.".into());
+            }
+            let extracted = pdf::extract(&bytes)?;
+            IndexedSource {
+                stat,
+                revision: format!("{revision}:{:x}", Sha256::digest(&bytes)),
+                sections: extracted
+                    .pages
+                    .into_iter()
+                    .map(|(page, text)| Section::new(Some(page), text))
+                    .collect(),
+                issue: extracted.issue,
+            }
+        }
+    };
     let parent = directory.fd().map_err(read_error)?;
     let current = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(read_error)?;
-    if !same_file_state(expected, &current) {
+    if !same_file_state(&stat, &current) {
         return Err("Source changed while reading.".into());
     }
-    Ok(text)
+    Ok(source)
 }
 
 fn read_error(error: impl std::fmt::Display) -> String {
@@ -601,12 +728,33 @@ fn path_bytes(path: &Path) -> Vec<u8> {
     path.as_os_str().as_bytes().to_vec()
 }
 
-fn supported(path: &Path) -> bool {
-    path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceFormat {
+    Text,
+    #[cfg(target_os = "macos")]
+    Pdf,
+}
+
+impl SourceFormat {
+    fn from_path(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?;
+        #[cfg(target_os = "macos")]
+        if ext.eq_ignore_ascii_case("pdf") {
+            return Some(Self::Pdf);
+        }
         ["md", "markdown", "txt"]
             .iter()
             .any(|allowed| ext.eq_ignore_ascii_case(allowed))
-    })
+            .then_some(Self::Text)
+    }
+
+    fn bytes_limit(self) -> usize {
+        match self {
+            Self::Text => MAX_FILE_BYTES,
+            #[cfg(target_os = "macos")]
+            Self::Pdf => pdf::MAX_PDF_BYTES,
+        }
+    }
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {

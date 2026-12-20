@@ -73,7 +73,7 @@ pub(crate) const MAX_FILE_BYTES: usize = 512 * 1024;
 #[cfg(unix)]
 const MAX_LINES: usize = 2_000;
 #[cfg(unix)]
-const MAX_LINE_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_LINE_BYTES: usize = 8 * 1024;
 #[cfg(unix)]
 pub(crate) const ALIGNMENT_MILLISECONDS: u64 = 250;
 

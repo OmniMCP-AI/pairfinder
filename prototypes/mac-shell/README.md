@@ -115,14 +115,20 @@ sparse file using both its logical size and its allocated bytes.
 
 For questions about file contents, switch to **Folder Text**, select **Allow
 Folder**, and ask a specific question such as “When is the launch?” PairFinder
-indexes UTF-8 Markdown and plain text in the displayed folder and its subfolders.
+indexes UTF-8 Markdown, plain text, and embedded PDF text in the displayed folder
+and its subfolders.
 It reuses unchanged text in memory and checks current access and file changes
-on each question. Answers quote matching lines. Click a cited filename and line
-number to reopen the passage with its surrounding lines. If the source changed,
-ask again for a current citation. The answer shows
-possible conflicting values for the same field, unreadable items, and
-incomplete coverage. Searches skip hidden entries, links and other volumes,
+on each question. Answers quote matching lines. Click a citation to reopen its
+surrounding lines. A PDF citation includes the page and the line within its
+extracted text. If the source changed, ask again for a current citation. The
+answer shows possible conflicting values for the same field, unreadable items,
+and incomplete coverage. Searches skip hidden entries, links and other volumes,
 and cap the files, bytes and depth inspected.
+
+PDF extraction uses macOS PDFKit and reads up to 4 MiB and 64 pages per PDF.
+PairFinder retains up to 512 KiB of extracted text per PDF and reports pages
+without extractable text, as well as pages omitted due to extraction limits.
+Scans need an embedded text layer to contribute evidence.
 
 **Remove Access**, switching question modes, or closing the sheet cancels the
 local search and clears the grant, its results, and its in-memory index. Open

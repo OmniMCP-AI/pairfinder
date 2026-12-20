@@ -78,6 +78,143 @@ impl Drop for TextSession {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn pdf_fixture(pages: &[&str]) -> Vec<u8> {
+    let kids = (0..pages.len())
+        .map(|index| format!("{} 0 R", 4 + index * 2))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    for (index, text) in pages.iter().enumerate() {
+        let contents = 5 + index * 2;
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {contents} 0 R >>"
+        ));
+        let stream = if text.is_empty() {
+            "0 0 64 64 re f\n".to_owned()
+        } else {
+            format!("BT /F1 12 Tf 72 720 Td ({text}) Tj ET\n")
+        };
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{stream}endstream",
+            stream.len()
+        ));
+    }
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        writeln!(pdf, "{} 0 obj\n{object}\nendobj", index + 1).unwrap();
+    }
+    let xref = pdf.len();
+    let size = objects.len() + 1;
+    write!(pdf, "xref\n0 {size}\n0000000000 65535 f \n").unwrap();
+    for offset in offsets {
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    writeln!(
+        pdf,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF"
+    )
+    .unwrap();
+    pdf
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn pdf_evidence_reopens_the_exact_page_and_revision_within_the_grant() {
+    use serde_json::json;
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("authorized");
+    fs::create_dir(&root).unwrap();
+    let report = root.join("report.PDF");
+    let original = pdf_fixture(&["Project: Horizon", "", "Launch date: 12 June"]);
+    fs::write(&report, &original).unwrap();
+    let grant = json(query("scope", &root, &[]));
+    let mut session = TextSession::start(&root, grant.as_str().unwrap());
+    let question = json!({"question": "What is the launch date?"});
+
+    let answer = session.request(question.clone());
+    let answer = &answer["result"];
+    assert_eq!(answer["sufficient"], true);
+    assert_eq!(answer["read"], 1);
+    assert_eq!(answer["partial"], 1);
+    assert_eq!(answer["unreadable"], 0);
+    assert!(answer["issues"][0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("1 page"));
+    let citation = &answer["citations"][0];
+    assert_eq!(citation["path"], json!(b"report.PDF"));
+    assert_eq!(citation["page"], 3);
+    assert_eq!(citation["line"], 1);
+    assert_eq!(citation["text"], "Launch date: 12 June");
+    let open = json!({"citation": citation});
+    let passage = session.request(open.clone());
+    assert_eq!(passage["result"]["page"], 3);
+    assert_eq!(passage["result"]["lines"], json!(["Launch date: 12 June"]));
+    assert_eq!(fs::read(&report).unwrap(), original);
+
+    fs::write(
+        &report,
+        pdf_fixture(&["Project: Asteria", "", "Launch date: 12 June"]),
+    )
+    .unwrap();
+    assert!(session.request(open.clone())["error"].is_string());
+    let refreshed = session.request(question.clone());
+    let refreshed_citation = &refreshed["result"]["citations"][0];
+    assert_ne!(refreshed_citation["revision"], citation["revision"]);
+    let reopened = json!({"citation": refreshed_citation});
+
+    let outside = fixture.path().join("revoked.pdf");
+    fs::rename(&report, &outside).unwrap();
+    symlink(&outside, &report).unwrap();
+    let revoked = session.request(question);
+    assert_eq!(revoked["result"]["citations"], json!([]));
+    assert_eq!(revoked["result"]["sufficient"], false);
+    assert!(session.request(reopened)["error"].is_string());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn pdf_evidence_discloses_unreadable_pdfs_and_the_page_limit() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("malformed.pdf"), b"Missing PDF data").unwrap();
+    fs::write(root.path().join("textless.pdf"), pdf_fixture(&[""])).unwrap();
+    let mut pages = vec!["Project: Horizon"; 64];
+    pages.push("Launch date: 12 June");
+    fs::write(root.path().join("long.pdf"), pdf_fixture(&pages)).unwrap();
+
+    let grant = json(query("scope", root.path(), &[]));
+    let answer = json(query(
+        "answer",
+        root.path(),
+        &[grant.as_str().unwrap(), "What is the launch date?"],
+    ));
+    assert_eq!(answer["sufficient"], false);
+    assert!(answer["citations"].as_array().unwrap().is_empty());
+    assert_eq!(answer["read"], 1);
+    assert_eq!(answer["partial"], 1);
+    assert_eq!(answer["skipped"], 0);
+    assert_eq!(answer["unreadable"], 2);
+    let issues = answer["issues"].as_array().unwrap();
+    for (path, reason) in [
+        (&b"long.pdf"[..], "exceeded extraction limits"),
+        (b"malformed.pdf", "Could not open PDF"),
+        (b"textless.pdf", "No extractable text"),
+    ] {
+        let path = serde_json::to_value(path).unwrap();
+        let issue = issues.iter().find(|issue| issue["path"] == path).unwrap();
+        assert!(issue["reason"].as_str().unwrap().contains(reason));
+    }
+}
+
 #[test]
 fn refreshes_index_and_revalidates_citations_within_one_grant() {
     use serde_json::json;
@@ -181,7 +318,7 @@ fn reports_disagreeing_sources_and_gaps_and_rechecks_revoked_access() {
     .unwrap();
     fs::write(root.join("public.txt"), "Launch date: 19 June\n").unwrap();
     fs::write(root.join("damaged.md"), [255]).unwrap();
-    fs::write(root.join("presentation.pdf"), b"unsupported").unwrap();
+    fs::write(root.join("presentation.pptx"), b"unsupported").unwrap();
     let private = fixture.path().join("private.md");
     fs::write(&private, "Launch date: a private source\n").unwrap();
     symlink(&private, root.join("symlink.md")).unwrap();

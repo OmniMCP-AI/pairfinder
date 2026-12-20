@@ -18,11 +18,16 @@ struct FolderSourceQuestionView: View {
 
     private struct Citation: Decodable {
         let path: [UInt8]
+        let page: Int?
         let line: Int
         let text: String
         let revision: String
 
-        var location: String { "\(questionPathLabel(Data(path))), line \(line)" }
+        var location: String {
+            let name = questionPathLabel(Data(path))
+            if let page { return "\(name), page \(page), line \(line)" }
+            return "\(name), line \(line)"
+        }
     }
 
     private struct SourceIssue: Decodable {
@@ -41,6 +46,7 @@ struct FolderSourceQuestionView: View {
         let conflicts: [Conflict]
         let conflictsLimited: Bool
         let read: Int
+        let partial: Int?
         let unreadable: Int
         let skipped: Int
         let limited: Bool
@@ -66,6 +72,7 @@ struct FolderSourceQuestionView: View {
 
     private struct Location: Encodable {
         let path: [UInt8]
+        let page: Int?
         let line: Int
         let revision: String
     }
@@ -82,7 +89,7 @@ struct FolderSourceQuestionView: View {
             HStack(alignment: .top) {
                 if folderIsCurrent {
                     Text(scope == nil
-                         ? "Allow local reading of Markdown and plain text in this folder and its subfolders."
+                         ? "Allow local reading of Markdown, plain text and PDF text in this folder and its subfolders."
                          : "This folder is allowed for local text questions.")
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -131,14 +138,19 @@ struct FolderSourceQuestionView: View {
     }
 
     private func answerView(_ result: Answer) -> some View {
-        ScrollView {
+        let partial = result.partial ?? 0
+        let missingIssues = result.unreadable + partial - result.issues.count
+        return ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Checked \(result.read) text files · \(result.unreadable) unreadable · \(result.skipped) skipped")
+                Text("Checked \(result.read) sources · \(result.unreadable) unreadable · \(result.skipped) skipped")
                     .foregroundStyle(.secondary)
-                if result.limited || result.skipped > 0 || result.unreadable > 0 {
-                    Text(result.limited
-                         ? "Scan limit reached. Coverage is incomplete."
-                         : "Coverage is incomplete. Hidden items, links, unsupported files, other volumes and deeper folders are skipped.")
+                if result.limited {
+                    Text("Scan limit reached. Coverage is incomplete.")
+                } else if result.skipped > 0 || result.unreadable > 0 || partial > 0 {
+                    Text("Coverage is incomplete.")
+                }
+                if result.skipped > 0 {
+                    Text("Hidden items, links, unsupported files, other volumes and deeper folders are skipped.")
                 }
                 if !result.sufficient {
                     Text("Insufficient evidence in the text checked.").font(.headline)
@@ -169,8 +181,8 @@ struct FolderSourceQuestionView: View {
                     let path = issue.path.isEmpty ? "Authorized folder" : questionPathLabel(Data(issue.path))
                     Text("\(path): \(issue.reason)").textSelection(.enabled)
                 }
-                if result.issues.count < result.unreadable {
-                    Text("\(result.unreadable - result.issues.count) more unreadable items.")
+                if missingIssues > 0 {
+                    Text("\(missingIssues) more items could not be read in full.")
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -239,7 +251,7 @@ struct FolderSourceQuestionView: View {
 
     private func open(_ cite: Citation) {
         guard folderIsCurrent, let scope, progress == nil else { return }
-        let location = Location(path: cite.path, line: cite.line, revision: cite.revision)
+        let location = Location(path: cite.path, page: cite.page, line: cite.line, revision: cite.revision)
         send(Request(question: nil, citation: location), scope: scope, progress: "Checking cited lines…") { (passage: Passage) in
             openPassage = OpenPassage(citation: cite, passage: passage)
         }
