@@ -729,7 +729,10 @@ account must allow a shell session.
 
 Choose **Download…** beside a regular file, pick a local folder and review the
 remote path and local destination before choosing **Download**. The picker starts
-in the active local pane. PairFinder stages the file on the destination volume
+in the active local pane. The review shows the resolved destination and holds a
+handle to that folder for the current SSH session. If the selected path moves or
+points to a different folder, choose the destination again. Selecting **Back**
+discards the review. PairFinder stages the file on the destination volume
 and skips any existing item at the destination, including one that appears
 during the copy. Publication requires a filesystem that supports hard links.
 **Cancel Download** ends the SSH connection. Cancellation and disconnect before

@@ -53,6 +53,12 @@ private final class SSHBrowserModel: ObservableObject {
         let destination: [UInt8]
     }
 
+    struct DownloadPreview: Decodable {
+        let directory: [UInt8]
+        let name: [UInt8]
+        let destination: [UInt8]
+    }
+
     private struct UploadRequest: Encodable {
         let directory: [UInt8]
         let source: [UInt8]
@@ -71,8 +77,20 @@ private final class SSHBrowserModel: ObservableObject {
         let progress = true
     }
 
-    private struct ConfirmedDownload: Encodable {
-        let download: DownloadRequest
+    private struct PrepareDownload: Encodable {
+        let reviewDownload: DownloadRequest
+
+        private enum CodingKeys: String, CodingKey {
+            case reviewDownload = "review_download"
+        }
+    }
+
+    private struct DownloadDecision: Encodable {
+        let confirmDownload: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case confirmDownload = "confirm_download"
+        }
     }
 
     private struct UploadResult: Decodable {
@@ -86,6 +104,7 @@ private final class SSHBrowserModel: ObservableObject {
         let error: String?
         let transfer: String?
         let uploadPreview: UploadPreview?
+        let downloadPreview: DownloadPreview?
         let uploading: [UInt8]?
         let uploadResult: UploadResult?
         let transferProgress: SSHTransferProgress?
@@ -93,6 +112,7 @@ private final class SSHBrowserModel: ObservableObject {
         private enum CodingKeys: String, CodingKey {
             case listing, error, transfer, uploading
             case uploadPreview = "upload_preview"
+            case downloadPreview = "download_preview"
             case uploadResult = "upload_result"
             case transferProgress = "transfer_progress"
         }
@@ -108,6 +128,7 @@ private final class SSHBrowserModel: ObservableObject {
     @Published private(set) var uploadStage: String?
     @Published private(set) var transferProgress: SSHTransferProgress?
     @Published private(set) var uploadPreview: UploadPreview?
+    @Published private(set) var downloadPreview: DownloadPreview?
     @Published private(set) var completedUploads = 0
     var transferStage: String? { uploadStage ?? downloadStage }
     private var uploadStagePath: [UInt8]?
@@ -156,15 +177,28 @@ private final class SSHBrowserModel: ObservableObject {
     }
 
     func open(_ path: [UInt8]) {
+        downloadPreview = nil
         send(path)
     }
 
-    func download(_ request: DownloadRequest) {
+    func prepareDownload(_ request: DownloadRequest) {
         guard !loading, let listing, listing.path == request.directory,
               listing.entries.contains(where: { $0.name == request.name && $0.kind == "file" }),
               input != nil else { return }
+        send(PrepareDownload(reviewDownload: request))
+    }
+
+    func backFromDownloadPreview() {
+        guard !loading, downloadPreview != nil else { return }
+        downloadPreview = nil
+        send(DownloadDecision(confirmDownload: false))
+    }
+
+    func download() {
+        guard !loading, downloadPreview != nil, input != nil else { return }
+        downloadPreview = nil
         downloadStage = "Checking the SSH file and local destination…"
-        send(ConfirmedDownload(download: request))
+        send(DownloadDecision(confirmDownload: true))
     }
 
     func prepareUpload(directory: [UInt8], source: [UInt8]) {
@@ -221,6 +255,7 @@ private final class SSHBrowserModel: ObservableObject {
         disconnecting = true
         initialDirectory = nil
         uploadPreview = nil
+        downloadPreview = nil
         loading = false
         listing = nil
         self.input = nil
@@ -250,6 +285,7 @@ private final class SSHBrowserModel: ObservableObject {
             transferProgress = nil
             initialDirectory = nil
             uploadPreview = nil
+            downloadPreview = nil
             try? input?.close()
             input = nil
             process = nil
@@ -282,6 +318,7 @@ private final class SSHBrowserModel: ObservableObject {
                     self.listing = listing
                 }
                 if let preview = reply.uploadPreview { uploadPreview = preview }
+                if let preview = reply.downloadPreview { downloadPreview = preview }
                 if let stage = reply.uploading {
                     uploadStage = "Uploading to the SSH directory…"
                     uploadStagePath = stage
@@ -352,13 +389,6 @@ struct SSHSendRequest: Identifiable {
 }
 
 struct SSHBrowserSheet: View {
-    private struct DownloadSelection {
-        let host: String
-        let directory: [UInt8]
-        let name: [UInt8]
-        let folder: [UInt8]
-    }
-
     let localFolder: Data
     let recoveryFolder: Data?
     let sendRequest: SSHSendRequest?
@@ -366,7 +396,6 @@ struct SSHBrowserSheet: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var browser = SSHBrowserModel()
     @State private var alias = ""
-    @State private var pendingDownload: DownloadSelection?
     @State private var nextFile = 0
     @State private var terminalTarget: ContextualTerminal.Remote?
     @State private var terminalOpening = false
@@ -420,18 +449,18 @@ struct SSHBrowserSheet: View {
             if let terminalError {
                 Text(terminalError).foregroundStyle(.red).textSelection(.enabled)
             }
-            if let selection = pendingDownload {
+            if let preview = browser.downloadPreview, let host = browser.host {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Download this file?").font(.headline)
-                    Text("From \(selection.host) · OpenSSH account configured for this host")
-                    Text(displaySSHPath(join(selection.directory, selection.name))).textSelection(.enabled)
+                    Text("From \(host) · OpenSSH account configured for this host")
+                    Text(displaySSHPath(join(preview.directory, preview.name))).textSelection(.enabled)
                     Text("To this Mac")
-                    Text(displaySSHPath(join(selection.folder, selection.name))).textSelection(.enabled)
+                    Text(displaySSHPath(preview.destination)).textSelection(.enabled)
                     Text("PairFinder skips the download if the destination already exists.")
                         .foregroundStyle(.secondary)
                     HStack {
-                        Button("Back") { pendingDownload = nil }
-                        Button("Download") { confirmDownload(selection) }
+                        Button("Back", action: browser.backFromDownloadPreview)
+                        Button("Download", action: browser.download)
                     }
                 }
             }
@@ -466,7 +495,7 @@ struct SSHBrowserSheet: View {
                     Button("Refresh") { browser.open(listing.path) }
                     Button("Upload…") { chooseSource(directory: listing.path) }
                 }
-                .disabled(browser.loading || pendingDownload != nil || browser.uploadPreview != nil)
+                .disabled(browser.loading || browser.downloadPreview != nil || browser.uploadPreview != nil)
                 if listing.entries.isEmpty {
                     Text("This directory is empty.").foregroundStyle(.secondary)
                     Spacer()
@@ -479,7 +508,7 @@ struct SSHBrowserSheet: View {
                                 Label(displaySSHPath(entry.name), systemImage: entry.icon).lineLimit(1)
                             }
                             .buttonStyle(.plain)
-                            .disabled(browser.loading || pendingDownload != nil || browser.uploadPreview != nil)
+                            .disabled(browser.loading || browser.downloadPreview != nil || browser.uploadPreview != nil)
                         } else if entry.kind == "file" {
                             HStack {
                                 Label(displaySSHPath(entry.name), systemImage: entry.icon).lineLimit(1)
@@ -487,7 +516,7 @@ struct SSHBrowserSheet: View {
                                 Button("Download…") { chooseDestination(directory: listing.path, name: entry.name) }
                                     .accessibilityLabel("Download \(displaySSHPath(entry.name))")
                             }
-                            .disabled(browser.loading || pendingDownload != nil || browser.uploadPreview != nil)
+                            .disabled(browser.loading || browser.downloadPreview != nil || browser.uploadPreview != nil)
                         } else {
                             Label(displaySSHPath(entry.name), systemImage: entry.icon).lineLimit(1)
                         }
@@ -504,7 +533,6 @@ struct SSHBrowserSheet: View {
                 }
                 if browser.host != nil {
                     Button(disconnectTitle) {
-                        pendingDownload = nil
                         browser.disconnect()
                     }
                     .disabled(browser.disconnecting)
@@ -519,7 +547,6 @@ struct SSHBrowserSheet: View {
         .interactiveDismissDisabled(browser.uploadStage != nil)
         .onAppear { browser.downloaded = onFileChange }
         .onChange(of: browser.host) { _ in
-            pendingDownload = nil
             terminalTarget = nil
             terminalError = nil
         }
@@ -643,13 +670,11 @@ struct SSHBrowserSheet: View {
         panel.begin { response in
             guard response == .OK, browser.host == host, browser.listing?.path == directory,
                   let folder = panel.url.flatMap(pathBytes) else { return }
-            pendingDownload = DownloadSelection(host: host, directory: directory, name: name, folder: folder)
+            prepareDownload(directory: directory, name: name, folder: folder)
         }
     }
 
-    private func confirmDownload(_ selection: DownloadSelection) {
-        pendingDownload = nil
-        guard browser.host == selection.host else { return }
+    private func prepareDownload(directory: [UInt8], name: [UInt8], folder: [UInt8]) {
         guard let journal = try? FileOperations.journalURL(),
               let journalPath = pathBytes(journal),
               let appPath = pathBytes(journal.deletingLastPathComponent().appendingPathComponent("PairFinder"))
@@ -659,8 +684,7 @@ struct SSHBrowserSheet: View {
         }
         var protected = [journalPath, appPath]
         if let recoveryFolder { protected.append(Array(recoveryFolder)) }
-        browser.download(.init(directory: selection.directory, name: selection.name,
-                               folder: selection.folder, protected: protected))
+        browser.prepareDownload(.init(directory: directory, name: name, folder: folder, protected: protected))
     }
 
     private var localPaneURL: URL? {

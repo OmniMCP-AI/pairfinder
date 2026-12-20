@@ -47,11 +47,8 @@ final class ScheduledReviewsModel: ObservableObject {
                 let path = (event.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.standardizedFileURL.path
                 let unmounted = event.name == NSWorkspace.didUnmountNotification
                 Task { @MainActor in
-                    if let path {
-                        if unmounted { self?.volumeUnmounted(path) }
-                        else { self?.pairReview.volumeMounted(path, at: Date()) }
-                    }
-                    self?.inspect()
+                    if let path { self?.volumeChanged(path, unmounted: unmounted) }
+                    else { self?.inspect() }
                 }
             })
         }
@@ -223,14 +220,26 @@ final class ScheduledReviewsModel: ObservableObject {
         inspectFolder()
     }
 
-    private func volumeUnmounted(_ path: String) {
-        if !review.isStopped, pairReview.volumeUnmounted(path, at: Date()) { pairWorker.cancel() }
+    private func volumeChanged(_ path: String, unmounted: Bool) {
+        let now = Date()
         var next = review
-        next.volumeUnmounted(at: path, time: Date())
-        if next.history != review.history {
-            inspection?.cancel()
-            save(next)
+        let affectsFolder: Bool
+        if unmounted {
+            if !review.isStopped, pairReview.volumeUnmounted(path, at: now) { pairWorker.cancel() }
+            affectsFolder = next.volumeUnmounted(at: path, time: now)
+        } else {
+            pairReview.volumeMounted(path, at: now)
+            affectsFolder = next.volumeMounted(at: path)
         }
+        inspectPair()
+        guard affectsFolder else { return }
+        inspection?.cancel()
+        if next.history != review.history {
+            save(next)
+        } else {
+            review = next
+        }
+        inspectFolder()
     }
 
     private func inspect() {

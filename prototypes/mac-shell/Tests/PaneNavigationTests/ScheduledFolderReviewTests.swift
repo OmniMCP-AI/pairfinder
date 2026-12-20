@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 import PaneNavigation
@@ -76,6 +77,44 @@ final class ScheduledFolderReviewTests: XCTestCase {
         XCTAssertEqual(review.history.first?.outcome, .expired)
     }
 
+    func testApprovedVolumeMountReviewsOnceWithoutAnOfflinePoll() throws {
+        let root = try fixture()
+        let folder = try makeFolder("Selected", in: root)
+        let mountPath = try mountPath(for: folder)
+        let start = Date(timeIntervalSince1970: 1000)
+        var review = ScheduledFolderReview()
+        try review.authorize(folder, at: start)
+        try review.inspect(at: start)
+
+        let arrival = start.addingTimeInterval(10)
+        XCTAssertFalse(review.volumeMounted(at: root.path))
+        try review.inspect(at: arrival)
+        XCTAssertEqual(review.history.count, 1)
+
+        let source = folder.appendingPathComponent("Arrived.txt")
+        let contents = Data("arrived".utf8)
+        try contents.write(to: source)
+        XCTAssertTrue(review.volumeMounted(at: mountPath))
+        XCTAssertFalse(review.volumeMounted(at: mountPath))
+        try review.inspect(at: arrival)
+        XCTAssertFalse(review.volumeMounted(at: mountPath))
+        try review.inspect(at: arrival.addingTimeInterval(1))
+        XCTAssertEqual(review.history.map(\.trigger), [.volumeArrival, .scheduled])
+        XCTAssertEqual(review.history.first?.outcome, .reviewed(files: 1, folders: 0, added: 1, partial: false))
+        XCTAssertEqual(review.nextRun, start.addingTimeInterval(3600))
+        XCTAssertEqual(try Data(contentsOf: source), contents)
+
+        let unmount = arrival.addingTimeInterval(10)
+        XCTAssertTrue(review.volumeUnmounted(at: mountPath, time: unmount))
+        try FileManager.default.moveItem(at: folder, to: root.appendingPathComponent("Away"))
+        let replacement = try makeFolder("Selected", in: root)
+        try Data().write(to: replacement.appendingPathComponent("Private.txt"))
+        XCTAssertTrue(review.volumeMounted(at: mountPath))
+        try review.inspect(at: unmount.addingTimeInterval(10))
+        XCTAssertEqual(review.history.first?.outcome, .expired)
+        XCTAssertNil(review.folder)
+    }
+
     func testPauseGlobalStopAndRevocationHoldAcrossRelaunch() throws {
         let root = try fixture()
         let folder = try makeFolder("Selected", in: root)
@@ -130,6 +169,14 @@ final class ScheduledFolderReviewTests: XCTestCase {
         try review.authorize(folder, at: start.addingTimeInterval(30))
         try review.inspect(at: start.addingTimeInterval(30))
         XCTAssertEqual(review.history.first?.outcome, .reviewed(files: 0, folders: 0, added: nil, partial: false))
+    }
+
+    private func mountPath(for folder: URL) throws -> String {
+        var volume = statfs()
+        guard statfs(folder.path, &volume) == 0 else { throw POSIXError(.EIO) }
+        return withUnsafeBytes(of: volume.f_mntonname) {
+            String(cString: $0.bindMemory(to: CChar.self).baseAddress!)
+        }
     }
 
     private func reloaded(_ review: ScheduledFolderReview) throws -> ScheduledFolderReview {

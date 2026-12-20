@@ -261,6 +261,100 @@ async fn reports_measured_progress_before_publishing_in_both_directions() {
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
+async fn download_review_rejects_a_replaced_folder_and_allows_a_fresh_review() {
+    use serde_json::{json, Value};
+    use std::{cell::RefCell, fs};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let local = fixture.path().join("local");
+    let previous = fixture.path().join("previous");
+    let remote = fixture.path().join("remote");
+    fs::create_dir(&local).unwrap();
+    fs::create_dir(&remote).unwrap();
+    fs::write(remote.join("notes.txt"), "original").unwrap();
+    let review = json!({"review_download": {
+        "directory": fs::canonicalize(&remote).unwrap().as_os_str().as_bytes(),
+        "name": b"notes.txt",
+        "folder": local.as_os_str().as_bytes(),
+        "protected": [],
+    }});
+    let approve = json!({"confirm_download": true});
+    let first_review = serde_json::from_value(review.clone()).unwrap();
+    let (tx, rx) = mpsc::channel(1);
+    let (reply_tx, mut replies) = mpsc::unbounded_channel::<Value>();
+    let responses = RefCell::new(None);
+    let mut command = Command::new("/usr/libexec/sftp-server");
+    command.arg("-R").current_dir(&remote);
+    let mut transport = Transport::spawn(command).unwrap();
+    let result = timeout(Duration::from_secs(5), async {
+        let sftp = transport.connect().await.unwrap();
+        let mut upload = UploadActivity::default();
+        let browse = browse(&sftp, rx, &mut upload, |reply| {
+            let value = serde_json::to_value(reply).unwrap();
+            reply_tx.send(value).unwrap();
+            Ok(())
+        });
+        let scenario = async {
+            assert!(replies.recv().await.unwrap()["listing"].is_object());
+            tx.send(first_review).await.unwrap();
+            let preview = replies.recv().await.unwrap();
+            assert!(preview["download_preview"].is_object());
+            assert!(!local.join("notes.txt").exists());
+            fs::rename(&local, &previous).unwrap();
+            fs::create_dir(&local).unwrap();
+            tx.send(serde_json::from_value(approve.clone()).unwrap())
+                .await
+                .unwrap();
+            let rejected = replies.recv().await.unwrap();
+            assert!(rejected["error"]
+                .as_str()
+                .unwrap()
+                .contains("destination folder changed"));
+            assert_eq!(fs::read_dir(&local).unwrap().count(), 0);
+            assert_eq!(fs::read_dir(&previous).unwrap().count(), 0);
+            tx.send(serde_json::from_value(review.clone()).unwrap())
+                .await
+                .unwrap();
+            assert!(replies.recv().await.unwrap()["download_preview"].is_object());
+            tx.send(serde_json::from_value(json!({"confirm_download": false})).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                replies.recv().await.unwrap(),
+                json!({"download_preview": null})
+            );
+            tx.send(serde_json::from_value(approve.clone()).unwrap())
+                .await
+                .unwrap();
+            assert!(replies.recv().await.unwrap()["error"]
+                .as_str()
+                .unwrap()
+                .contains("Review the source"));
+            assert_eq!(fs::read_dir(&local).unwrap().count(), 0);
+            tx.send(serde_json::from_value(review).unwrap())
+                .await
+                .unwrap();
+            assert!(replies.recv().await.unwrap()["download_preview"].is_object());
+            tx.send(serde_json::from_value(approve).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(replies.recv().await.unwrap()["transfer"], "downloading");
+            responses.replace(replies.recv().await);
+            drop(tx);
+        };
+        let (completion, ()) = tokio::join!(browse, scenario);
+        completion.unwrap();
+    })
+    .await;
+    transport.stop().await;
+    result.expect("the reviewed transfers should finish promptly");
+    assert_eq!(responses.into_inner().unwrap()["transfer"], "downloaded");
+    assert_eq!(fs::read(local.join("notes.txt")).unwrap(), b"original");
+    assert_eq!(fs::read(remote.join("notes.txt")).unwrap(), b"original");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
 async fn confirmed_download_copies_the_literal_file_and_skips_a_collision() {
     let fixture = tempfile::tempdir().unwrap();
     let local = fixture.path().join("local");
