@@ -8,7 +8,7 @@ use pairfinder_core::operation_journal::{
     OperationJournal,
 };
 #[cfg(unix)]
-use pairfinder_core::{copy_file_with_cancellation, CopyCancelled};
+use pairfinder_core::{copy_file_with_progress, CopyCancelled, CopyProgress};
 use pairfinder_core::{
     create_empty_file, create_folder, move_item, CollisionPolicy, CopyOutcome, CreateOutcome,
     MoveOutcome,
@@ -40,6 +40,8 @@ pairfinder-fileops --protect-journal DIR COMMAND ...
 On Unix, use copy --cancel-stdin --skip|--keep-both SOURCE DESTINATION
 with a dedicated stdin pipe. Writing a byte or closing the pipe requests
 cancellation for file and folder copies until publication begins.
+Use copy --progress [--cancel-stdin] --skip|--keep-both SOURCE DESTINATION
+to stream staged byte counts for regular files as JSON lines before the outcome.
 
 Draft adapter for direct local operations. Use paths you are authorized to
 change and keep protected locations out of the request. A private journal
@@ -233,19 +235,29 @@ fn operation(
     #[cfg(any(target_os = "macos", target_os = "linux"))] journal: Option<JournalMode<'_>>,
 ) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
-    let [action, policy, paths @ ..] = args else {
+    let [action, tail @ ..] = args else {
         return Err(invalid());
     };
     #[cfg(unix)]
-    let (policy, paths, cancelled): (_, _, Option<&dyn Fn() -> bool>) =
-        if action == "copy" && policy == "--cancel-stdin" {
-            let [policy, paths @ ..] = paths else {
-                return Err(invalid());
+    let (tail, report_progress, cancelled): (_, _, Option<&dyn Fn() -> bool>) = {
+        let mut tail = tail;
+        let report_progress =
+            action == "copy" && tail.first().is_some_and(|arg| arg == "--progress");
+        if report_progress {
+            tail = &tail[1..];
+        }
+        let cancelled: Option<&dyn Fn() -> bool> =
+            if action == "copy" && tail.first().is_some_and(|arg| arg == "--cancel-stdin") {
+                tail = &tail[1..];
+                Some(&cancel_stdin::requested)
+            } else {
+                None
             };
-            (policy, paths, Some(&cancel_stdin::requested))
-        } else {
-            (policy, paths, None)
-        };
+        (tail, report_progress, cancelled)
+    };
+    let [policy, paths @ ..] = tail else {
+        return Err(invalid());
+    };
     let policy = match policy.to_str() {
         Some("--skip") => CollisionPolicy::Skip,
         Some("--keep-both") => CollisionPolicy::KeepBoth,
@@ -310,6 +322,10 @@ fn operation(
                 };
                 return write_copy(outcome, destination);
             }
+            #[cfg(unix)]
+            let report = copy_progress_reporter();
+            #[cfg(unix)]
+            let progress = report_progress.then_some(&report as &CopyProgress<'_>);
             let unrecorded_copy = || {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 if let Some(JournalMode::Protect(root)) = journal {
@@ -317,17 +333,18 @@ fn operation(
                 }
                 warn();
                 #[cfg(unix)]
-                return copy_file_with_cancellation(source, &destination, policy, cancelled);
+                return copy_file_with_progress(source, &destination, policy, cancelled, progress);
                 #[cfg(not(unix))]
                 copy_file(source, &destination, policy)
             };
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             let outcome = match journal {
-                Some(JournalMode::Record(journal)) => journal.copy_file_with_cancellation(
+                Some(JournalMode::Record(journal)) => journal.copy_file_with_progress(
                     &std::path::absolute(source)?,
                     &destination,
                     policy,
                     cancelled,
+                    progress,
                 ),
                 _ => unrecorded_copy(),
             };
@@ -357,6 +374,36 @@ fn operation(
         _ => return Err(invalid()),
     };
     write_outcome(status, path)
+}
+
+#[cfg(unix)]
+fn copy_progress_reporter() -> impl Fn(u64, u64) -> io::Result<()> {
+    use std::{
+        cell::Cell,
+        time::{Duration, Instant},
+    };
+    let last = Cell::new(None::<(u64, Instant)>);
+    move |copied, total| {
+        let now = Instant::now();
+        if let Some((previous, when)) = last.get() {
+            if copied <= previous
+                || (previous != 0
+                    && copied != total
+                    && now.duration_since(when) < Duration::from_millis(150))
+            {
+                return Ok(());
+            }
+        }
+        let mut stdout = io::stdout().lock();
+        writeln!(
+            stdout,
+            "{}",
+            serde_json::json!({ "bytesCopied": copied, "totalBytes": total })
+        )?;
+        stdout.flush()?;
+        last.set(Some((copied, now)));
+        Ok(())
+    }
 }
 
 fn write_copy(outcome: io::Result<CopyOutcome>, _destination: PathBuf) -> io::Result<()> {

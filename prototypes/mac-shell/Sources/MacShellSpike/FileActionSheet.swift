@@ -29,6 +29,7 @@ struct FileAction: Identifiable {
     let destinationFolder: Data
     let initialName: Data
     var sourceIdentity: FinderTransfer.FileIdentity? = nil
+    var sourceHost: String? = nil
 
     static func isValidName(_ leaf: Data) -> Bool {
         !leaf.isEmpty && !leaf.contains(0) && !leaf.contains(47)
@@ -43,9 +44,12 @@ struct FileAction: Identifiable {
     func submit(
         name: Data, keepBoth: Bool, recordUndo: Bool = false, journal: URL? = nil,
         batch: (id: UUID, step: Int)? = nil, cancelInput: Pipe? = nil, on worker: ListingWorker,
+        onProgress: ((FileCopyProgress) -> Void)? = nil,
         completion: @escaping (Result<FileActionResult, Error>) -> Void
     ) {
         var arguments = [Data(kind.rawValue.utf8)]
+        let progress = kind == .copy ? onProgress : nil
+        if progress != nil { arguments.append(Data("--progress".utf8)) }
         if cancelInput != nil { arguments.append(Data("--cancel-stdin".utf8)) }
         arguments.append(Data((keepBoth ? "--keep-both" : "--skip").utf8))
         if let source { arguments.append(source) }
@@ -58,9 +62,16 @@ struct FileAction: Identifiable {
                         NSLocalizedDescriptionKey: "The source is missing or was replaced since the review opened."
                     ])
                 }
+                var stream = FileCopyOutput()
+                let onData: ((Data) -> Void)? = progress.map { handler in
+                    { stream.consume($0, onProgress: handler) }
+                }
                 try FileOperations.submit(worker: worker, arguments: arguments, withHistory: recordUndo,
-                                          journal: journal, batch: batch, input: cancelInput) { result in
-                    completion(Result { try JSONDecoder().decode(FileActionResult.self, from: result.get()) })
+                                          journal: journal, batch: batch, input: cancelInput, onData: onData) { result in
+                    completion(Result {
+                        let data = try result.get()
+                        return try JSONDecoder().decode(FileActionResult.self, from: progress == nil ? data : stream.outcome)
+                    })
                 }
             } catch {
                 DispatchQueue.main.async { completion(.failure(error)) }
@@ -82,6 +93,7 @@ enum FileOperations {
     static func submit(
         worker: ListingWorker, arguments: [Data], withHistory: Bool = true, journal: URL? = nil,
         batch: (id: UUID, step: Int)? = nil, input: Pipe? = nil,
+        onData: ((Data) -> Void)? = nil,
         completion: @escaping (Result<Data, Error>) -> Void
     ) throws {
         let manager = FileManager.default
@@ -96,7 +108,7 @@ enum FileOperations {
             prefix += ["--batch", batch.id.uuidString, String(batch.step)]
         }
         worker.submit(executable: executable, arguments: prefix.map { Data($0.utf8) } + arguments,
-                      input: input, completion: completion)
+                      input: input, onData: onData, completion: completion)
     }
 
     static func journalURL() throws -> URL {
@@ -113,6 +125,30 @@ struct FileActionResult: Decodable {
     let pathBytes: [UInt8]?
 
     var displayPath: String { pathBytes.map { FileAction.display(Data($0)) } ?? path }
+}
+
+struct FileCopyProgress: Decodable {
+    let bytesCopied: UInt64
+    let totalBytes: UInt64
+}
+
+private struct FileCopyOutput {
+    private let decoder = JSONDecoder()
+    private var buffered = Data()
+    private(set) var outcome = Data()
+
+    mutating func consume(_ chunk: Data, onProgress: (FileCopyProgress) -> Void) {
+        buffered.append(chunk)
+        while let newline = buffered.firstIndex(of: 10) {
+            let line = Data(buffered.prefix(upTo: newline))
+            buffered.removeSubrange(...newline)
+            if let progress = try? decoder.decode(FileCopyProgress.self, from: line) {
+                onProgress(progress)
+            } else {
+                outcome = line
+            }
+        }
+    }
 }
 
 private struct ReplacementReview: Decodable {
@@ -142,6 +178,7 @@ struct FileActionSheet: View {
     @State private var confirmReplacement = false
     @State private var recordUndo = true
     @State private var running = false
+    @State private var copyProgress: FileCopyProgress?
     @State private var cancelInput: Pipe?
     @State private var cancelling = false
     @State private var succeeded = false
@@ -157,6 +194,9 @@ struct FileActionSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(action.kind.title).font(.headline)
+            if let host = action.sourceHost {
+                Label(host, systemImage: "network").font(.caption)
+            }
             if let source = action.source {
                 Text(FileAction.display(source)).lineLimit(1).truncationMode(.middle)
             }
@@ -193,6 +233,14 @@ struct FileActionSheet: View {
                     ProgressView("Cancelling copy…")
                     Text("An unresponsive drive or share can delay cancellation.")
                         .foregroundStyle(.secondary)
+                } else if let copyProgress {
+                    if copyProgress.bytesCopied < copyProgress.totalBytes {
+                        ProgressView(value: Double(copyProgress.bytesCopied), total: Double(copyProgress.totalBytes)) {
+                            Text("\(copyProgress.bytesCopied.formatted()) of \(copyProgress.totalBytes.formatted()) bytes staged")
+                        }
+                    } else {
+                        ProgressView("Finishing copy…")
+                    }
                 } else {
                     ProgressView(cancelInput == nil ? "Working…" : "Copying…")
                 }
@@ -273,9 +321,10 @@ struct FileActionSheet: View {
         guard validName && !running && !succeeded else { return }
         running = true
         message = nil
+        copyProgress = nil
         cancelInput = action.kind == .copy ? Pipe() : nil
         action.submit(name: leaf, keepBoth: collision == .keepBoth, recordUndo: recordUndo,
-                      cancelInput: cancelInput, on: worker, completion: finish)
+                      cancelInput: cancelInput, on: worker, onProgress: { copyProgress = $0 }, completion: finish)
     }
 
     private func cancelCopy() {
@@ -289,6 +338,7 @@ struct FileActionSheet: View {
     private func finish(_ result: Result<FileActionResult, Error>) {
         try? cancelInput?.fileHandleForWriting.close()
         cancelInput = nil
+        copyProgress = nil
         cancelling = false
         running = false
         refresh()

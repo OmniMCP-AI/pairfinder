@@ -848,8 +848,10 @@ through macOS, you can also open it using **Volumes**.
 
 The mounted path is browsed on demand. Press Space on a selected file to
 preview it. Open a local folder in the other pane and choose **Copy to Other
-Pane…** to copy a regular file there. PairFinder shows when a copy is running
-and reports the outcome. Use Finder to eject a mounted share.
+Pane…** to copy a regular file there. The copy dialog shows the host and how
+many bytes have been staged locally, then reports the outcome once the copy
+is published. Use **Cancel Copy** to request cancellation before publication.
+An unresponsive share can delay cancellation. Use Finder to eject a mounted share.
 After macOS reports an unmount, PairFinder clears the disconnected pane’s
 file list. Choose **Reconnect…** next to the host while the pane is still at
 that share. Confirm **Reconnect** to open the share root in the same pane, even

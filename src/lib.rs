@@ -217,6 +217,18 @@ pub fn copy_file_with_cancellation(
     policy: CollisionPolicy,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> io::Result<CopyOutcome> {
+    copy_file_with_progress(source, destination, policy, cancelled, None)
+}
+
+/// Report staged data bytes and their expected total before publication.
+#[cfg(unix)]
+pub fn copy_file_with_progress(
+    source: impl AsRef<Path>,
+    destination: impl AsRef<Path>,
+    policy: CollisionPolicy,
+    cancelled: Option<&dyn Fn() -> bool>,
+    progress: Option<&CopyProgress<'_>>,
+) -> io::Result<CopyOutcome> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     check_copy_cancelled(cancelled)?;
     let input = open_copy_input(source.as_ref())?;
@@ -243,7 +255,7 @@ pub fn copy_file_with_cancellation(
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
     let mut staged = tempfile::NamedTempFile::new_in(staging_dir.path())?;
-    stage_file_data_with_cancellation(&input, staged.as_file(), cancelled)?;
+    stage_copy_with_progress(&input, staged.as_file(), before.len(), cancelled, progress)?;
     let after = input.metadata()?;
     if (
         before.dev(),
@@ -308,22 +320,72 @@ fn stage_file_data_with_cancellation(
     staged: &fs::File,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> io::Result<()> {
+    stage_data(input, staged, cancelled, None)
+}
+
+#[cfg(unix)]
+pub type CopyProgress<'a> = dyn Fn(u64, u64) -> io::Result<()> + 'a;
+
+#[cfg(unix)]
+fn stage_copy_with_progress(
+    input: &fs::File,
+    staged: &fs::File,
+    total: u64,
+    cancelled: Option<&dyn Fn() -> bool>,
+    progress: Option<&CopyProgress<'_>>,
+) -> io::Result<()> {
+    let Some(progress) = progress else {
+        return stage_file_data_with_cancellation(input, staged, cancelled);
+    };
+    progress(0, total)?;
+    let report_partial = |bytes| {
+        if (1..total).contains(&bytes) {
+            progress(bytes, total)?;
+        }
+        Ok(())
+    };
+    stage_data(input, staged, cancelled, Some(&report_partial))?;
+    if staged.metadata()?.len() != total {
+        return Err(io::Error::other(
+            "staged copy size differs from the source size",
+        ));
+    }
+    if total != 0 {
+        progress(total, total)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn stage_data(
+    input: &fs::File,
+    staged: &fs::File,
+    cancelled: Option<&dyn Fn() -> bool>,
+    progress: Option<&dyn Fn(u64) -> io::Result<()>>,
+) -> io::Result<()> {
     check_copy_cancelled(cancelled)?;
     #[cfg(target_os = "macos")]
-    macos_file_data::copy(input, staged, cancelled)?;
+    macos_file_data::copy(input, staged, cancelled, progress)?;
     #[cfg(not(target_os = "macos"))]
-    if cancelled.is_none() {
+    if cancelled.is_none() && progress.is_none() {
         io::copy(&mut &*input, &mut &*staged)?;
     } else {
         use std::io::{Read, Write};
         let mut buffer = vec![0; 128 * 1024];
         let mut input = input;
         let mut staged = staged;
+        let mut copied = 0;
         loop {
             check_copy_cancelled(cancelled)?;
             match input.read(&mut buffer) {
                 Ok(0) => break,
-                Ok(count) => staged.write_all(&buffer[..count])?,
+                Ok(count) => {
+                    staged.write_all(&buffer[..count])?;
+                    if let Some(progress) = progress {
+                        copied += count as u64;
+                        progress(copied)?;
+                    }
+                }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(error),
             }
