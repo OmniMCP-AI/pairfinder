@@ -11,7 +11,6 @@ fn main() {
 fn run() -> io::Result<()> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     use pairfinder_core::cleaning_plan;
-    use pairfinder_core::folder_purpose::PurposeStore;
     use pairfinder_core::spring_cleaning::{review_folder, ReviewOptions};
     use std::io::Write;
     use std::path::PathBuf;
@@ -47,17 +46,12 @@ fn run() -> io::Result<()> {
         }
     }
     let mut native_journal = None::<PathBuf>;
+    let mut purpose_storage = None::<PathBuf>;
     let mut options = ReviewOptions::default();
-    let mut purpose_error = None;
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--purpose-storage") => {
-                let path = args.next().ok_or_else(invalid)?;
-                match PurposeStore::open(path).and_then(|store| store.get(&root)) {
-                    Ok(purpose) => options.purpose = purpose,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => purpose_error = Some(error.to_string()),
-                }
+                purpose_storage = Some(args.next().ok_or_else(invalid)?.into());
             }
             Some("--exclude") => options
                 .exclusions
@@ -78,6 +72,17 @@ fn run() -> io::Result<()> {
     } else {
         root
     };
+    let mut purpose_error = None;
+    match read_folder_memory(&root, purpose_storage.as_deref()) {
+        Ok(Some(memory)) => {
+            options.purpose = memory.purpose;
+            options.protected_draft_folders = memory.protected_draft_folders;
+        }
+        Ok(None) => {}
+        Err(error) => purpose_error = Some(error.to_string()),
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let reviewed_protection = options.protected_draft_folders.clone();
     let mut review = review_folder(&root, options)?;
     review.purpose_error = purpose_error;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -88,20 +93,52 @@ fn run() -> io::Result<()> {
             report: pairfinder_core::spring_cleaning::Review,
             plan: cleaning_plan::Plan,
         }
-        let plan = cleaning_plan::Plan::for_review(&root, &review, &journal);
+        let mut plan = cleaning_plan::Plan::for_review(&root, &review, &journal);
+        if review.purpose_error.is_some() && plan.unavailable.is_none() {
+            plan.moves.clear();
+            plan.tags.clear();
+            plan.unavailable = Some("Changes require access to saved folder memory.".into());
+        }
         let preview = Preview {
             report: review,
             plan,
         };
         print_json(&preview)?;
         if !preview.plan.moves.is_empty() || !preview.plan.tags.is_empty() {
-            return finish_review(preview.plan, &journal);
+            return finish_review(preview.plan, &journal, || {
+                let protection = read_folder_memory(&root, purpose_storage.as_deref())?
+                    .map(|memory| memory.protected_draft_folders)
+                    .unwrap_or_default();
+                if protection != reviewed_protection {
+                    return Err(io::Error::other(
+                        "A saved folder principle changed. Review the folder again before applying changes.",
+                    ));
+                }
+                Ok(())
+            });
         }
         return Ok(());
     }
     let mut output = io::stdout().lock();
     serde_json::to_writer(&mut output, &review).map_err(io::Error::other)?;
     writeln!(output)
+}
+
+#[cfg(unix)]
+fn read_folder_memory(
+    root: &std::path::Path,
+    storage: Option<&std::path::Path>,
+) -> io::Result<Option<pairfinder_core::folder_purpose::FolderMemory>> {
+    use pairfinder_core::folder_purpose::PurposeStore;
+
+    let Some(storage) = storage else {
+        return Ok(None);
+    };
+    match PurposeStore::open(storage) {
+        Ok(store) => store.memory(root).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(not(unix))]
@@ -125,12 +162,16 @@ fn print_json(value: &impl serde::Serialize) -> io::Result<()> {
 fn finish_review(
     plan: pairfinder_core::cleaning_plan::Plan,
     journal: &std::path::Path,
+    check_folder_memory: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(5 * 60);
     let mut stdin = io::stdin().lock();
     match read_request(&mut stdin, deadline, true)? {
-        Some(ReviewRequest::Approve { selected }) => print_json(&plan.apply(selected, journal)?),
+        Some(ReviewRequest::Approve { selected }) => {
+            check_folder_memory()?;
+            print_json(&plan.apply(selected, journal)?)
+        }
         Some(ReviewRequest::Rename { rename }) => {
             let revised = plan.review_rename(rename.id, rename.filename, journal)?;
             #[derive(serde::Serialize)]
@@ -147,7 +188,10 @@ fn finish_review(
                     selected,
                     destination,
                     review_id,
-                }) => print_json(&revised.apply(&review_id, &selected, &destination, journal)?),
+                }) => {
+                    check_folder_memory()?;
+                    print_json(&revised.apply(&review_id, &selected, &destination, journal)?)
+                }
                 None => Ok(()),
                 _ => Err(invalid_approval()),
             }

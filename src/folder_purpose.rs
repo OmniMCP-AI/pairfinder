@@ -1,15 +1,25 @@
-//! User-confirmed folder purposes. These records never grant filesystem access.
+//! User-confirmed folder memory. These records never grant filesystem access.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct EffectivePurpose {
     pub source: PathBuf,
     pub purpose: String,
+}
+
+#[derive(Serialize)]
+pub struct FolderMemory {
+    pub folder: PathBuf,
+    pub purpose: Option<EffectivePurpose>,
+    pub keep_drafts_at: Option<PathBuf>,
+    /// Paths relative to the reviewed folder. The empty path covers the whole review.
+    #[serde(skip)]
+    pub protected_draft_folders: BTreeSet<PathBuf>,
 }
 
 /// Stores approved purposes in an existing application-owned directory.
@@ -24,6 +34,8 @@ pub struct PurposeStore {
 struct Records {
     version: u32,
     purposes: BTreeMap<PathBuf, String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    keep_drafts: BTreeSet<PathBuf>,
 }
 
 impl PurposeStore {
@@ -39,15 +51,52 @@ impl PurposeStore {
     }
 
     pub fn get(&self, folder: impl AsRef<Path>) -> io::Result<Option<EffectivePurpose>> {
+        Ok(self.memory(folder)?.purpose)
+    }
+
+    pub fn memory(&self, folder: impl AsRef<Path>) -> io::Result<FolderMemory> {
         let folder = self.folder(folder.as_ref())?;
         // Writers replace the entire record file atomically.
         let records = self.read_records()?;
-        Ok(folder.ancestors().find_map(|path| {
+        let purpose = folder.ancestors().find_map(|path| {
             records.purposes.get(path).map(|purpose| EffectivePurpose {
                 source: path.to_path_buf(),
                 purpose: purpose.clone(),
             })
-        }))
+        });
+        let keep_drafts_at = folder
+            .ancestors()
+            .find(|path| records.keep_drafts.contains(*path))
+            .map(Path::to_path_buf);
+        let protected_draft_folders = if keep_drafts_at.is_some() {
+            BTreeSet::from([PathBuf::new()])
+        } else {
+            records
+                .keep_drafts
+                .iter()
+                .filter_map(|path| path.strip_prefix(&folder).ok().map(Path::to_path_buf))
+                .collect()
+        };
+        Ok(FolderMemory {
+            folder,
+            purpose,
+            keep_drafts_at,
+            protected_draft_folders,
+        })
+    }
+
+    /// Save or forget the explicit draft protection at this folder.
+    /// Removing a local rule still leaves any ancestor's rule in effect.
+    pub fn set_draft_protection(&self, folder: impl AsRef<Path>, keep: bool) -> io::Result<()> {
+        let folder = self.folder(folder.as_ref())?;
+        self.update_records(|records| {
+            if keep {
+                records.keep_drafts.insert(folder);
+            } else {
+                records.keep_drafts.remove(&folder);
+            }
+            Ok(())
+        })
     }
 
     /// Set or edit an explicitly approved purpose for an existing folder.
@@ -98,8 +147,21 @@ impl PurposeStore {
 
     fn read_records(&self) -> io::Result<Records> {
         let path = self.directory.join("purposes.json");
-        match File::open(&path) {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        match options.open(&path) {
             Ok(file) => {
+                if !file.metadata()?.is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid purpose store",
+                    ));
+                }
                 let mut bytes = Vec::new();
                 file.take(1_000_001).read_to_end(&mut bytes)?;
                 if bytes.len() > 1_000_000 {
@@ -115,6 +177,7 @@ impl PurposeStore {
                         .purposes
                         .iter()
                         .any(|(p, v)| !p.is_absolute() || v.trim().is_empty())
+                    || records.keep_drafts.iter().any(|path| !path.is_absolute())
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,

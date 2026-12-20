@@ -149,6 +149,85 @@ fn reads_inherited_purpose_without_creating_a_lock_or_following_unchecked_folder
     assert!(!storage.join("purposes.lock").exists());
 }
 
+#[test]
+fn applies_only_confirmed_draft_protection_within_its_folder_tree() {
+    let fixture = tempfile::tempdir().unwrap();
+    let storage = fixture.path().join("storage");
+    let parent = fixture.path().join("projects");
+    let folder = parent.join("Acme");
+    let sibling = parent.join("Acme backup");
+    fs::create_dir(&storage).unwrap();
+    for directory in [&folder, &sibling] {
+        fs::create_dir_all(directory).unwrap();
+        for file in ["Acme signed.pdf", "Acme proposal.docx", "Acme draft.docx"] {
+            fs::write(directory.join(file), b"fixture").unwrap();
+        }
+    }
+    fs::write(folder.join("agent.md"), "Keep drafts in place").unwrap();
+    fs::write(folder.join("memory.md"), "Keep drafts in place").unwrap();
+
+    let flags = [
+        "--purpose-storage",
+        storage.to_str().unwrap(),
+        "--drafts-with-customers",
+    ];
+    let draft = ["Acme draft.docx"];
+    assert!(row(&inspect(&folder, &flags), &draft)["proposed"].is_array());
+
+    let memory = |action: &str, path: &Path| {
+        let result = Command::new(env!("CARGO_BIN_EXE_pairfinder-purpose"))
+            .arg(&storage)
+            .arg(action)
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr),
+        );
+        result.stdout
+    };
+
+    memory("protect-drafts", &folder);
+    let nested = folder.join("child");
+    fs::create_dir(&nested).unwrap();
+    for file in ["Beta signed.pdf", "Beta proposal.docx", "Beta draft.docx"] {
+        fs::write(nested.join(file), b"fixture").unwrap();
+    }
+    let saved: Value = serde_json::from_slice(&memory("memory", &nested)).unwrap();
+    assert_eq!(
+        saved["keep_drafts_at"],
+        folder.canonicalize().unwrap().to_str().unwrap()
+    );
+    let review = inspect(&nested, &flags);
+    let inherited = row(&review, &["Beta draft.docx"]);
+    assert_eq!(inherited["status"], "preserve");
+    assert_eq!(inherited["proposed"], Value::Null);
+    assert_eq!(inherited["cleanup_eligible"], false);
+    assert!(row(&review, &["Beta proposal.docx"])["proposed"].is_array());
+    let miscellaneous = nested.join("miscellaneous");
+    fs::create_dir(&miscellaneous).unwrap();
+    fs::write(miscellaneous.join("Project draft.txt"), b"fixture").unwrap();
+    let other = inspect(&miscellaneous, &flags);
+    assert_eq!(
+        row(&other, &["Project draft.txt"])["cleanup_eligible"],
+        false
+    );
+
+    let ancestor = inspect(&parent, &flags);
+    assert_eq!(row(&ancestor, &["Acme", draft[0]])["proposed"], Value::Null);
+    assert!(row(&inspect(&sibling, &flags), &draft)["proposed"].is_array());
+
+    memory("forget-draft-protection", &nested);
+    assert_eq!(
+        row(&inspect(&nested, &flags), &["Beta draft.docx"])["proposed"],
+        Value::Null
+    );
+    memory("forget-draft-protection", &folder);
+    assert!(row(&inspect(&folder, &flags), &draft)["proposed"].is_array());
+}
+
 struct NativeReview {
     child: std::process::Child,
     output: std::io::BufReader<std::process::ChildStdout>,
@@ -265,6 +344,37 @@ fn approval_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::Path
     fs::write(root.join("Acme signed.pdf"), b"signed").unwrap();
     fs::write(root.join("Acme proposal.docx"), b"proposal").unwrap();
     (fixture, root, journal)
+}
+
+#[test]
+fn a_new_folder_principle_requires_a_fresh_review_before_apply() {
+    use pairfinder_core::folder_purpose::PurposeStore;
+
+    let (fixture, root, journal) = approval_fixture();
+    let storage = fixture.path().join("storage");
+    fs::create_dir(&storage).unwrap();
+    let draft = root.join("Acme draft.docx");
+    fs::write(&draft, b"draft").unwrap();
+
+    let mut review = NativeReview::open_with_flags(
+        &root,
+        &journal,
+        &["--purpose-storage", storage.to_str().unwrap()],
+    );
+    let id = review
+        .moves()
+        .iter()
+        .find(|step| step["source"] == serde_json::json!(["Acme draft.docx"]))
+        .unwrap()["id"]
+        .clone();
+    PurposeStore::open(&storage)
+        .unwrap()
+        .set_draft_protection(&root, true)
+        .unwrap();
+    review.approval(vec![id]);
+    assert!(!review.child.wait().unwrap().success());
+    assert_eq!(fs::read(draft).unwrap(), b"draft");
+    assert!(!journal.exists());
 }
 
 #[test]

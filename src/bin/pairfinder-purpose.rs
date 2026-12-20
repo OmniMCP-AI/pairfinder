@@ -20,14 +20,15 @@ fn run() -> io::Result<()> {
     let store = PurposeStore::open(&args[1])?;
     match args[2].to_str() {
         Some("get") => {
-            let value = store
-                .get(&args[3])?
-                .map(|v| serde_json::json!({"source": v.source, "purpose": v.purpose}));
             println!(
                 "{}",
-                serde_json::to_string(&value).map_err(io::Error::other)?
+                serde_json::to_string(&store.get(&args[3])?).map_err(io::Error::other)?
             );
         }
+        Some("memory") => println!(
+            "{}",
+            serde_json::to_string(&store.memory(&args[3])?).map_err(io::Error::other)?
+        ),
         Some("set") => {
             let mut purpose = String::new();
             io::stdin().take(1_000_001).read_to_string(&mut purpose)?;
@@ -35,6 +36,8 @@ fn run() -> io::Result<()> {
         }
         Some("reset") => store.reset(&args[3])?,
         Some("forget") => store.forget_tree(&args[3])?,
+        Some("protect-drafts") => store.set_draft_protection(&args[3], true)?,
+        Some("forget-draft-protection") => store.set_draft_protection(&args[3], false)?,
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

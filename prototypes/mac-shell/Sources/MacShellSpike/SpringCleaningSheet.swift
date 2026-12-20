@@ -137,6 +137,8 @@ struct SpringCleaningSheet: View {
                 Button("Export Skill…", action: exportSkill)
                     .disabled(report == nil)
                 if request.skill == nil {
+                    Button("Folder Memory…") { editingPurpose = true }
+                        .disabled(batchRunning || loading || request.folder == nil)
                     Button("Spring Cleaning Preferences…") { groupingPreferencesOpen = true }
                         .disabled(batchRunning || loading)
                 }
@@ -197,8 +199,8 @@ struct SpringCleaningSheet: View {
             SpringCleaningPreferencesSheet(preferences: groupingPreferences)
         }
         .sheet(isPresented: $editingPurpose, onDismiss: load) {
-            if let folder = request.folder, let suggested = report?.suggestedPurpose {
-                PurposeSheet(folder: folder, suggestedPurpose: suggested)
+            if let folder = request.folder {
+                PurposeSheet(folder: folder, suggestedPurpose: report?.suggestedPurpose)
             }
         }
     }
@@ -304,7 +306,7 @@ struct SpringCleaningSheet: View {
             Text("Filename evidence: \(names)").font(.caption).lineLimit(2).textSelection(.enabled)
         }
         if let error = report.purposeError {
-            Text("Saved purpose unavailable. \(error)").foregroundStyle(.secondary)
+            Text("Folder memory unavailable. \(error)").foregroundStyle(.secondary)
         }
     }
 

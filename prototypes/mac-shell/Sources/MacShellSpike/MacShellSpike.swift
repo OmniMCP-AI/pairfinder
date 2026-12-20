@@ -1005,7 +1005,7 @@ private struct ShellView: View {
                 .accessibilityLabel("Open Local Terminal in \(title) Pane")
                 .help("Open Terminal on this Mac at this pane’s folder")
                 Button("Refresh") { model.reload() }
-                Button("Purpose") { purposeFolder = String(data: model.navigation.rawPath, encoding: .utf8) }
+                Button("Folder Memory") { purposeFolder = String(data: model.navigation.rawPath, encoding: .utf8) }
                     .disabled(String(data: model.navigation.rawPath, encoding: .utf8) == nil)
             }.padding(.horizontal, 8)
             PaneTabBar(tabs: Binding(get: { model.tabState }, set: model.updateTabs)) {

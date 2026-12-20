@@ -23,6 +23,7 @@ pub struct ReviewOptions {
     pub exclusions: Vec<PathBuf>,
     pub drafts_with_customers: bool,
     pub purpose: Option<EffectivePurpose>,
+    pub protected_draft_folders: BTreeSet<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -137,11 +138,7 @@ pub fn review_folder(root: &Path, options: ReviewOptions) -> io::Result<Review> 
 #[cfg(feature = "experimental-mcp")]
 pub(crate) fn review_saved_v1(fd: &OwnedFd, scope: ScanScope<'_>) -> io::Result<Review> {
     check_local_root(fd)?;
-    let options = ReviewOptions {
-        exclusions: Vec::new(),
-        drafts_with_customers: false,
-        purpose: None,
-    };
+    let options = ReviewOptions::default();
     review_pinned(fd, options, scope)
 }
 
@@ -155,6 +152,7 @@ fn review_pinned(fd: &OwnedFd, options: ReviewOptions, scope: ScanScope<'_>) -> 
     scan(fd, &stat, &[], &options.exclusions, &scope, &mut report)?;
     check_cancelled(&scope)?;
     report.entries.sort_by(|a, b| a.path.cmp(&b.path));
+    apply_draft_protection(&mut report.entries, &options.protected_draft_folders);
     make_plan(&mut report, &options);
     report.saved_purpose = options.purpose.map(|record| SavedPurpose {
         source: record.source.to_string_lossy().into_owned(),
@@ -297,6 +295,36 @@ fn check_cancelled(scope: &ScanScope<'_>) -> io::Result<()> {
     Ok(())
 }
 
+fn apply_draft_protection(entries: &mut [ReviewEntry], protected: &BTreeSet<PathBuf>) {
+    if protected.is_empty() {
+        return;
+    }
+    for entry in entries
+        .iter_mut()
+        .filter(|entry| entry.status == Status::Uncertain)
+    {
+        let Some((filename, parent)) = entry.path.split_last() else {
+            continue;
+        };
+        let parent = parent.iter().collect::<PathBuf>();
+        if is_draft(&filename.to_ascii_lowercase())
+            && parent
+                .ancestors()
+                .any(|ancestor| protected.contains(ancestor))
+        {
+            entry.status = Status::Preserve;
+            entry.cleanup_eligible = false;
+            entry.reason = "A saved folder principle keeps this draft in place.";
+        }
+    }
+}
+
+fn is_draft(lower: &str) -> bool {
+    lower
+        .split_ascii_whitespace()
+        .any(|part| part == "draft" || part.starts_with("draft."))
+}
+
 fn make_plan(report: &mut Review, options: &ReviewOptions) {
     let mut clients = BTreeMap::new();
     let mut signed = Vec::new();
@@ -380,10 +408,7 @@ fn make_plan(report: &mut Review, options: &ReviewOptions) {
         let Some(client) = client_for(entry, &lower, &clients) else {
             continue;
         };
-        let path = if lower
-            .split_ascii_whitespace()
-            .any(|part| part == "draft" || part.starts_with("draft."))
-        {
+        let path = if is_draft(&lower) {
             entry.status = Status::ArchiveCandidate;
             entry.reason = "The filename marks a draft. Set it aside for review.";
             if options.drafts_with_customers {
