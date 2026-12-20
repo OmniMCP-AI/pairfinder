@@ -157,13 +157,14 @@ pub(crate) fn read_open_text(
         return Err("File changed before reading.".into());
     }
 
-    let mut bytes = Vec::with_capacity(expected.len() as usize);
+    let expected_len = expected.len() as usize;
+    let mut bytes = Vec::with_capacity(expected_len);
     let mut chunk = [0; 16 * 1024];
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err("Reading cancelled.".into());
         }
-        let capacity = chunk.len().min(MAX_FILE_BYTES + 1 - bytes.len());
+        let capacity = chunk.len().min(expected_len + 1 - bytes.len());
         let count = match file.read(&mut chunk[..capacity]) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             result => result.map_err(read_failure)?,
@@ -172,12 +173,11 @@ pub(crate) fn read_open_text(
             break;
         }
         bytes.extend_from_slice(&chunk[..count]);
-        if bytes.len() > MAX_FILE_BYTES {
-            return Err(format!("File exceeds the {MAX_FILE_BYTES}-byte limit."));
+        if bytes.len() > expected_len {
+            return Err("File changed while reading.".into());
         }
     }
-    if bytes.len() as u64 != expected.len()
-        || !same_state(expected, &file.metadata().map_err(read_failure)?)
+    if bytes.len() != expected_len || !same_state(expected, &file.metadata().map_err(read_failure)?)
     {
         return Err("File changed while reading.".into());
     }

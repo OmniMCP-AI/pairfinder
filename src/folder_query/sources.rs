@@ -9,12 +9,15 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+
+pub const MAX_QUESTION_BYTES: usize = 512;
 
 const MAX_SOURCES: usize = 128;
 const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CITATIONS: usize = 8;
+const MAX_CONFLICT_FIELDS: usize = 8;
 const MAX_ISSUES: usize = 8;
 
 #[derive(Debug, Serialize)]
@@ -34,13 +37,20 @@ pub struct SourceIssue {
 pub struct Answer {
     pub citations: Vec<Citation>,
     pub sufficient: bool,
-    pub conflicts: Vec<String>,
+    pub conflicts: Vec<Conflict>,
+    pub conflicts_limited: bool,
     pub read: usize,
     pub unreadable: usize,
     pub skipped: usize,
     pub limited: bool,
     pub matching_lines: usize,
     pub issues: Vec<SourceIssue>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Conflict {
+    pub field: String,
+    pub citations: [Citation; 2],
 }
 
 #[derive(Debug, Serialize)]
@@ -58,8 +68,10 @@ pub fn source_scope(root: &Path) -> io::Result<String> {
 }
 
 pub fn answer(root: &Path, scope: &str, question: &str) -> io::Result<Answer> {
-    if question.len() > 512 {
-        return Err(invalid("Enter a question of up to 512 bytes."));
+    if question.len() > MAX_QUESTION_BYTES {
+        return Err(invalid(&format!(
+            "Enter a question of up to {MAX_QUESTION_BYTES} bytes."
+        )));
     }
     let lower = question.to_lowercase();
     let terms: BTreeSet<_> = words(&lower)
@@ -72,15 +84,22 @@ pub fn answer(root: &Path, scope: &str, question: &str) -> io::Result<Answer> {
     }
     let (directory, device) = check_scope(root, scope)?;
     let mut scanner = Scanner {
+        root,
+        scope,
         terms,
         device,
         visited: 0,
         attempted: 0,
         bytes: 0,
         candidates: Vec::new(),
+        matching_sources: Vec::new(),
+        fields: BTreeMap::new(),
         answer: Answer::default(),
     };
     scanner.visit(directory, Path::new(""), 0);
+    for (path, expected) in scanner.matching_sources {
+        recheck_source(root, scope, &path, &expected)?;
+    }
     check_scope(root, scope)?;
     scanner.answer.sufficient = scanner.candidates.first().is_some_and(|best| {
         best.relevance.matched == scanner.terms.len() && best.relevance.adds_information
@@ -90,14 +109,65 @@ pub fn answer(root: &Path, scope: &str, question: &str) -> io::Result<Answer> {
         .into_iter()
         .map(|candidate| candidate.citation)
         .collect();
-    scanner.answer.conflicts = conflicts(&scanner.answer.citations);
+    scanner.answer.conflicts = scanner
+        .fields
+        .into_iter()
+        .filter_map(|(field, value)| {
+            Some(Conflict {
+                field,
+                citations: [value.citation, value.disagreement?],
+            })
+        })
+        .collect();
     Ok(scanner.answer)
 }
 
 /// Open a citation again under the same scope and return numbered surrounding lines.
 pub fn passage(root: &Path, scope: &str, relative: &Path, line: usize) -> io::Result<Passage> {
-    let (directory, device) = check_scope(root, scope)?;
-    let mut directory = directory;
+    if line == 0 {
+        return Err(invalid("Choose a cited line in an authorized text source."));
+    }
+    let (directory, name, stat) = resolve_source(root, scope, relative)?;
+    let text = read_source(&directory, name, &stat).map_err(io::Error::other)?;
+    let first_line = line.saturating_sub(2).max(1);
+    let lines: Vec<_> = text
+        .lines()
+        .skip(first_line - 1)
+        .take(line - first_line + 3)
+        .map(str::to_owned)
+        .collect();
+    if lines.len() <= line - first_line {
+        return Err(invalid(
+            "The cited line no longer exists. Ask again for current evidence.",
+        ));
+    }
+    recheck_source(root, scope, relative, &stat)?;
+    check_scope(root, scope)?;
+    Ok(Passage {
+        line,
+        first_line,
+        lines,
+    })
+}
+
+fn recheck_source(root: &Path, scope: &str, relative: &Path, expected: &Stat) -> io::Result<()> {
+    if resolve_source(root, scope, relative)
+        .is_ok_and(|(_, _, actual)| same_file_state(expected, &actual))
+    {
+        Ok(())
+    } else {
+        Err(invalid(
+            "A source is no longer available or has changed. Ask again for current evidence.",
+        ))
+    }
+}
+
+fn resolve_source<'a>(
+    root: &Path,
+    scope: &str,
+    relative: &'a Path,
+) -> io::Result<(Dir, &'a OsStr, Stat)> {
+    let (mut directory, device) = check_scope(root, scope)?;
     let mut names = relative
         .as_os_str()
         .as_bytes()
@@ -120,28 +190,12 @@ pub fn passage(root: &Path, scope: &str, relative: &Path, line: usize) -> io::Re
             depth += 1;
             continue;
         }
-        if !supported(Path::new(name)) || line == 0 {
+        if !supported(Path::new(name))
+            || FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+        {
             break;
         }
-        let text = read_source(&directory, name, &stat).map_err(io::Error::other)?;
-        let first_line = line.saturating_sub(2).max(1);
-        let lines: Vec<_> = text
-            .lines()
-            .skip(first_line - 1)
-            .take(line - first_line + 3)
-            .map(str::to_owned)
-            .collect();
-        if lines.len() <= line - first_line {
-            return Err(invalid(
-                "The cited line no longer exists. Ask again for current evidence.",
-            ));
-        }
-        check_scope(root, scope)?;
-        return Ok(Passage {
-            line,
-            first_line,
-            lines,
-        });
+        return Ok((directory, name, stat));
     }
     Err(invalid("Choose a cited line in an authorized text source."))
 }
@@ -175,6 +229,7 @@ fn check_scope(root: &Path, scope: &str) -> io::Result<(Dir, u64)> {
 struct Relevance {
     matched: usize,
     adds_information: bool,
+    exact_field: bool,
     has_field: bool,
 }
 
@@ -183,13 +238,23 @@ struct Candidate {
     citation: Citation,
 }
 
+struct FieldValue {
+    value: String,
+    citation: Citation,
+    disagreement: Option<Citation>,
+}
+
 struct Scanner<'a> {
+    root: &'a Path,
+    scope: &'a str,
     terms: BTreeSet<&'a str>,
     device: u64,
     visited: usize,
     attempted: usize,
     bytes: u64,
     candidates: Vec<Candidate>,
+    matching_sources: Vec<(PathBuf, Stat)>,
+    fields: BTreeMap<String, FieldValue>,
     answer: Answer,
 }
 
@@ -253,10 +318,16 @@ impl Scanner<'_> {
                 }
                 self.attempted += 1;
                 self.bytes += readable_size;
-                match read_source(directory, name, &stat) {
+                // A directory descriptor can stay open after a rename. Resolve
+                // the file again from the approved path before reading its text.
+                let (parent, name, current) = resolve_source(self.root, self.scope, path)?;
+                if !same_file_state(&stat, &current) {
+                    return Err(io::Error::other("Source changed before reading."));
+                }
+                match read_source(&parent, name, &stat) {
                     Ok(text) => {
                         self.answer.read += 1;
-                        self.collect(path, &text);
+                        self.collect(path, &text, stat);
                     }
                     Err(reason) => self.issue(path, reason),
                 }
@@ -276,7 +347,7 @@ impl Scanner<'_> {
         }
     }
 
-    fn collect(&mut self, path: &Path, text: &str) {
+    fn collect(&mut self, path: &Path, text: &str, stat: Stat) {
         let mut best: Option<(Relevance, usize, &str)> = None;
         for (index, text) in text.lines().enumerate() {
             let lower = text.to_lowercase();
@@ -287,13 +358,20 @@ impl Scanner<'_> {
                 continue;
             }
             self.answer.matching_lines += 1;
+            let field = split_field(&lower);
             let relevance = Relevance {
                 matched: matched.len(),
                 adds_information: !text.trim_start().starts_with('#')
                     && words(&lower)
                         .any(|word| !self.terms.contains(word) && !is_question_word(word)),
-                has_field: split_field(&lower).is_some(),
+                exact_field: field.is_some_and(|(label, _)| {
+                    words(label.trim_start_matches("the ")).collect::<BTreeSet<_>>() == self.terms
+                }),
+                has_field: field.is_some(),
             };
+            if relevance.adds_information && relevance.matched == self.terms.len() {
+                self.record_field(path, index + 1, text, &lower);
+            }
             if best
                 .as_ref()
                 .is_none_or(|(previous, _, _)| relevance > *previous)
@@ -304,6 +382,7 @@ impl Scanner<'_> {
         let Some((relevance, line, text)) = best else {
             return;
         };
+        self.matching_sources.push((path.to_owned(), stat));
         // One citation per source keeps repeated text from crowding out other files.
         let path = path.as_os_str().as_bytes();
         let position = self.candidates.partition_point(|item| {
@@ -323,6 +402,48 @@ impl Scanner<'_> {
                 },
             );
             self.candidates.truncate(MAX_CITATIONS);
+        }
+    }
+
+    fn record_field(&mut self, path: &Path, line: usize, text: &str, lower: &str) {
+        let lower = lower.trim_start_matches([' ', '\t', '-', '*']);
+        let Some((field, value)) = split_field(lower) else {
+            return;
+        };
+        let field_words: BTreeSet<_> = words(field).collect();
+        if !self.terms.is_subset(&field_words) {
+            return;
+        }
+        let field = words(field.trim_start_matches("the "))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if words(value).next().is_none() {
+            return;
+        }
+        let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+        let citation = || Citation {
+            path: path_bytes(path),
+            line,
+            text: text.to_owned(),
+        };
+        if let Some(previous) = self.fields.get_mut(&field) {
+            if previous.disagreement.is_none()
+                && previous.citation.path != path.as_os_str().as_bytes()
+                && previous.value != value
+            {
+                previous.disagreement = Some(citation());
+            }
+        } else if self.fields.len() < MAX_CONFLICT_FIELDS {
+            self.fields.insert(
+                field,
+                FieldValue {
+                    value,
+                    citation: citation(),
+                    disagreement: None,
+                },
+            );
+        } else {
+            self.answer.conflicts_limited = true;
         }
     }
 }
@@ -372,32 +493,11 @@ fn same_file_state(expected: &Stat, actual: &Stat) -> bool {
         && expected.st_ctime_nsec == actual.st_ctime_nsec
 }
 
-fn conflicts(citations: &[Citation]) -> Vec<String> {
-    let mut values = BTreeMap::<String, BTreeSet<String>>::new();
-    for citation in citations {
-        let lower = citation
-            .text
-            .trim_start_matches([' ', '\t', '-', '*'])
-            .to_lowercase();
-        let Some((label, value)) = split_field(&lower) else {
-            continue;
-        };
-        let label = words(label.trim_start().trim_start_matches("the "))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let value = words(value).collect::<Vec<_>>().join(" ");
-        if !label.is_empty() && !value.is_empty() {
-            values.entry(label).or_default().insert(value);
-        }
-    }
-    values
-        .into_iter()
-        .filter_map(|(label, variants)| (variants.len() > 1).then_some(label))
-        .collect()
-}
-
 fn split_field(text: &str) -> Option<(&str, &str)> {
-    text.split_once(':').or_else(|| text.split_once(" is "))
+    [text.split_once(':'), text.split_once(" is ")]
+        .into_iter()
+        .flatten()
+        .min_by_key(|(field, _)| field.len())
 }
 
 fn path_bytes(path: &Path) -> Vec<u8> {

@@ -3,7 +3,7 @@ import SwiftUI
 
 struct FolderSourceQuestionView: View {
     let root: Data
-    let folderIsCurrent: Bool
+    let isFolderCurrent: () -> Bool
     let executable: String
     let close: () -> Void
 
@@ -28,10 +28,16 @@ struct FolderSourceQuestionView: View {
         let reason: String
     }
 
+    private struct Conflict: Decodable {
+        let field: String
+        let citations: [Citation]
+    }
+
     private struct Answer: Decodable {
         let citations: [Citation]
         let sufficient: Bool
-        let conflicts: [String]
+        let conflicts: [Conflict]
+        let conflictsLimited: Bool
         let read: Int
         let unreadable: Int
         let skipped: Int
@@ -50,6 +56,8 @@ struct FolderSourceQuestionView: View {
         let citation: Citation
         let passage: Passage
     }
+
+    private var folderIsCurrent: Bool { isFolderCurrent() }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -116,21 +124,22 @@ struct FolderSourceQuestionView: View {
                 if !result.sufficient {
                     Text("Insufficient evidence in the text checked.").font(.headline)
                 }
-                if !result.conflicts.isEmpty {
-                    Text("Possible conflicting sources about \(result.conflicts.joined(separator: ", ")). Review the passages before relying on a value.")
-                        .fontWeight(.medium)
+                ForEach(result.conflicts.indices, id: \.self) { index in
+                    let conflict = result.conflicts[index]
+                    Text("Sources may disagree about \(conflict.field).").font(.headline)
+                    ForEach(conflict.citations.indices, id: \.self) { index in
+                        citationView(conflict.citations[index])
+                    }
+                }
+                if result.conflictsLimited {
+                    Text("Conflict check reached its limit. More fields may disagree.")
+                        .foregroundStyle(.secondary)
                 }
                 if !result.citations.isEmpty {
                     Text(result.sufficient ? "Answer from folder text" : "Related passages").font(.headline)
                 }
                 ForEach(result.citations.indices, id: \.self) { index in
-                    let cite = result.citations[index]
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(cite.text).lineLimit(3).textSelection(.enabled)
-                        Button(cite.location) { open(cite) }
-                            .buttonStyle(.link)
-                            .disabled(progress != nil)
-                    }
+                    citationView(result.citations[index])
                 }
                 if result.citations.count < result.matchingLines {
                     Text("Showing the best passage from each of \(result.citations.count) files. \(result.matchingLines) lines matched.")
@@ -146,6 +155,15 @@ struct FolderSourceQuestionView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func citationView(_ cite: Citation) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(cite.text).lineLimit(3).textSelection(.enabled)
+            Button(cite.location) { open(cite) }
+                .buttonStyle(.link)
+                .disabled(progress != nil)
         }
     }
 
@@ -183,7 +201,20 @@ struct FolderSourceQuestionView: View {
         let question = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
         clearResult()
-        read("answer", [Data(scope.utf8), Data(question.utf8)], progress: "Reading text sources…") { (result: Answer) in
+        let bytes = Data(question.utf8)
+        guard bytes.count <= 512 else {
+            error = "Enter a question of up to 512 bytes."
+            return
+        }
+        let input = Pipe()
+        do {
+            // The bounded question fits in the pipe before the helper starts.
+            try input.fileHandleForWriting.write(contentsOf: bytes)
+        } catch {
+            self.error = error.localizedDescription
+            return
+        }
+        read("answer", [Data(scope.utf8)], input: input, progress: "Reading text sources…") { (result: Answer) in
             answer = result
         }
     }
@@ -203,11 +234,18 @@ struct FolderSourceQuestionView: View {
         }
     }
 
-    private func read<Value: Decodable>(_ action: String, _ args: [Data],
+    private func read<Value: Decodable>(_ action: String, _ args: [Data], input: Pipe? = nil,
                                         progress message: String, apply: @escaping (Value) -> Void) {
         progress = message
         error = nil
-        worker.submit(executable: executable, arguments: [Data(action.utf8), root] + args) { response in
+        worker.submit(executable: executable, arguments: [Data(action.utf8), root] + args,
+                      input: input, inheritEnvironment: false, onStart: {
+            try? input?.fileHandleForWriting.close()
+        }) { response in
+            guard folderIsCurrent else {
+                revoke()
+                return
+            }
             progress = nil
             do {
                 let decoder = JSONDecoder()

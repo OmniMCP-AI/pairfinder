@@ -11,7 +11,7 @@ struct FolderQuestionRequest: Identifiable {
 
 struct FolderQuestionSheet: View {
     let request: FolderQuestionRequest
-    let folderIsCurrent: Bool
+    let isFolderCurrent: () -> Bool
     let onFileChange: () -> Void
     let revealFolder: (Data) -> Bool
     @Environment(\.dismiss) private var dismiss
@@ -60,7 +60,7 @@ struct FolderQuestionSheet: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             if useTextSources {
-                FolderSourceQuestionView(root: request.root, folderIsCurrent: folderIsCurrent,
+                FolderSourceQuestionView(root: request.root, isFolderCurrent: isFolderCurrent,
                                          executable: queryExecutable) { dismiss() }
             } else {
                 fileQuestionControls

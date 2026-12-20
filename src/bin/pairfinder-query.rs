@@ -12,7 +12,7 @@ fn main() {
 #[cfg(unix)]
 fn run() -> io::Result<()> {
     use pairfinder_core::folder_query::{find, inspect, sources};
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::path::Path;
 
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -20,7 +20,7 @@ fn run() -> io::Result<()> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "expected: find folder name [from until] | inspect folder basename | scope folder | answer folder scope question | passage folder scope relative-path line",
+            "expected: find folder name [from until] | inspect folder basename | scope folder | answer folder scope (question on stdin) | passage folder scope relative-path line",
         )
     };
     let date = |value: &std::ffi::OsStr| {
@@ -33,10 +33,16 @@ fn run() -> io::Result<()> {
         [action, root] if action == "scope" => {
             serde_json::to_writer(&mut out, &sources::source_scope(Path::new(root))?)
         }
-        [action, root, scope, question] if action == "answer" => serde_json::to_writer(
-            &mut out,
-            &sources::answer(Path::new(root), utf8(scope)?, utf8(question)?)?,
-        ),
+        [action, root, scope] if action == "answer" => {
+            let mut question = String::new();
+            io::stdin()
+                .take(sources::MAX_QUESTION_BYTES as u64 + 1)
+                .read_to_string(&mut question)?;
+            serde_json::to_writer(
+                &mut out,
+                &sources::answer(Path::new(root), utf8(scope)?, &question)?,
+            )
+        }
         [action, root, scope, path, line] if action == "passage" => {
             let line = line
                 .to_str()

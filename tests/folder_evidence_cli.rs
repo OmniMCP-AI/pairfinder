@@ -2,18 +2,36 @@
 
 use serde_json::Value;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 const CLI: &str = env!("CARGO_BIN_EXE_pairfinder-query");
 
 fn query(action: &str, root: &Path, arguments: &[&str]) -> Output {
-    Command::new(CLI)
-        .arg(action)
-        .arg(root)
-        .args(arguments)
-        .output()
-        .unwrap()
+    let mut command = Command::new(CLI);
+    command.arg(action).arg(root);
+    if action == "answer" {
+        let [scope, question] = arguments else {
+            panic!("Answer requires a scope and a question");
+        };
+        let mut child = command
+            .arg(scope)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(question.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    } else {
+        command.args(arguments).output().unwrap()
+    }
 }
 
 fn json(output: Output) -> Value {
@@ -89,7 +107,10 @@ fn reports_disagreeing_sources_and_gaps_and_rechecks_revoked_access() {
     let grant = grant.as_str().unwrap();
     let ask = |question| json(query("answer", &root, &[grant, question]));
     let answer = ask("What is the launch date?");
-    assert_eq!(answer["conflicts"], serde_json::json!(["launch date"]));
+    let conflicts = answer["conflicts"].as_array().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0]["field"], "launch date");
+    assert_eq!(conflicts[0]["citations"].as_array().unwrap().len(), 2);
     assert_eq!(answer["citations"].as_array().unwrap().len(), 2);
     assert_eq!(answer["unreadable"], 1);
     assert_eq!(
@@ -131,4 +152,75 @@ fn reports_disagreeing_sources_and_gaps_and_rechecks_revoked_access() {
         &[new_grant.as_str().unwrap(), "launch date"],
     ));
     assert_eq!(answer["citations"][0]["text"], "Launch date: 26 June");
+}
+
+#[test]
+fn reports_conflicting_values_beyond_the_top_citations() {
+    let root = tempfile::tempdir().unwrap();
+    for index in 0..10 {
+        fs::write(
+            root.path().join(format!("{index}.txt")),
+            "Launch date: 12 June\n",
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.path().join("public.md"),
+        "Launch date owner: release team\nLaunch date: 19 June\n",
+    )
+    .unwrap();
+    let grant = json(query("scope", root.path(), &[]));
+    let answer = json(query(
+        "answer",
+        root.path(),
+        &[grant.as_str().unwrap(), "What is the launch date?"],
+    ));
+    assert_eq!(answer["citations"].as_array().unwrap().len(), 8);
+    let conflict = &answer["conflicts"][0];
+    assert_eq!(conflict["field"], "launch date");
+    let citations = conflict["citations"].as_array().unwrap();
+    let differing = citations
+        .iter()
+        .find(|citation| citation["text"] == "Launch date: 19 June")
+        .unwrap();
+    assert_eq!(differing["line"], 2);
+    assert_eq!(
+        differing["path"],
+        serde_json::to_value(b"public.md").unwrap()
+    );
+}
+
+#[test]
+fn stops_at_the_source_limit_and_discloses_partial_coverage() {
+    let root = tempfile::tempdir().unwrap();
+    for index in 0..130 {
+        fs::write(
+            root.path().join(format!("{index}.txt")),
+            "Launch date: 12 June\n",
+        )
+        .unwrap();
+    }
+    let grant = json(query("scope", root.path(), &[]));
+    let answer = json(query(
+        "answer",
+        root.path(),
+        &[grant.as_str().unwrap(), "Launch date"],
+    ));
+    assert_eq!(answer["read"], 128);
+    assert_eq!(answer["limited"], true);
+    assert_eq!(answer["citations"].as_array().unwrap().len(), 8);
+}
+
+#[test]
+fn reports_a_field_conflict_when_values_contain_colons() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("internal.md"), "Launch time is 10:00\n").unwrap();
+    fs::write(root.path().join("public.md"), "Launch time is 11:00\n").unwrap();
+    let grant = json(query("scope", root.path(), &[]));
+    let answer = json(query(
+        "answer",
+        root.path(),
+        &[grant.as_str().unwrap(), "What is the launch time?"],
+    ));
+    assert_eq!(answer["conflicts"][0]["field"], "launch time");
 }
