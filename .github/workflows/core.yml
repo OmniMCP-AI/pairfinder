@@ -5,6 +5,13 @@ on:
   pull_request:
 
 jobs:
+  windows-portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check portable operations on Windows
+        run: cargo test --no-default-features --lib --test listing --test create --test zip_cli --test free_space --test space_cli --test compare_unsupported
   test:
     strategy:
       matrix:

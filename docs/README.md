@@ -19,3 +19,7 @@ Start with the [v0.2 specification](specs/spec-v0.2-mvp.md) and the
 P0 is the first release, P1 is follow-up work and P2 is longer-term exploration.
 A priority never grants permission to run an agent. The issues define work and evidence.
 The v0.2 spec and requirements supersede earlier product proposals in the research notes.
+
+The Windows CI job exercises core listing and creation, ZIP previews, free-space
+history, and the explicit unsupported response for native folder comparison.
+The Windows and Linux desktop acceptance criteria remain in the roadmap.

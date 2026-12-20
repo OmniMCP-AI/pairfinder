@@ -1,10 +1,7 @@
-#![cfg(unix)]
-
 use pairfinder_core::free_space::{Monitor, Status};
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -57,6 +54,7 @@ fn warning_output_reflects_snooze() -> std::io::Result<()> {
 }
 
 #[test]
+#[cfg(unix)]
 fn preexisting_pid_temporary_file_is_not_removed() {
     let directory = tempfile::tempdir().unwrap();
     let state = directory.path().join("state.json");
@@ -95,9 +93,10 @@ fn competing_processes_serialize_complete_updates() {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(directory.path().join("state.json.lock"))
         .unwrap();
-    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    lock.lock().unwrap();
     let spawn = |volume: &str| {
         OwnedChild(Some(
             Command::new(env!("CARGO_BIN_EXE_pairfinder-space"))
@@ -120,7 +119,7 @@ fn competing_processes_serialize_complete_updates() {
         second.0.as_mut().unwrap().try_wait().unwrap().is_none(),
         "second process did not wait for the lock"
     );
-    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) }, 0);
+    lock.unlock().unwrap();
     assert!(first.wait().unwrap().success());
     assert!(second.wait().unwrap().success());
     let saved = Monitor::load(fs::File::open(state).unwrap()).unwrap();

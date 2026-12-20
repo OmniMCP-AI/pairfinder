@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
 use std::path::Path;
 
 fn main() {
@@ -33,16 +32,9 @@ fn run() -> io::Result<()> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(lock_name)?;
-    loop {
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0 {
-            break;
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
+    lock.lock()?;
     let mut monitor = match fs::File::open(path) {
         Ok(file) => Monitor::load(file)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Monitor::new(10_000_000_000),
