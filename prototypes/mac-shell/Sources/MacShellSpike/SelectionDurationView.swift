@@ -130,31 +130,31 @@ struct TeachInterfaceSheet: View {
                             }
                         }
                     }
-                } else {
-                    Section("Feature Request") {
-                        TextField("Describe a field or paste a reference excerpt", text: $request, axis: .vertical)
-                            .lineLimit(2...4)
-                            .onChange(of: request) { _ in
-                                draftLabel = nil
-                                unsupportedRequest = false
-                            }
-                        Text("Try “Show the total duration of selected videos.”")
-                            .font(.caption).foregroundStyle(.secondary)
-                        HStack {
-                            Button("Generate Preview") {
-                                draftLabel = BrowserPreferences.suggestSelectionDuration(description)
-                                unsupportedRequest = draftLabel == nil
-                            }
+                }
+                Section("Feature Request") {
+                    TextField("Describe a field or paste a reference excerpt", text: $request, axis: .vertical)
+                        .lineLimit(2...4)
+                        .onChange(of: request) { _ in
+                            draftLabel = nil
+                            unsupportedRequest = false
+                        }
+                    Text("Try “Show the total duration of selected videos.”")
+                        .font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Button("Generate Preview") {
+                            draftLabel = BrowserPreferences.suggestSelectionDuration(description)
+                            unsupportedRequest = draftLabel == nil
+                            if draftLabel != nil, let field = preferences.selectionDurationField { draftLabel = field.label }
+                        }
+                        .disabled(description.isEmpty)
+                        Button("Export Request…") { exporting = true }
                             .disabled(description.isEmpty)
-                            Button("Export Request…") { exporting = true }
-                                .disabled(description.isEmpty)
-                        }
-                        if unsupportedRequest {
-                            Text("This version can add a status field that totals video duration. Export your request to share another feature idea.")
-                                .foregroundStyle(.secondary)
-                        }
-                        if let exportError { Text(exportError).foregroundStyle(.red) }
                     }
+                    if unsupportedRequest {
+                        Text("This version can add a status field that totals video duration. Export your request to share another feature idea.")
+                            .foregroundStyle(.secondary)
+                    }
+                    if let exportError { Text(exportError).foregroundStyle(.red) }
                 }
                 if let draftLabel {
                     let label = draftLabel.trimmingCharacters(in: .whitespacesAndNewlines)
