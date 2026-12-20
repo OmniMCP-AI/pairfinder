@@ -33,3 +33,8 @@ jobs:
           swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
             -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/ImageOverlay/main.swift -o "$check_dir/overlay-check"
           TMPDIR="$check_dir" "$check_dir/overlay-check"
+          swiftc -target "$target" -parse-as-library -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" \
+            prototypes/mac-shell/Sources/MacShellSpike/{FileActionSheet,FinderTransfer}.swift \
+            prototypes/mac-shell/Checks/Finder/main.swift -o "$check_dir/finder-check"
+          TMPDIR="$check_dir" "$check_dir/finder-check"

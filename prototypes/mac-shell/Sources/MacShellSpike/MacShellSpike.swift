@@ -157,7 +157,7 @@ private struct ShellView: View {
     @State private var recoveryRequest: RecoveryRequest?
     @State private var fileAction: FileAction?
     @State private var finderCopy: FinderCopy?
-    @State private var incomingTransfer = UUID()
+    @State private var incomingTransfer: UUID?
 
     private var activeModel: PaneModel { lastActive.active == .right ? right : left }
     private var previewPath: Data? { activeModel.selectedItem?.path }
@@ -276,7 +276,7 @@ private struct ShellView: View {
         .onDisappear {
             if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
             keyMonitor = nil
-            incomingTransfer = UUID()
+            incomingTransfer = nil
             left.stop()
             right.stop()
             previewWorker.cancel()
@@ -302,7 +302,7 @@ private struct ShellView: View {
         into model: PaneModel, openFolder: Bool,
         read: (@escaping ([URL]) -> Void) -> Void
     ) -> Bool {
-        guard window?.attachedSheet == nil, finderCopy == nil else { return false }
+        guard window?.attachedSheet == nil, finderCopy == nil, incomingTransfer == nil else { return false }
         let token = UUID()
         incomingTransfer = token
         let destination = model.navigation.rawPath
@@ -310,7 +310,9 @@ private struct ShellView: View {
             DispatchQueue.global(qos: .userInitiated).async {
                 let input = Result { try FinderTransfer.prepare(urls, openFolder: openFolder) }
                 DispatchQueue.main.async {
-                    guard incomingTransfer == token, model.navigation.rawPath == destination,
+                    guard incomingTransfer == token else { return }
+                    incomingTransfer = nil
+                    guard model.navigation.rawPath == destination,
                           window?.attachedSheet == nil, finderCopy == nil else { return }
                     switch input {
                     case .success(.folder(let path)):

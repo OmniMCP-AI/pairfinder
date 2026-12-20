@@ -76,8 +76,8 @@ enum FinderTransfer {
                 guard openFolder, urls.count == 1 else { throw Rejection.folder }
                 return .folder(path)
             case S_IFREG:
-                guard let name = path.split(separator: 47).last else { throw Rejection.unsupportedItem }
-                files.append(File(path: path, name: Data(name)))
+                guard let separator = path.lastIndex(of: 47) else { throw Rejection.unsupportedItem }
+                files.append(File(path: path, name: Data(path[path.index(after: separator)...])))
             default:
                 throw Rejection.unsupportedItem
             }
