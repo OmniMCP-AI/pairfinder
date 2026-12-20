@@ -2,6 +2,8 @@
 
 pub mod folder_purpose;
 pub mod free_space;
+#[cfg(unix)]
+pub mod recovery;
 
 use std::fs;
 use std::io;

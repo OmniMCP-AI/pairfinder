@@ -19,6 +19,11 @@ private struct Item: Identifiable, Hashable, Sendable {
     }
 }
 
+private struct RecoveryRequest: Identifiable {
+    let id = UUID()
+    let selectedFile: Data?
+}
+
 private final class PaneModel: ObservableObject {
     @Published var navigation: PaneNavigation
     @Published var items: [Item] = []
@@ -141,6 +146,7 @@ private struct ShellView: View {
     @State private var purposeFolder: String?
     @State private var compareOpen = false
     @State private var openWithItem: Item?
+    @State private var recoveryRequest: RecoveryRequest?
 
     private var previewPath: Data? {
         let model = lastActive.active == .right ? right : left
@@ -159,12 +165,25 @@ private struct ShellView: View {
             }
         }
         .background(WindowReader { window = $0 })
-        .toolbar { Button("Compare") { compareOpen = true } }
+        .toolbar {
+            Button("Compare") { compareOpen = true }
+            Button("Recovery") {
+                let active = lastActive.active == .right ? right : left
+                let path = active.items.first { $0.id == active.selection && !$0.directory }?.path
+                recoveryRequest = RecoveryRequest(selectedFile: path)
+            }
+        }
         .sheet(isPresented: $compareOpen) {
             ComparisonSheet(leftPath: left.navigation.rawPath, rightPath: right.navigation.rawPath)
         }
         .sheet(item: $openWithItem) { item in
             OpenWithSheet(file: item.fileURL, name: item.name)
+        }
+        .sheet(item: $recoveryRequest) { request in
+            RecoverySheet(selectedFile: request.selectedFile) {
+                left.reload()
+                right.reload()
+            }
         }
         .sheet(item: Binding(get: { purposeFolder.map(PurposeFolder.init) }, set: { purposeFolder = $0?.path })) { folder in
             PurposeSheet(folder: folder.path)
