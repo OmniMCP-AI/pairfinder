@@ -5,6 +5,23 @@ struct CleaningDraft {
     enum Change {
         case destination([String])
         case exclude
+
+        func description(for source: [String]) -> String {
+            let name = source.joined(separator: "/")
+            switch self {
+            case .destination(let path): return "Move “\(name)” to “\(path.joined(separator: "/"))”."
+            case .exclude: return "Keep “\(name)” in its original location."
+            }
+        }
+    }
+
+    struct Refinement {
+        fileprivate let entry: CleaningReport.Entry
+        fileprivate let change: Change
+        fileprivate let scope: Scope
+        let conflict: String?
+
+        var message: String { change.description(for: entry.path) }
     }
 
     private struct Edit {
@@ -14,7 +31,7 @@ struct CleaningDraft {
         var change: Change
     }
 
-    private struct Scope: Equatable {
+    fileprivate struct Scope: Equatable {
         let root: Data
         let identity: CleaningPreviewSource.RootIdentity
     }
@@ -62,6 +79,58 @@ struct CleaningDraft {
 
     static func pathID(_ path: [String]) -> [Data] { path.map { Data($0.utf8) } }
 
+    func suggestRefinement(_ request: String, root: Data, report: CleaningReport) throws -> Refinement? {
+        let instruction = request.trimmingCharacters(in: .whitespacesAndNewlines)
+        let keep = #/(?i:keep|leave) ([^\r\n]+?) (?i:in place|where it is)[.!]?/#
+        let move = #/(?i:move) ("[^"\r\n]+"|“[^”\r\n]+”|[^\r\n]+?) (?i:to) ("[^"\r\n]+/"|“[^”\r\n]+/”|[^\r\n]+\/)[.!]?/#
+        let input: String
+        let folder: [String]?
+        if let match = instruction.wholeMatch(of: keep) {
+            input = unquoted(match.1)
+            folder = nil
+        } else if let match = instruction.wholeMatch(of: move) {
+            input = unquoted(match.1)
+            folder = String(unquoted(match.2).dropLast()).components(separatedBy: "/")
+        } else {
+            return nil
+        }
+        let path = Self.pathID(input.components(separatedBy: "/"))
+        let matches = report.entries.filter { entry in
+            !entry.directory && (path.count == 1 ? entry.pathBytes.last == path.first : entry.pathBytes == path)
+        }
+        guard !matches.isEmpty else {
+            throw InvalidEdit(message: "No reviewed file has that exact name or relative path.")
+        }
+        guard matches.count == 1, let entry = matches.first else {
+            throw InvalidEdit(message: "More than one file has that name. Use its original relative path.")
+        }
+        guard report.plan != nil, entry.revision != nil, let scope = try scopedSnapshot(root: root, report: report).scope else {
+            throw InvalidEdit(message: "This file has no editable review. Review the folder again.")
+        }
+        let conflict = current.edits[entry.pathBytes].map { $0.change.description(for: $0.source) }
+        let change = folder.map { Change.destination($0 + entry.path.suffix(1)) } ?? .exclude
+        try validate(change, entry: entry, report: report)
+        return Refinement(entry: entry, change: change, scope: scope, conflict: conflict)
+    }
+
+    mutating func useRefinement(_ refinement: Refinement, root: Data, report: CleaningReport) throws {
+        guard let identity = report.rootIdentity, refinement.scope == Scope(root: root, identity: identity) else {
+            throw InvalidEdit(message: "The reviewed folder changed. Review the request again.")
+        }
+        guard refinement.conflict == nil, current.edits[refinement.entry.pathBytes] == nil else {
+            throw InvalidEdit(message: "This file already has an explicit edit. Use the proposed tree to change it.")
+        }
+        try change(refinement.change, entry: refinement.entry, root: root, report: report)
+    }
+
+    private func unquoted(_ operand: Substring) -> String {
+        let text = operand.trimmingCharacters(in: .whitespaces)
+        if text.count >= 2, (text.first == "\"" && text.last == "\"") || (text.first == "“" && text.last == "”") {
+            return String(text.dropFirst().dropLast())
+        }
+        return text
+    }
+
     mutating func change(_ change: Change, entry: CleaningReport.Entry, root: Data, report: CleaningReport) throws {
         guard let revision = entry.revision, !entry.directory,
               report.entries.contains(where: { $0.pathBytes == entry.pathBytes && $0.revision == revision }) else {
@@ -71,12 +140,7 @@ struct CleaningDraft {
         if let saved = update.edits[entry.pathBytes], saved.revision != revision {
             throw InvalidEdit(message: "Reset or undo the edit before editing the changed original.")
         }
-        if case .destination(let destination) = change {
-            try validate(destination)
-            guard report.plan?.moves.contains(where: { Self.pathID($0.source) == entry.pathBytes }) == true else {
-                throw InvalidEdit(message: "This original has no reviewed move to edit.")
-            }
-        }
+        try validate(change, entry: entry, report: report)
         update.edits[entry.pathBytes] = Edit(source: entry.path, revision: revision, proposal: entry.proposed, change: change)
         save(update)
     }
@@ -306,6 +370,14 @@ struct CleaningDraft {
                 && !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
         }) else {
             throw InvalidEdit(message: "Enter relative folder and file names without leading dots or unsupported characters.")
+        }
+    }
+
+    private func validate(_ change: Change, entry: CleaningReport.Entry, report: CleaningReport) throws {
+        guard case .destination(let destination) = change else { return }
+        try validate(destination)
+        guard report.plan?.moves.contains(where: { Self.pathID($0.source) == entry.pathBytes }) == true else {
+            throw InvalidEdit(message: "This original has no reviewed move to edit.")
         }
     }
 

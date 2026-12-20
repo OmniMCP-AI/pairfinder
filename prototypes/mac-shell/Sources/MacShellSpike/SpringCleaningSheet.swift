@@ -28,6 +28,7 @@ struct SpringCleaningSheet: View {
     @State private var refinementError: String?
     @State private var refinementConsent: RefinementConsent?
     @State private var suggestedGrouping: DraftGrouping?
+    @State private var suggestedEdit: CleaningDraft.Refinement?
     @State private var refinementTask: Task<Void, Never>?
     @State private var draftsWithCustomersOverride: Bool?
     @State private var correctionVisit = UUID()
@@ -112,9 +113,10 @@ struct SpringCleaningSheet: View {
             } else if let report {
                 purpose(report)
                 HStack {
-                    TextField("Try “Keep drafts under each customer”", text: refinementInput)
+                    TextField("Try “Leave scan-017.pdf where it is”", text: refinementInput)
                         .focused($input, equals: .refinement)
                         .onSubmit(refine)
+                        .help("Try “Group drafts together” or “Move Acme draft 2.docx to Acme/Drafts/”.")
                     Button("Refine", action: refine).disabled(refinement.isEmpty)
                     Button("Refine with Ollama…") {
                         refinementConsent = RefinementConsent(prompt: refinement.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -135,6 +137,24 @@ struct SpringCleaningSheet: View {
                              : "Ollama suggested putting drafts in one shared area.")
                         Button("Use Grouping in Preview") { previewGrouping(suggestedGrouping) }
                         Button("Dismiss") { self.suggestedGrouping = nil }
+                    }
+                }
+                if let suggestedEdit {
+                    HStack {
+                        Text(suggestedEdit.message).textSelection(.enabled)
+                        if let conflict = suggestedEdit.conflict {
+                            Text("Current edit · \(conflict)").foregroundStyle(.secondary).textSelection(.enabled)
+                        } else {
+                            Button("Update Preview") {
+                                guard approvalPipe != nil else { return }
+                                updateDraft {
+                                    try draft.useRefinement(suggestedEdit, root: request.root, report: report)
+                                    refinement = ""
+                                }
+                            }
+                            .disabled(approvalPipe == nil)
+                        }
+                        Button("Dismiss") { self.suggestedEdit = nil }
                     }
                 }
                 groupingPreference
@@ -578,7 +598,21 @@ struct SpringCleaningSheet: View {
         case "group drafts together":
             previewGrouping(.together)
         default:
-            refinementError = "Try “Keep drafts under each customer” or “Group drafts together”."
+            guard let report else { return }
+            do {
+                if let suggestion = try draft.suggestRefinement(refinement, root: request.root, report: report) {
+                    guard request.skill == nil, approvalPipe != nil else {
+                        refinementError = "Start an editable folder review to change a specific file."
+                        return
+                    }
+                    refinementError = nil
+                    suggestedEdit = suggestion
+                } else {
+                    refinementError = "Try “Group drafts together”, “Leave scan-017.pdf where it is”, or “Move Acme draft 2.docx to Acme/Drafts/”."
+                }
+            } catch {
+                refinementError = error.localizedDescription
+            }
         }
     }
 
@@ -586,6 +620,7 @@ struct SpringCleaningSheet: View {
         guard report != nil, !loading, !batchRunning, approval == nil, refinementTask == nil else { return }
         let id = reviewID
         refinementError = nil
+        suggestedEdit = nil
         refinementTask = Task { @MainActor in
             do {
                 let withCustomers = try await LocalQuestionModel.draftsWithCustomers(refinement: prompt, model: model)
@@ -603,7 +638,7 @@ struct SpringCleaningSheet: View {
                 case LocalQuestionModel.Failure.invalidReply:
                     refinementError = "Ollama returned an invalid draft grouping."
                 case LocalQuestionModel.Failure.unavailable:
-                    refinementError = "Ollama is unavailable at 127.0.0.1:11434. The two offline refinements are still available."
+                    refinementError = "Ollama is unavailable at 127.0.0.1:11434. Use Refine for offline edits."
                 default:
                     refinementError = error.localizedDescription
                 }
@@ -614,6 +649,7 @@ struct SpringCleaningSheet: View {
     private func cancelModelRefinement() {
         refinementConsent = nil
         suggestedGrouping = nil
+        suggestedEdit = nil
         refinementTask?.cancel()
         refinementTask = nil
     }

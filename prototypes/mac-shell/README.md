@@ -287,9 +287,18 @@ have no effect on access or approval requirements.
 Browse the original and proposed trees independently. The review keeps signed
 and editable versions, marks draft archive candidates and leaves ambiguous
 files in place. Select a proposed file and use **Keep selected file in place**
-to remove its move from the simulation. This choice survives the supported
-offline refinements, “Keep drafts under each customer” and “Group drafts
-together”. Content shown in Quick Look stays separate from purpose inference.
+to remove its move from the simulation. Content shown in Quick Look stays
+separate from purpose inference.
+
+Choose **Refine** for offline requests such as “Leave scan-017.pdf where it is”
+or “Move Acme draft 2.docx to Acme/Drafts/”. Use the exact original filename or
+relative path. End destination folders with a slash, and quote a filename that
+contains “ to ”. A move changes an existing proposal and keeps the original
+filename. Check the exact paths and choose **Update Preview** to accept the edit.
+When a file already has an edit or exclusion, the request shows the current
+choice. Change it in the proposed tree if needed. Named edits and exclusions
+survive “Keep drafts under each customer”, “Group drafts together” and later
+Ollama grouping refinements.
 
 Use **Refine with Ollama…** to request either draft grouping in your own words.
 Review the text and confirm local-only mode before sending it to Ollama at
@@ -640,8 +649,13 @@ folder and filename. The preview shows the compressed size, actual extracted
 size and literal `gzip` arguments. The 32 MiB extraction limit applies to all
 Gzip members combined. A `.tar.gz` file extracts to a single `.tar` file.
 
+For a local XML or binary `.plist` up to 2 MiB, choose **Convert Property List
+to JSON…**. Review the JSON sample, measured size and literal `plutil` arguments
+before saving. Property list dates and other values without a JSON representation
+cause the conversion to fail. [macOS `plutil` manual](https://keith.github.io/xcode-man-pages/plutil.1.html)
+
 Changes to the conversion settings require a new preview. Approval runs Apple's
-`/usr/bin/textutil` or `/usr/bin/gzip` on a private staged copy and publishes to
+`/usr/bin/textutil`, `/usr/bin/gzip` or `/usr/bin/plutil` on a private staged copy and publishes to
 an unoccupied path. The original stays in place. The utility can read the staged
 input and macOS libraries and fonts, and it writes to PairFinder's inherited
 output descriptor. The macOS sandbox denies direct network access and
