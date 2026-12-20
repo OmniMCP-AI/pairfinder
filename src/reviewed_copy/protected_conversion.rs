@@ -40,39 +40,55 @@ const PROFILE: &str = r#"
 "#;
 
 #[derive(Clone, Copy)]
+enum TextFormat {
+    Rtf,
+    Html,
+}
+
+impl TextFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Rtf => "rtf",
+            Self::Html => "html",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 enum Recipe {
-    TextToRtf(u8),
+    Text(TextFormat, u8),
     Gzip(u8),
 }
 
 impl Recipe {
     fn utility(self) -> &'static str {
         match self {
-            Self::TextToRtf(_) => "/usr/bin/textutil",
+            Self::Text(..) => "/usr/bin/textutil",
             Self::Gzip(_) => "/usr/bin/gzip",
         }
     }
 
     fn input_limit(self) -> u64 {
         match self {
-            Self::TextToRtf(_) => 2 * 1024 * 1024,
+            Self::Text(..) => 2 * 1024 * 1024,
             Self::Gzip(_) => 16 * 1024 * 1024,
         }
     }
 
     fn extensions(self) -> (Option<&'static str>, &'static str) {
         match self {
-            Self::TextToRtf(_) => (Some("txt"), "rtf"),
+            Self::Text(format, _) => (Some("txt"), format.extension()),
             Self::Gzip(_) => (None, "gz"),
         }
     }
 
     fn verify_output(self, output: &mut File) -> io::Result<()> {
         let (expected, format): (&[u8], &str) = match self {
-            Self::TextToRtf(_) => (b"{\\rtf", "RTF"),
+            Self::Text(TextFormat::Rtf, _) => (b"{\\rtf", "RTF"),
+            Self::Text(TextFormat::Html, _) => (b"<!DOCTYPE html", "HTML"),
             Self::Gzip(_) => (b"\x1f\x8b\x08", "Gzip"),
         };
-        let mut header = [0; 5];
+        let mut header = [0; b"<!DOCTYPE html".len()];
         let header = &mut header[..expected.len()];
         output.rewind()?;
         output.read_exact(header)?;
@@ -96,6 +112,8 @@ pub struct ProtectedConversion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     points: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    html_points: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     gzip_level: Option<u8>,
     stage_id: u64,
 }
@@ -103,8 +121,24 @@ pub struct ProtectedConversion {
 impl ProtectedConversion {
     /// Capture a no-write preview. The caller must authorize both paths.
     pub fn preview(source: &Path, output: &Path, points: u8) -> io::Result<(Self, String)> {
+        Self::preview_text(source, output, TextFormat::Rtf, points)
+    }
+
+    /// Convert a bounded text sample to the markup that the save will produce.
+    pub fn preview_html(source: &Path, output: &Path, points: u8) -> io::Result<(Self, String)> {
+        let (plan, sample) = Self::preview_text(source, output, TextFormat::Html, points)?;
+        let html = render_text_sample(plan.recipe()?, &sample)?;
+        Ok((plan, html))
+    }
+
+    fn preview_text(
+        source: &Path,
+        output: &Path,
+        format: TextFormat,
+        points: u8,
+    ) -> io::Result<(Self, String)> {
         validate_points(points)?;
-        let (plan, bytes) = Self::preview_input(source, output, Recipe::TextToRtf(points))?;
+        let (plan, bytes) = Self::preview_input(source, output, Recipe::Text(format, points))?;
         let mut characters = as_text(&bytes)?.chars();
         let mut sample: String = characters.by_ref().take(SAMPLE_CHARACTERS).collect();
         if characters.next().is_some() {
@@ -134,9 +168,10 @@ impl ProtectedConversion {
         require_writable(&to)?;
         let (input, file) = open_source(&from, source_name.as_ref(), recipe.input_limit())?;
         let bytes = read_source(input, &file, recipe.input_limit())?;
-        let (points, gzip_level) = match recipe {
-            Recipe::TextToRtf(points) => (Some(points), None),
-            Recipe::Gzip(level) => (None, Some(level)),
+        let (points, html_points, gzip_level) = match recipe {
+            Recipe::Text(TextFormat::Rtf, points) => (Some(points), None, None),
+            Recipe::Text(TextFormat::Html, points) => (None, Some(points), None),
+            Recipe::Gzip(level) => (None, None, Some(level)),
         };
         let stage_id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -150,6 +185,7 @@ impl ProtectedConversion {
                 destination,
                 output_name,
                 points,
+                html_points,
                 gzip_level,
                 stage_id,
             },
@@ -158,12 +194,16 @@ impl ProtectedConversion {
     }
 
     fn recipe(&self) -> io::Result<Recipe> {
-        match (self.points, self.gzip_level) {
-            (Some(points), None) => {
+        match (self.points, self.html_points, self.gzip_level) {
+            (Some(points), None, None) => {
                 validate_points(points)?;
-                Ok(Recipe::TextToRtf(points))
+                Ok(Recipe::Text(TextFormat::Rtf, points))
             }
-            (None, Some(level)) => {
+            (None, Some(points), None) => {
+                validate_points(points)?;
+                Ok(Recipe::Text(TextFormat::Html, points))
+            }
+            (None, None, Some(level)) => {
                 validate_gzip_level(level)?;
                 Ok(Recipe::Gzip(level))
             }
@@ -194,13 +234,10 @@ impl ProtectedConversion {
     /// Render the bounded sample through the same converter using private descriptors.
     pub fn preview_rtf(&self, sample: &str) -> io::Result<String> {
         let recipe = self.recipe()?;
-        let Recipe::TextToRtf(_) = recipe else {
-            return Err(io::Error::other("Expected a text conversion."));
+        let Recipe::Text(TextFormat::Rtf, _) = recipe else {
+            return Err(io::Error::other("Expected an RTF conversion."));
         };
-        let sample: String = sample.chars().take(SAMPLE_CHARACTERS + 1).collect();
-        let mut rtf = String::new();
-        preview_stdout(recipe, sample.as_bytes())?.read_to_string(&mut rtf)?;
-        Ok(rtf)
+        render_text_sample(recipe, sample)
     }
 
     /// Apply an explicitly approved preview. The caller must reauthorize both paths.
@@ -233,7 +270,7 @@ impl ProtectedConversion {
             ));
         }
         let bytes = read_source(input, &observed, recipe.input_limit())?;
-        if let Recipe::TextToRtf(_) = recipe {
+        if let Recipe::Text(..) = recipe {
             as_text(&bytes)?;
         }
         check_cancelled(&cancelled)?;
@@ -332,10 +369,10 @@ impl ProtectedConversion {
 
 fn conversion_argv(recipe: Recipe) -> Vec<String> {
     match recipe {
-        Recipe::TextToRtf(points) => [
+        Recipe::Text(format, points) => [
             recipe.utility(),
             "-convert",
-            "rtf",
+            format.extension(),
             "-format",
             "txt",
             "-inputencoding",
@@ -359,13 +396,20 @@ fn conversion_argv(recipe: Recipe) -> Vec<String> {
     }
 }
 
+fn render_text_sample(recipe: Recipe, sample: &str) -> io::Result<String> {
+    let sample: String = sample.chars().take(SAMPLE_CHARACTERS + 1).collect();
+    let mut rendered = String::new();
+    preview_stdout(recipe, sample.as_bytes())?.read_to_string(&mut rendered)?;
+    Ok(rendered)
+}
+
 fn preview_stdout(recipe: Recipe, bytes: &[u8]) -> io::Result<File> {
     let mut input = tempfile::tempfile()?;
     input.write_all(bytes)?;
     input.rewind()?;
     let mut output = tempfile::tempfile()?;
     let mut argv = conversion_argv(recipe);
-    if let Recipe::TextToRtf(_) = recipe {
+    if let Recipe::Text(..) = recipe {
         argv.push("-stdin".to_owned());
     }
     execute(

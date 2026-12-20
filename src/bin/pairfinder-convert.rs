@@ -52,11 +52,11 @@ mod macos {
         let mut arguments = std::env::args_os().skip(1);
         let invalid = || {
             io::Error::new(io::ErrorKind::InvalidInput,
-            "Use preview SOURCE DESTINATION POINTS, preview-gzip SOURCE DESTINATION LEVEL or apply EVIDENCE, followed by optional --protect PATH pairs.")
+            "Use preview SOURCE DESTINATION POINTS, preview-html SOURCE DESTINATION POINTS, preview-gzip SOURCE DESTINATION LEVEL or apply EVIDENCE, followed by optional --protect PATH pairs.")
         };
         let subcommand = arguments.next().ok_or_else(invalid)?;
         let output = match subcommand.to_str() {
-            Some(operation @ ("preview" | "preview-gzip")) => {
+            Some(operation @ ("preview" | "preview-html" | "preview-gzip")) => {
                 let source = mutable_path(&PathBuf::from(arguments.next().ok_or_else(invalid)?))?;
                 let destination =
                     mutable_path(&PathBuf::from(arguments.next().ok_or_else(invalid)?))?;
@@ -79,27 +79,32 @@ mod macos {
                     })?;
                 let protected = protected_paths(arguments)?;
                 authorize(&source, &destination, &protected)?;
-                if operation == "preview-gzip" {
-                    let (conversion, original_bytes, compressed_bytes) =
-                        ProtectedConversion::preview_gzip(&source, &destination, setting)?;
-                    json!({
-                        "argv": conversion.argv()?,
-                        "destination": destination,
-                        "evidence": serde_json::to_string(&conversion)?,
-                        "originalBytes": original_bytes,
-                        "compressedBytes": compressed_bytes,
-                    })
-                } else {
-                    let (conversion, sample) =
-                        ProtectedConversion::preview(&source, &destination, setting)?;
-                    json!({
-                        "argv": conversion.argv()?,
-                        "destination": destination,
-                        "evidence": serde_json::to_string(&conversion)?,
-                        "sample": sample,
-                        "sampleRtf": conversion.preview_rtf(&sample)?,
-                    })
-                }
+                let (conversion, content) = match operation {
+                    "preview-gzip" => {
+                        let (conversion, original_bytes, compressed_bytes) =
+                            ProtectedConversion::preview_gzip(&source, &destination, setting)?;
+                        (
+                            conversion,
+                            json!({"originalBytes": original_bytes, "compressedBytes": compressed_bytes}),
+                        )
+                    }
+                    "preview-html" => {
+                        let (conversion, html) =
+                            ProtectedConversion::preview_html(&source, &destination, setting)?;
+                        (conversion, json!({"sampleHtml": html}))
+                    }
+                    _ => {
+                        let (conversion, sample) =
+                            ProtectedConversion::preview(&source, &destination, setting)?;
+                        let content = json!({"sample": sample, "sampleRtf": conversion.preview_rtf(&sample)?});
+                        (conversion, content)
+                    }
+                };
+                let mut preview = content;
+                preview["argv"] = json!(conversion.argv()?);
+                preview["destination"] = json!(destination);
+                preview["evidence"] = json!(serde_json::to_string(&conversion)?);
+                preview
             }
             Some("apply") => {
                 let approved = arguments.next().ok_or_else(invalid)?;
