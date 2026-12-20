@@ -1,5 +1,7 @@
 //! Build a topic from caller-selected local text files.
 
+use percent_encoding::percent_decode_str;
+use pulldown_cmark::{Event, Options, Parser, Tag};
 use rustix::fs::{self as at, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -15,6 +17,7 @@ use std::time::{Duration, Instant};
 
 const MAX_SOURCES: usize = 32;
 const MAX_HEADINGS: usize = 8;
+const MAX_OBSERVED_RELATIONSHIPS: usize = 32;
 const MAX_EXCERPT_CHARS: usize = 240;
 const MAX_NOTE_BYTES: usize = 2 * 1024 * 1024;
 const GENERATED_START: &str = "<!-- pairfinder-wiki:v1";
@@ -470,7 +473,8 @@ fn render_paths(
     let mut gaps = String::new();
     let mut has_evidence = false;
     let mut versions = SourceVersions::new();
-    for source in sources {
+    let mut links = Vec::new();
+    for source in &sources {
         // Resolving symlinks can preserve alternate path spellings on macOS.
         if vault.is_some_and(|(vault, identity)| {
             source.starts_with(vault)
@@ -492,24 +496,29 @@ fn render_paths(
             .unwrap();
             continue;
         };
-        let result = if is_supported_source(&source) {
-            read_source(&source)
+        let result = if is_supported_source(source) {
+            read_source(source)
         } else {
             Err(invalid("Expected a .md, .markdown or .txt source."))
         };
         match result {
             Ok(text) => {
                 versions.insert(path.to_owned(), Some(digest(&text)));
-                let name = plain(
-                    source
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or(path),
+                let markdown_source = !has_extension(source, "txt");
+                has_evidence |= append_evidence(
+                    &mut markdown,
+                    &mut gaps,
+                    &source_link(path),
+                    &text,
+                    markdown_source,
                 );
-                let label = format!("[{name}]({})", file_uri(path));
-                let markdown_source = !has_extension(&source, "txt");
-                has_evidence |=
-                    append_evidence(&mut markdown, &mut gaps, &label, &text, markdown_source);
+                if markdown_source {
+                    links.extend(
+                        observed_targets(source, &text, &sources)
+                            .into_iter()
+                            .map(|(target, line)| (path, target, line)),
+                    );
+                }
             }
             Err(error) => {
                 versions.insert(path.to_owned(), None);
@@ -517,7 +526,34 @@ fn render_paths(
             }
         }
     }
-    markdown.push_str("\n## Inferred relationships\n\nNo relationships were evaluated.\n");
+    let mut available_links = links
+        .into_iter()
+        .filter_map(|(from, to, line)| {
+            let to = to.to_str()?;
+            versions.get(to)?.as_ref()?;
+            Some((from, to, line))
+        })
+        .peekable();
+    if available_links.peek().is_some() {
+        markdown.push_str("\n## Observed relationships\n\n");
+        for (from, to, line) in available_links.by_ref().take(MAX_OBSERVED_RELATIONSHIPS) {
+            writeln!(
+                markdown,
+                "- {} links to {} (line {line}).",
+                source_link(from),
+                source_link(to)
+            )
+            .unwrap();
+        }
+        if available_links.next().is_some() {
+            writeln!(
+                gaps,
+                "- Only the first {MAX_OBSERVED_RELATIONSHIPS} observed relationships are shown."
+            )
+            .unwrap();
+        }
+    }
+    markdown.push_str("\n## Inferred relationships\n\nNo inferences were generated.\n");
     markdown.push_str(
         "\n## Evidence gaps\n\nCoverage is limited to the selected files and sampled lines.\n",
     );
@@ -527,6 +563,52 @@ fn render_paths(
         has_evidence,
         sources: versions,
     })
+}
+
+fn observed_targets<'a>(
+    source: &Path,
+    text: &str,
+    selected: &'a BTreeSet<PathBuf>,
+) -> BTreeMap<&'a PathBuf, usize> {
+    let text = text.trim_start_matches('\u{feff}');
+    let newlines: Vec<_> = text.match_indices('\n').map(|(offset, _)| offset).collect();
+    let mut targets = BTreeMap::new();
+    let options = Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
+        let Event::Start(Tag::Link { dest_url, .. }) = event else {
+            continue;
+        };
+        let target = relative_link_path(source, &dest_url)
+            .filter(|target| target != source)
+            .and_then(|target| selected.get(&target));
+        if let Some(target) = target {
+            targets
+                .entry(target)
+                .or_insert_with(|| newlines.partition_point(|&newline| newline < range.start) + 1);
+        }
+    }
+    targets
+}
+
+fn relative_link_path(source: &Path, destination: &str) -> Option<PathBuf> {
+    let path = destination.split(['#', '?']).next()?;
+    if path.split('/').next()?.contains(':') {
+        return None;
+    }
+    let path = percent_decode_str(path).decode_utf8().ok()?;
+    if path.starts_with('/') || matches!(path.rsplit('/').next()?, "" | "." | "..") {
+        return None;
+    }
+    // Resolve URL dot segments lexically. A link never authorizes a filesystem read.
+    let mut target = PathBuf::new();
+    for component in source.parent()?.join(path.as_ref()).components() {
+        if component == Component::ParentDir {
+            target.pop();
+        } else {
+            target.push(component.as_os_str());
+        }
+    }
+    Some(target)
 }
 
 fn read_recorded_text(source: &Path) -> io::Result<String> {
@@ -690,6 +772,14 @@ fn file_uri(path: &str) -> String {
         }
     }
     uri
+}
+
+fn source_link(path: &str) -> String {
+    let name = Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path);
+    format!("[{}]({})", plain(name), file_uri(path))
 }
 
 fn is_supported_source(path: &Path) -> bool {

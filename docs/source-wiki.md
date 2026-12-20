@@ -50,6 +50,11 @@ hash-prefixed headings per Markdown source and quotes a sample line where availa
 skipped sources under **Evidence gaps**. Publication requires at least one usable heading
 or excerpt and reads the current source contents.
 
+**Observed relationships** records relative Markdown links between readable selected files.
+Each entry shows the direction of the link, the line where it first appears, and links to
+both originals. PairFinder matches destinations against the selection. A link in a source
+does not add its destination to the selection. Topics show up to 32 observed relationships.
+
 ## Refresh a published topic
 
 Pass the published note and the files you want to use for the next revision. The
