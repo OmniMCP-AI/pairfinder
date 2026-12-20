@@ -221,10 +221,13 @@ func editedHandoff() throws {
         var rootNames = Set(originals + ["Beta"])
         if draftMoved {
             rootNames.remove(draftName)
-            rootNames.insert("Acme")
+            rootNames.formUnion(["Acme", "Reference"])
             try check(try files.contentsOfDirectory(atPath: root.appendingPathComponent("Acme").path) == ["Drafts"]
                       && files.contentsOfDirectory(atPath: root.appendingPathComponent("Acme/Drafts").path) == ["Working draft.docx"],
                       "\(phase): Only the edited draft belongs in the new folders.")
+            try check(try files.contentsOfDirectory(atPath: root.appendingPathComponent("Reference").path) == ["Templates"]
+                      && files.contentsOfDirectory(atPath: root.appendingPathComponent("Reference/Templates").path).isEmpty,
+                      "\(phase): The selected empty folder tree must exist.")
         }
         try check(Set(try files.contentsOfDirectory(atPath: root.path)) == rootNames,
                   "\(phase): The handoff root has unexpected entries.")
@@ -264,10 +267,20 @@ func editedHandoff() throws {
     try check(initialScan.status == .uncertain, "The handoff scan should need review.")
     try check(initialDraft.proposed == ["Drafts", "Acme", draftName], "The original suggestion should put the draft elsewhere.")
     try draft.addFolder(newFolder, root: rootBytes, report: initial)
+    let emptyFolder = ["Reference", "Templates"]
+    try draft.addFolder(emptyFolder, root: rootBytes, report: initial)
+    try draft.addFolder(["Acme signed.pdf", "Conflict"], root: rootBytes, report: initial)
+    let proposedFolders = draft.project(root: rootBytes, report: initial)
+    try check(proposedFolders.creatableFolders == [newFolder, emptyFolder] && proposedFolders.hasConflicts,
+              "Standalone folders should be eligible for review while an occupied parent blocks its subtree.")
+    draft.undo()
+    let unselectedFolder = ["Unselected"]
+    try draft.addFolder(unselectedFolder, root: rootBytes, report: initial)
     try draft.change(.destination(newFolder + [draftName]), entry: initialDraft, root: rootBytes, report: initial)
     try draft.change(.exclude, entry: initialScan, root: rootBytes, report: initial)
     let rehomed = draft.project(root: rootBytes, report: initial)
-    try check(rehomed.folders == [newFolder] && rehomed.destination(for: initialDraft) == newFolder + [draftName]
+    try check(rehomed.folders == [newFolder, emptyFolder, unselectedFolder]
+              && rehomed.destination(for: initialDraft) == newFolder + [draftName]
               && rehomed.kept.contains(initialScan.pathBytes),
               "The simulated tree should rehome the draft and keep the scan in place.")
     try draft.change(.destination(editedPath), entry: initialDraft, root: rootBytes, report: initial)
@@ -317,13 +330,14 @@ func editedHandoff() throws {
     try check(projection.messages.contains(where: { $0.contains("Working draft.docx") && $0.contains(draftName) }),
               "A new conflicting suggestion must show both paths.")
     let proposed = try projection.moves.first(where: { $0.source == [draftName] }).unwrap()
-    let request = CleaningDestinationRequest(moves: [.init(id: proposed.id, destination: proposed.destination)])
+    let request = CleaningDestinationRequest(moves: [.init(id: proposed.id, destination: proposed.destination)], folders: [emptyFolder])
     try input.fileHandleForWriting.write(contentsOf: request.message())
     let reviewed = try read(CleaningDestinationPreview.self)
     try check(reviewed.proposedMoves.map(\.source) == [[draftName]]
               && reviewed.proposedMoves.map(\.destination) == [editedPath]
-              && reviewed.proposedMoves.flatMap(\.creates) == [["Acme"], newFolder],
-              "Approval must describe the exact move and its required folders.")
+              && reviewed.proposedMoves.flatMap(\.creates) == [["Acme"], newFolder]
+              && reviewed.proposedFolders == [["Reference"], emptyFolder],
+              "Approval must describe the exact move, its required folders, and only the selected standalone folder tree.")
     try checkTree("Before approval")
     try check(!files.fileExists(atPath: journal.path), "Validating the draft must stay out of the journal.")
     try input.fileHandleForWriting.write(contentsOf: JSONEncoder().encode(reviewed.selection))
@@ -332,14 +346,18 @@ func editedHandoff() throws {
     waitFor { completion != nil }
     try check(try completion?.get() != nil, "Approval did not complete.")
     let applied = batch.steps.compactMap(\.action.move)
-    try check(batch.steps.count == 3
+    try check(batch.steps.count == 5
               && applied.map(\.source) == reviewed.proposedMoves.map(\.source)
               && applied.map(\.destination) == reviewed.proposedMoves.map(\.destination)
-              && batch.steps.compactMap(\.action.create).map(\.path) == reviewed.proposedMoves.flatMap(\.creates)
+              && batch.steps.compactMap(\.action.create).map(\.path) == reviewed.proposedFolders + reviewed.proposedMoves.flatMap(\.creates)
               && batch.steps.allSatisfy { $0.action.tag == nil }
               && batch.steps.allSatisfy { $0.status == .completed },
               "Only the approved steps should run.")
     try checkTree("After approval", draftMoved: true)
+    var remaining = draft
+    remaining.completed(batch)
+    try check(remaining.project(root: rootBytes, report: refined).creatableFolders == [unselectedFolder],
+              "The unselected folder must stay available for later review.")
     let undone = try CleaningCommands.decode(CleaningBatch.self, from: command(["--undo", journal.path, batch.id]))
     try check(undone.id == batch.id && undone.steps.count == batch.steps.count
               && undone.steps.allSatisfy { $0.status == .undone }, "Undo must restore the entire approved batch.")

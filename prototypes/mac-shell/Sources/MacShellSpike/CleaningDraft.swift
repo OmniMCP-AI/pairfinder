@@ -29,6 +29,7 @@ struct CleaningDraft {
         var moves: [CleaningPlan.Move] = []
         var tags: [CleaningPlan.Tag] = []
         var folders: [[String]] = []
+        var creatableFolders: [[String]] = []
         var kept = Set<[Data]>()
         var edited = Set<[Data]>()
         var revisedMoves = Set<Int>()
@@ -191,6 +192,9 @@ struct CleaningDraft {
 
         for folder in result.folders {
             for depth in 1...folder.count { addFolder(Array(folder.prefix(depth))) }
+            if let entry = entries[Self.pathID(folder)], entry.status == .folder || entry.status == .missing {
+                result.conflict("Folder “\(folder.joined(separator: "/"))” already exists.")
+            }
         }
 
         var candidatesByPath: [[String]: [CleaningPlan.Move]] = [:]
@@ -228,6 +232,11 @@ struct CleaningDraft {
             } else {
                 result.moves.append(move)
             }
+        }
+        result.creatableFolders = result.folders.filter { folder in
+            let folded = folder.map { $0.lowercased() }
+            return entries[Self.pathID(folder)] == nil
+                && !(1...folded.count).contains { conflictingFolders.contains(Array(folded.prefix($0))) }
         }
         suppressed.formUnion(result.conflictedSources)
         result.tags = (report.plan?.tags ?? []).filter { !suppressed.contains(Self.pathID($0.source)) }

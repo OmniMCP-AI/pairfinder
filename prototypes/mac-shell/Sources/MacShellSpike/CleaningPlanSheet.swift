@@ -34,6 +34,7 @@ struct CleaningApproval: Identifiable {
     let root: String
     let moves: [CleaningPlan.Move]
     let tags: [CleaningPlan.Tag]
+    let folders: [[String]]
     let revisedMoves: Set<Int>
     let draftRevision: UUID
 }
@@ -41,10 +42,11 @@ struct CleaningApproval: Identifiable {
 struct CleaningSelection: Encodable {
     let selected: [Int]
     var destinations: [[String]]? = nil
+    var folders: [[String]]? = nil
     var reviewID: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case selected, destinations
+        case selected, destinations, folders
         case reviewID = "review_id"
     }
 }
@@ -52,9 +54,11 @@ struct CleaningSelection: Encodable {
 struct CleaningDestinationPreview: Decodable {
     let id: String
     let proposedMoves: [CleaningPlan.Move]
+    let proposedFolders: [[String]]
 
     var selection: CleaningSelection {
-        CleaningSelection(selected: proposedMoves.map(\.id), destinations: proposedMoves.map(\.destination), reviewID: id)
+        CleaningSelection(selected: proposedMoves.map(\.id), destinations: proposedMoves.map(\.destination),
+                          folders: proposedFolders, reviewID: id)
     }
 }
 
@@ -65,6 +69,12 @@ struct CleaningDestinationRequest: Encodable {
     }
 
     let moves: [Move]
+    let folders: [[String]]
+
+    init(moves: [Move], folders: [[String]] = []) {
+        self.moves = moves
+        self.folders = folders
+    }
 
     func message() throws -> Data {
         var data = try JSONEncoder().encode(self)
@@ -77,20 +87,23 @@ struct CleaningPlanSheet: View {
     let review: CleaningApproval
     @Binding var destinationPreview: CleaningDestinationPreview?
     @Binding var checkingDestinations: Bool
-    let reviewDestinations: ([CleaningDestinationRequest.Move]) -> Void
+    let reviewDestinations: (CleaningDestinationRequest) -> Void
     let apply: (CleaningSelection) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selected: Set<Int>
+    @State private var selectedFolderIDs: Set<[Data]>
     init(
         review: CleaningApproval, destinationPreview: Binding<CleaningDestinationPreview?>, checkingDestinations: Binding<Bool>,
-        reviewDestinations: @escaping ([CleaningDestinationRequest.Move]) -> Void, apply: @escaping (CleaningSelection) -> Void
+        reviewDestinations: @escaping (CleaningDestinationRequest) -> Void, apply: @escaping (CleaningSelection) -> Void
     ) {
         self.review = review
         _destinationPreview = destinationPreview
         _checkingDestinations = checkingDestinations
         self.reviewDestinations = reviewDestinations
         self.apply = apply
-        _selected = State(initialValue: Set(review.moves.prefix(100).map(\.id)))
+        let folders = review.folders.prefix(100)
+        _selectedFolderIDs = State(initialValue: Set(folders.map(CleaningDraft.pathID)))
+        _selected = State(initialValue: Set(review.moves.prefix(100 - folders.count).map(\.id)))
     }
 
     private var selectedMoves: [CleaningPlan.Move] {
@@ -101,11 +114,19 @@ struct CleaningPlanSheet: View {
         !review.revisedMoves.isDisjoint(with: selected)
     }
 
+    private var selectedFolders: [[String]] {
+        review.folders.filter { selectedFolderIDs.contains(CleaningDraft.pathID($0)) }
+    }
+
+    private var selectionCount: Int { selected.count + selectedFolderIDs.count }
+
+    private var requiresValidation: Bool { hasRevisedMoves || !selectedFolderIDs.isEmpty }
+
     private var folders: [[String]] {
         var seen = Set<[Data]>()
         let moves = destinationPreview?.proposedMoves ?? selectedMoves
-        return moves.flatMap(\.creates).filter {
-            seen.insert($0.map { Data($0.utf8) }).inserted
+        return ((destinationPreview?.proposedFolders ?? []) + moves.flatMap(\.creates)).filter {
+            seen.insert(CleaningDraft.pathID($0)).inserted
         }
     }
 
@@ -115,12 +136,23 @@ struct CleaningPlanSheet: View {
             Text(verbatim: review.root).textSelection(.enabled)
             List {
                 if let destinationPreview {
-                    Section("Reviewed moves") {
-                        ForEach(destinationPreview.proposedMoves) { move in
-                            paths(for: move, absoluteDestination: true)
+                    if !destinationPreview.proposedMoves.isEmpty {
+                        Section("Reviewed moves") {
+                            ForEach(destinationPreview.proposedMoves) { move in
+                                paths(for: move, absoluteDestination: true)
+                            }
                         }
                     }
                 } else {
+                    if !review.folders.isEmpty {
+                        Section("Proposed folders") {
+                            ForEach(review.folders, id: \.self) { path in
+                                Toggle(isOn: folderSelection(for: path)) {
+                                    Text(verbatim: path.joined(separator: "/"))
+                                }
+                            }
+                        }
+                    }
                     if !review.moves.isEmpty {
                         Section("Move files") {
                             ForEach(review.moves) { move in
@@ -150,7 +182,7 @@ struct CleaningPlanSheet: View {
                     }
                 }
                 if !folders.isEmpty {
-                    Section("Create required folders") {
+                    Section(destinationPreview == nil ? "Folders required by selected moves" : "Reviewed folders to create") {
                         ForEach(Array(folders.enumerated()), id: \.offset) { item in
                             Text(verbatim: item.element.joined(separator: "/")).textSelection(.enabled)
                         }
@@ -161,10 +193,10 @@ struct CleaningPlanSheet: View {
                 if !review.tags.isEmpty && !review.moves.isEmpty {
                     Text("Selecting a tag keeps that file in place for this batch.").foregroundStyle(.secondary)
                 }
-                if hasRevisedMoves && selectedMoves.count != selected.count {
-                    Text("Review edited moves and Finder tags in separate batches.").foregroundStyle(.secondary)
+                if requiresValidation && selectedMoves.count != selected.count {
+                    Text("Review edited changes and Finder tags in separate batches.").foregroundStyle(.secondary)
                 }
-                if review.moves.count + review.tags.count > 100 {
+                if review.moves.count + review.tags.count + review.folders.count > 100 {
                     Text("Select up to 100 changes per batch.").foregroundStyle(.secondary)
                 }
             }
@@ -172,21 +204,24 @@ struct CleaningPlanSheet: View {
                 .foregroundStyle(.secondary)
             HStack {
                 if destinationPreview == nil {
-                    Button("Clear Selection") { selected.removeAll() }.disabled(selected.isEmpty || checkingDestinations)
+                    Button("Clear Selection") {
+                        selected.removeAll()
+                        selectedFolderIDs.removeAll()
+                    }.disabled(selectionCount == 0 || checkingDestinations)
                 }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 if let destinationPreview {
-                    let count = destinationPreview.proposedMoves.count
-                    Button(count == 1 ? "Apply Reviewed Move" : "Apply \(count) Reviewed Moves") {
+                    Button("Apply Reviewed Changes") {
                         apply(destinationPreview.selection)
                         dismiss()
-                    }.disabled(count == 0)
-                } else if hasRevisedMoves {
-                    Button(checkingDestinations ? "Checking Destinations…" : "Validate Selected Moves") {
-                        reviewDestinations(selectedMoves.map { .init(id: $0.id, destination: $0.destination) })
                     }
-                    .disabled(checkingDestinations || selected.count > 100 || selectedMoves.count != selected.count)
+                } else if requiresValidation {
+                    Button(checkingDestinations ? "Checking Changes…" : "Validate Selected Changes") {
+                        let moves = selectedMoves.map { CleaningDestinationRequest.Move(id: $0.id, destination: $0.destination) }
+                        reviewDestinations(CleaningDestinationRequest(moves: moves, folders: selectedFolders))
+                    }
+                    .disabled(checkingDestinations || selectionCount > 100 || selectedMoves.count != selected.count)
                 } else {
                     Button("Apply \(selected.count) Selected Changes") {
                         apply(CleaningSelection(selected: selected.sorted()))
@@ -202,6 +237,13 @@ struct CleaningPlanSheet: View {
 
     private func samePath(_ first: [String], _ second: [String]) -> Bool {
         first.map { Data($0.utf8) } == second.map { Data($0.utf8) }
+    }
+
+    private func folderSelection(for path: [String]) -> Binding<Bool> {
+        let id = CleaningDraft.pathID(path)
+        return Binding(get: { selectedFolderIDs.contains(id) }, set: { enabled in
+            if enabled { selectedFolderIDs.insert(id) } else { selectedFolderIDs.remove(id) }
+        })
     }
 
     private func selection(for id: Int, excluding conflicts: [Int]) -> Binding<Bool> {

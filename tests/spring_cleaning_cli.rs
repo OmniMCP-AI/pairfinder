@@ -338,6 +338,32 @@ impl NativeReview {
         .unwrap();
     }
 
+    fn request_folders(&mut self, moves: Value, folders: &Value) {
+        use std::io::Write;
+        writeln!(
+            self.child.stdin.as_mut().unwrap(),
+            "{}",
+            serde_json::json!({"moves": moves, "folders": folders})
+        )
+        .unwrap();
+    }
+
+    fn approve_folders(&mut self, preview: &Value, folders: &Value) {
+        use std::io::Write;
+        let moves = preview["proposed_moves"].as_array().unwrap();
+        writeln!(
+            self.child.stdin.take().unwrap(),
+            "{}",
+            serde_json::json!({
+                "review_id": preview["id"],
+                "selected": moves.iter().map(|step| &step["id"]).collect::<Vec<_>>(),
+                "destinations": moves.iter().map(|step| &step["destination"]).collect::<Vec<_>>(),
+                "folders": folders,
+            })
+        )
+        .unwrap();
+    }
+
     fn next_message(&mut self) -> Value {
         use std::io::BufRead;
         let mut result = String::new();
@@ -897,6 +923,118 @@ fn reviews_an_edited_draft_folder_and_unchanged_move_then_undoes_the_batch() {
     );
     assert_eq!(fs::read(root.join("scan-017.pdf")).unwrap(), b"ambiguous");
     assert_eq!(fs::read_dir(root.join("Acme")).unwrap().count(), 0);
+}
+
+#[test]
+fn reviews_and_undoes_selected_empty_folders_without_any_file_moves() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("empty review");
+    let journal = fixture.path().join("journal");
+    fs::create_dir(&root).unwrap();
+    let mut review = NativeReview::open(&root, &journal);
+    assert!(review.moves().is_empty());
+
+    let requested = serde_json::json!([["Projects", "Active"], ["Projects", "Archive"]]);
+    review.request_folders(serde_json::json!([]), &requested);
+    let revised = review.next_message();
+    let folders = serde_json::json!([
+        ["Projects"],
+        ["Projects", "Active"],
+        ["Projects", "Archive"]
+    ]);
+    assert_eq!(revised["proposed_folders"], folders);
+    assert!(revised["proposed_moves"].as_array().unwrap().is_empty());
+    assert!(!root.join("Projects").exists());
+    assert!(!journal.exists());
+
+    review.approve_folders(&revised, &folders);
+    let batch = review.result();
+    let steps = batch["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 3);
+    for (step, path) in steps.iter().zip(folders.as_array().unwrap()) {
+        assert_eq!(step["status"], "completed");
+        assert_eq!(step["action"]["create"]["path"], *path);
+    }
+    assert!(root.join("Projects/Active").is_dir());
+    assert!(root.join("Projects/Archive").is_dir());
+    let undone = cleaning_history(&journal, batch["id"].as_str());
+    assert!(undone["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|step| step["status"] == "undone"));
+    assert!(!root.join("Projects").exists());
+}
+
+#[test]
+fn explicit_folders_require_exact_approval_and_unchanged_paths() {
+    for change in ["omit folder", "new arrival", "replace parent", "cancel"] {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("review");
+        let journal = fixture.path().join("journal");
+        let parent = root.join("Projects");
+        fs::create_dir_all(&parent).unwrap();
+        let mut review = NativeReview::open(&root, &journal);
+        let folders = serde_json::json!([["Projects", "Archive"], ["Other"]]);
+        review.request_folders(serde_json::json!([]), &folders);
+        let revised = review.next_message();
+        assert_eq!(revised["proposed_folders"], folders);
+
+        match change {
+            "omit folder" => review.approve_folders(&revised, &serde_json::json!([["Other"]])),
+            "new arrival" => {
+                fs::write(parent.join("Archive"), b"keep").unwrap();
+                review.approve_folders(&revised, &folders);
+            }
+            "replace parent" => {
+                fs::rename(&parent, root.join("Original")).unwrap();
+                fs::create_dir(&parent).unwrap();
+                review.approve_folders(&revised, &folders);
+            }
+            _ => drop(review.child.stdin.take()),
+        }
+        assert_eq!(
+            review.child.wait().unwrap().success(),
+            change == "cancel",
+            "{change}"
+        );
+        assert!(!journal.exists());
+        assert!(!root.join("Other").exists());
+        if change == "new arrival" {
+            assert_eq!(fs::read(parent.join("Archive")).unwrap(), b"keep");
+        } else {
+            assert!(!parent.join("Archive").exists());
+        }
+    }
+}
+
+#[test]
+fn refuses_unsafe_explicit_folders_before_preview() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("review");
+    let journal = fixture.path().join("journal");
+    fs::create_dir_all(root.join("Existing")).unwrap();
+    fs::create_dir(root.join("Excluded")).unwrap();
+    std::os::unix::fs::symlink(fixture.path(), root.join("Link")).unwrap();
+    fs::write(root.join("Occupied"), b"keep").unwrap();
+
+    for folders in [
+        serde_json::json!([[".hidden"]]),
+        serde_json::json!([["Existing"]]),
+        serde_json::json!([["Excluded", "Child"]]),
+        serde_json::json!([["Link", "Child"]]),
+        serde_json::json!([["Occupied", "Child"]]),
+        serde_json::json!([["New", "Leaf"], ["new", "Other"]]),
+    ] {
+        let mut review = NativeReview::open_with_flags(&root, &journal, &["--exclude", "Excluded"]);
+        review.request_folders(serde_json::json!([]), &folders);
+        let mut output = String::new();
+        std::io::BufRead::read_line(&mut review.output, &mut output).unwrap();
+        assert!(output.is_empty(), "{folders}");
+        assert!(!review.child.wait().unwrap().success());
+    }
+    assert!(!journal.exists());
+    assert!(!fixture.path().join("Child").exists());
 }
 
 #[test]
