@@ -5,8 +5,11 @@ user-selected owner-only directory on the same volume. It records the original
 absolute path before moving and can enumerate and restore items after restart.
 Restore takes an explicit destination and refuses existing entries, including
 symlinks. Same-volume moves keep using disk space for the recovered file.
-The CLI and [macOS prototype](../prototypes/mac-shell/README.md) expose
-single-file moves, listing and restore. Batch operations are pending.
+The CLI exposes single-file moves, listing and restore. In the
+[macOS prototype](../prototypes/mac-shell/README.md), select several regular files
+to move them or several records to restore their original locations. The app
+shows per-file results and can stop after the active file. Restore a conflicted
+record individually to choose a different destination.
 
 ## CLI on macOS and Linux
 

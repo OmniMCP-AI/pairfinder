@@ -21,7 +21,7 @@ private struct RecoveryReceipt: Decodable {
 }
 
 struct RecoverySheet: View {
-    let selectedFile: Data?
+    let selectedFiles: [Data]
     let onFileChange: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var worker = ListingWorker()
@@ -29,21 +29,28 @@ struct RecoverySheet: View {
     @State private var historyOpen = false
     @State private var root: Data?
     @State private var records: [RecoveryRecord]?
-    @State private var selectedID: String?
+    @State private var selectedIDs = Set<String>()
     @State private var alternate = ""
     @State private var progress: String?
     @State private var mutating = false
     @State private var confirmMove = false
-    @State private var moved = false
+    @State private var stopRequested = false
+    @State private var moved = Set<Data>()
     @State private var notice: String?
-    @State private var mutationError: String?
+    @State private var results: [String] = []
     @State private var listingError: String?
 
-    private var source: Data? {
-        guard let selectedFile else { return nil }
-        if selectedFile.first == 47 { return selectedFile }
+    private var sources: [Data] {
         let currentDirectory = FileManager.default.currentDirectoryPath
-        return Data((currentDirectory + "/").utf8) + selectedFile
+        return selectedFiles.map { $0.first == 47 ? $0 : Data((currentDirectory + "/").utf8) + $0 }
+            .filter { !moved.contains($0) }
+    }
+
+    private var restoreSteps: [RecoveryStep] {
+        (records ?? []).compactMap { record in
+            guard selectedIDs.contains(record.id), let destination = record.destination else { return nil }
+            return RecoveryStep(path: destination, arguments: [Data(record.id.utf8), destination])
+        }
     }
 
     var body: some View {
@@ -61,20 +68,45 @@ struct RecoverySheet: View {
                 Text("Choose an existing private folder on the file’s volume.")
                     .foregroundStyle(.secondary)
             }
-            if let source, !moved {
+            if !sources.isEmpty {
                 HStack {
-                    Text(display(source)).lineLimit(1).truncationMode(.middle)
+                    Text(sources.count == 1 ? display(sources[0]) : "\(sources.count) selected files")
+                        .lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Button("Move File to Recovery…") { confirmMove = true }
+                    Button(sources.count == 1 ? "Move File to Recovery…" : "Move Selected Files to Recovery…") { confirmMove = true }
                         .disabled(records == nil || progress != nil)
+                }
+                if sources.count > 1 {
+                    DisclosureGroup("Review selected paths") {
+                        ScrollView {
+                            LazyVStack(alignment: .leading) {
+                                ForEach(sources, id: \.self) { path in
+                                    Text(display(path)).textSelection(.enabled)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 100)
+                    }
                 }
             }
             if let progress { ProgressView(progress) }
             if let notice { Text(notice).textSelection(.enabled) }
-            if let mutationError { Text(mutationError).foregroundStyle(.red).textSelection(.enabled) }
+            if !results.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading) {
+                        ForEach(results.indices, id: \.self) { index in
+                            Text(results[index]).textSelection(.enabled)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 100)
+                .accessibilityLabel("Recovery results")
+            }
             if let listingError { Text(listingError).foregroundStyle(.red).textSelection(.enabled) }
             if let records, !records.isEmpty {
-                List(records, selection: $selectedID) { record in
+                List(records, selection: $selectedIDs) { record in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(record.destination.map(display) ?? record.id)
                             .lineLimit(1).truncationMode(.middle)
@@ -91,26 +123,39 @@ struct RecoverySheet: View {
                 }
                 Spacer()
             }
-            if let record = records?.first(where: { $0.id == selectedID }),
-               let original = record.destination {
+            if !restoreSteps.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Button("Restore to Original Location") { restore(record.id, to: original) }
-                    HStack {
-                        TextField("Alternate absolute path", text: $alternate)
-                            .accessibilityLabel("Alternate restore path")
-                        Button("Restore to Alternate Path") {
-                            restore(record.id, to: Data(alternate.utf8))
+                    Button(restoreSteps.count == 1 ? "Restore to Original Location" : "Restore to Original Locations") {
+                        change("restore", steps: restoreSteps)
+                    }
+                    if restoreSteps.count == 1 {
+                        HStack {
+                            TextField("Alternate absolute path", text: $alternate)
+                                .accessibilityLabel("Alternate restore path")
+                            Button("Restore to Alternate Path") {
+                                let path = Data(alternate.utf8)
+                                let id = restoreSteps[0].arguments[0]
+                                change("restore", steps: [RecoveryStep(path: path, arguments: [id, path])])
+                            }
+                            .disabled(!alternate.hasPrefix("/"))
                         }
-                        .disabled(!alternate.hasPrefix("/"))
                     }
                 }
                 .disabled(progress != nil)
             }
             HStack {
                 Spacer()
-                Button(progress != nil && !mutating ? "Cancel" : "Close") { dismiss() }
+                if mutating {
+                    Button("Stop After Current") {
+                        stopRequested = true
+                        progress = "Stopping after the current item…"
+                    }
                     .keyboardShortcut(.cancelAction)
-                    .disabled(mutating)
+                    .disabled(stopRequested)
+                } else {
+                    Button(progress != nil ? "Cancel" : "Close") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                }
             }
         }
         .padding(16)
@@ -124,16 +169,15 @@ struct RecoverySheet: View {
             visible = false
             if !mutating { worker.cancel() }
         }
-        .onChange(of: selectedID) { _ in alternate = "" }
-        .alert("Move this file to Recovery?", isPresented: $confirmMove) {
+        .onChange(of: selectedIDs) { _ in alternate = "" }
+        .alert(sources.count == 1 ? "Move this file to Recovery?" : "Move \(sources.count) files to Recovery?", isPresented: $confirmMove) {
             Button("Cancel", role: .cancel) {}
             Button("Move to Recovery") {
-                guard let source else { return }
-                change("move", arguments: [source])
+                change("move", steps: sources.map { RecoveryStep(path: $0, arguments: [$0]) })
             }
         } message: {
-            if let source, let root {
-                Text("\(display(source))\n\nIt will move to \(display(root)).")
+            if let root {
+                Text("PairFinder will move the selected files to \(display(root)). The files will remain on this volume.")
             }
         }
     }
@@ -159,9 +203,9 @@ struct RecoverySheet: View {
             guard let path else { return }
             root = path
             records = nil
-            selectedID = nil
+            selectedIDs = []
             notice = nil
-            mutationError = nil
+            results = []
             load()
         }
     }
@@ -185,39 +229,54 @@ struct RecoverySheet: View {
                 decoder.keyDecodingStrategy = .convertFromSnakeCase
                 let loaded = try decoder.decode([RecoveryRecord].self, from: result.get())
                 records = loaded
-                if !loaded.contains(where: { $0.id == selectedID }) { selectedID = nil }
+                selectedIDs.formIntersection(loaded.map(\.id))
             } catch {
                 records = nil
-                selectedID = nil
+                selectedIDs = []
                 listingError = error.localizedDescription
             }
         }
     }
 
-    private func restore(_ id: String, to destination: Data) {
-        change("restore", arguments: [Data(id.utf8), destination])
+    private struct RecoveryStep {
+        let path: Data
+        let arguments: [Data]
     }
 
-    private func change(_ action: String, arguments: [Data]) {
-        guard let root, progress == nil else { return }
-        let moving = action == "move"
+    private func change(_ action: String, steps: [RecoveryStep]) {
+        guard let root, progress == nil, !steps.isEmpty else { return }
         mutating = true
-        progress = moving ? "Moving file to Recovery…" : "Restoring file…"
         notice = nil
-        mutationError = nil
-        submit(root: root, [Data(action.utf8)] + arguments) { result in
-            guard visible else { return }
+        results = []
+        stopRequested = false
+        changeNext(action, root: root, steps: steps, index: 0)
+    }
+
+    private func changeNext(_ action: String, root: Data, steps: [RecoveryStep], index: Int) {
+        guard visible else { return }
+        guard !stopRequested, index < steps.count else {
             mutating = false
-            do {
-                let receipt = try JSONDecoder().decode(RecoveryReceipt.self, from: result.get())
-                if moving { moved = true }
-                notice = moving ? "Moved to Recovery. ID \(receipt.id)." : "File restored."
-            } catch {
-                let location = moving ? "original file location" : "restore destination"
-                mutationError = "\(error.localizedDescription)\nCheck Recovery and the \(location) before retrying."
-            }
+            let remaining = steps.count - index
+            if remaining > 0 { notice = "Stopped. \(remaining) files were not processed." }
             onFileChange()
             load()
+            return
+        }
+        let step = steps[index]
+        let moving = action == "move"
+        progress = "\(moving ? "Moving to Recovery" : "Restoring"): \(index + 1) of \(steps.count)…"
+        submit(root: root, [Data(action.utf8)] + step.arguments) { result in
+            guard visible else { return }
+            do {
+                let receipt = try JSONDecoder().decode(RecoveryReceipt.self, from: result.get())
+                if moving { moved.insert(step.path) }
+                results.append(moving ? "Moved \(display(step.path)) to Recovery. ID \(receipt.id)." : "Restored \(display(step.path)).")
+            } catch {
+                results.append("\(display(step.path)): \(error.localizedDescription) Check Recovery and this path before retrying.")
+            }
+            DispatchQueue.main.async {
+                changeNext(action, root: root, steps: steps, index: index + 1)
+            }
         }
     }
 }
