@@ -67,7 +67,8 @@ destination or cancellation and communicate ambiguous outcomes.
 Local tests confirmed source preservation when using a missing or unprotected
 Recovery directory and when a journal write fails. A disposable disk-image
 check also exercised a different-volume Recovery directory before and after
-detaching the volume.
+detaching the volume. A separate test filled a disposable HFS+ image and verified
+that Recovery reported the full destination and left the source intact.
 
 Enumeration uses the open recovery directory and reports damaged records
 individually alongside healthy records. Names outside the recovery ID pattern
