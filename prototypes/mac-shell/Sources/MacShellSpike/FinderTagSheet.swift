@@ -33,8 +33,20 @@ struct FinderTagSheet: View {
 
     private struct Row: Identifiable {
         let target: FinderTagSelection.Target
-        let tags: Result<[FinderTag], Error>
+        var inspection: FinderTags.Inspection?
+        var error: Error?
         var id: String { target.id }
+
+        func reloading() -> Self {
+            var row = self
+            do {
+                row.inspection = try inspection.map(FinderTags.refresh) ?? FinderTags.inspect(target.file)
+                row.error = nil
+            } catch {
+                row.error = error
+            }
+            return row
+        }
     }
 
     private struct Outcome {
@@ -60,8 +72,9 @@ struct FinderTagSheet: View {
             List(rows) { row in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(row.target.name)
-                    switch row.tags {
-                    case .success(let tags):
+                    if let error = row.error {
+                        Text(error.localizedDescription).foregroundStyle(.red)
+                    } else if let tags = row.inspection?.tags {
                         if tags.isEmpty {
                             Text("No Finder tags").foregroundStyle(.secondary)
                         }
@@ -79,8 +92,6 @@ struct FinderTagSheet: View {
                             }
                             .buttonStyle(.borderless)
                         }
-                    case .failure(let error):
-                        Text(error.localizedDescription).foregroundStyle(.red)
                     }
                 }
                 .padding(.vertical, 2)
@@ -139,21 +150,26 @@ struct FinderTagSheet: View {
         let name = name
         let action = action
         let edit = action.edit(color: color)
-        let targets = selection.targets
+        let rows = rows
         let previousUndo = undo
         run {
             var changed: [FinderTags.Change] = []
             var errors: [String] = []
-            for target in targets {
+            for row in rows {
+                if let error = row.error {
+                    errors.append("\(row.target.name) — \(error.localizedDescription)")
+                    continue
+                }
+                guard let inspection = row.inspection else { continue }
                 do {
-                    if let change = try FinderTags.edit(edit, name: name, on: target.file) { changed.append(change) }
+                    if let change = try FinderTags.edit(edit, name: name, on: inspection) { changed.append(change) }
                 } catch {
-                    errors.append("\(target.name) — \(error.localizedDescription)")
+                    errors.append("\(row.target.name) — \(error.localizedDescription)")
                 }
             }
             let note = "\(action.rawValue) “\(name)” on \(changed.count) item(s)"
             let record = changed.isEmpty ? previousUndo : FinderTagUndo(title: note, changes: changed)
-            return Outcome(undo: record, status: "Updated \(changed.count) of \(targets.count) items.", errors: errors)
+            return Outcome(undo: record, status: "Updated \(changed.count) of \(rows.count) items.", errors: errors)
         }
     }
 
@@ -180,12 +196,10 @@ struct FinderTagSheet: View {
 
     private func run(_ operation: @escaping () -> Outcome) {
         running = true
-        let targets = selection.targets
+        let previousRows = rows.isEmpty ? selection.targets.map { Row(target: $0) } : rows
         DispatchQueue.global(qos: .userInitiated).async {
             let outcome = operation()
-            let loaded = targets.map { target in
-                Row(target: target, tags: Result { try FinderTags.read(from: target.file) })
-            }
+            let loaded = previousRows.map { $0.reloading() }
             DispatchQueue.main.async {
                 rows = loaded
                 undo = outcome.undo

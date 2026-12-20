@@ -22,6 +22,12 @@ public enum FinderTags {
         case recolor(FinderTagColor)
     }
 
+    public struct Inspection: Sendable {
+        public let tags: [FinderTag]
+        fileprivate let file: URL
+        fileprivate let identity: Identity
+    }
+
     public struct Change: Sendable {
         public let file: URL
         fileprivate let identity: Identity
@@ -54,17 +60,39 @@ public enum FinderTags {
         }
     }
 
+    public static func inspect(_ file: URL) throws -> Inspection {
+        try inspect(file, matching: nil)
+    }
+
+    public static func refresh(_ inspection: Inspection) throws -> Inspection {
+        try inspect(inspection.file, matching: inspection.identity)
+    }
+
+    private static func inspect(_ file: URL, matching identity: Identity?) throws -> Inspection {
+        try withFile(file, matching: identity) { fd, identity in
+            Inspection(tags: try read(fromDescriptor: fd), file: file, identity: identity)
+        }
+    }
+
     static func read(fromDescriptor fd: Int32) throws -> [FinderTag] {
         try records(readAttribute(fd)).map(tag(from:))
     }
 
     /// Returns only the change to the requested tag, for merge-aware undo.
     public static func edit(_ operation: Edit, name: String, on file: URL) throws -> Change? {
+        try edit(operation, name: name, on: file, matching: nil)
+    }
+
+    public static func edit(_ operation: Edit, name: String, on inspection: Inspection) throws -> Change? {
+        try edit(operation, name: name, on: inspection.file, matching: inspection.identity)
+    }
+
+    private static func edit(_ operation: Edit, name: String, on file: URL, matching expected: Identity?) throws -> Change? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.rangeOfCharacter(from: .newlines) == nil,
               !name.utf8.contains(0) else { throw Failure.invalidName }
         return try edits.withLock {
-            try withFile(file) { fd, identity in
+            try withFile(file, matching: expected) { fd, identity in
                 let original = try readAttribute(fd)
                 var values = try records(original)
                 let index = try index(of: name, in: values)
@@ -95,8 +123,7 @@ public enum FinderTags {
     @discardableResult
     public static func undo(_ change: Change) throws -> Bool {
         try edits.withLock {
-            try withFile(change.file) { fd, identity in
-                guard identity == change.identity else { throw Failure.itemReplaced }
+            try withFile(change.file, matching: change.identity) { fd, _ in
                 let original = try readAttribute(fd)
                 var values = try records(original)
                 let index = try index(of: change.name, in: values)
@@ -110,7 +137,8 @@ public enum FinderTags {
         }
     }
 
-    private static func withFile<T>(_ file: URL, _ action: (Int32, Identity) throws -> T) throws -> T {
+    private static func withFile<T>(_ file: URL, matching expected: Identity? = nil,
+                                    _ action: (Int32, Identity) throws -> T) throws -> T {
         guard file.isFileURL, [nil, "", "localhost"].contains(file.host) else {
             throw Failure.unsupportedItem
         }
@@ -123,7 +151,9 @@ public enum FinderTags {
         guard fstat(fd, &info) == 0 else { throw Failure.system(errno) }
         let kind = info.st_mode & S_IFMT
         guard kind == S_IFREG || kind == S_IFDIR else { throw Failure.unsupportedItem }
-        return try action(fd, Identity(info))
+        let identity = Identity(info)
+        if let expected, expected != identity { throw Failure.itemReplaced }
+        return try action(fd, identity)
     }
 
     private static func readAttribute(_ fd: Int32) throws -> Data? {

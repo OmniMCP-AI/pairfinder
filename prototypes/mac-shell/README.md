@@ -367,7 +367,9 @@ item or the selected files and folders. Enter a tag name, choose **Add**,
 opens the selection there, and **Refresh** rereads tags after a Finder edit.
 **Undo Last Tag Edit** reverses the latest tag edit from this window during the
 current session. It preserves later changes to other tags and reports conflicts
-if the edited tag or item changed. The editor supports modern Finder tags.
+if the edited tag or item changed. If another file takes the selected item's
+place while the editor is open, reopen **Finder Tags…** from the replacement's
+row to edit it. The editor supports modern Finder tags.
 
 Open **Tag Collections…** in the toolbar to save a name, Finder tag, optional
 color and filename filter. Choose the folders to search, then save. **Refresh**
