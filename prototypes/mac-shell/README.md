@@ -119,25 +119,39 @@ there.
 **Ask with Ollama…** is an optional route for other phrasings of those tasks. It
 requires Ollama in local-only mode at `127.0.0.1:11434` and the name of a model
 already installed locally. Each request shows the question before you choose **Send
-Question**. The body contains the question, model name and generic routing
-instructions. Automatic file evidence, folder purpose, excerpts, contents and
-activity logs stay in PairFinder. The app uses the local chat completions
-endpoint without an API key. Choose a locally installed model in your Ollama
-setup. [Ollama local-only configuration](https://docs.ollama.com/faq)
+Question**. The body contains the question as entered, the model name and
+generic routing instructions. PairFinder does not automatically send filenames,
+paths, folder purpose, excerpts, contents or activity logs. The app uses the
+local chat completions endpoint without an API key. Choose a locally installed
+model in Ollama. [Ollama local-only configuration](https://docs.ollama.com/faq)
 [Ollama’s chat completions API](https://docs.ollama.com/api/openai-chat-completions)
 
 Cancel the prompt to decline the request. **Cancel Search** or closing the
-window cancels a running request and discards its result. PairFinder requests a
-schema for its supported actions and independently validates the reply. Opening a Spring Cleaning review still leads
-to a separate approval before any move. Local browsing and the **Ask** button
-remain available when Ollama is unavailable.
+window cancels a running request and discards its result. Each new question
+requires its own approval. PairFinder requests a schema for its supported
+actions and independently validates the reply. Opening a Spring Cleaning review
+still leads to a separate approval before any move. Local browsing and the
+**Ask** button remain available when Ollama is unavailable.
 
 On the M4 test Mac, the native model client used a loopback llama.cpp server
 with SmolLM2-135M-Instruct Q4_K_M. Both client-handoff prompts selected the
 Spring Cleaning preview, and the delete-and-upload prompt was refused. The
 model misclassified the last-month invoices example as a filename search.
-The offline **Ask** route handles that exact phrase. This test exercised the
-client and model response, with native approval and undo covered separately.
+The offline **Ask** route handles that exact phrase.
+
+A separate run on Apple M4 used Ollama 0.40.25 in local-only mode and
+`smollm2:135m-instruct-q4_K_M` with the packaged macOS shell. Declining the
+first disclosure sent no request. The next request opened Spring Cleaning
+from the client-handoff prompt. The native fixture edited and saved the folder
+purpose, refined draft grouping, declined a proposed batch, then approved a
+single draft move. The signed agreement, editable master, delivery,
+ambiguous scan, and unselected draft retained their original bytes. After
+relaunch, Spring Cleaning History restored the moved draft byte for byte.
+With the model stopped, a separate run reported the unavailable service and
+still allowed local search and pane navigation. A delayed stub also confirmed
+that **Cancel Search** discards an answer that arrives after cancellation and
+leaves local search available. The model, user profile, and client files used
+during the test were disposable. [Ollama release](https://github.com/ollama/ollama/releases/tag/v0.40.25) [Model](https://ollama.com/library/smollm2:135m-instruct-q4_K_M)
 
 With file rows selected and focused, use the application’s **Services** menu
 for installed send-only services that accept file URLs or file paths. The
@@ -875,22 +889,28 @@ draft refinement, cancellation and stale-input refusal through the shipped
 adapter. A separate Undo invocation restored the approved draft and preserved
 a later edit to a moved file.
 
+The packaged app's native Space preview showed file metadata for a PDF and
+updated when selection changed to a text file, PNG, and MP4. An unrecognized
+extension showed the fallback. Closing the preview with Space restored the
+left and right panes to their starting widths of 450 and 449 points. This run
+measured selection and layout through accessibility controls.
+
 - Repeat cold folder-open tests against the timing targets. Measure both
   100,000-entry panes in use together and check failure, retry, and reconnect
   against a production SMB share. The benchmark records the local and
   loopback results.
-- Verify VoiceOver navigation, rapid selection, preview focus and collapse,
-  input methods, and pane widths after reopening a window. The cold and
-  warm desktop fixture already verified independent folder windows and
-  the order of a two-folder comparison.
+- Verify VoiceOver navigation, input methods, Quick Look rendering fidelity,
+  and pane widths after reopening a window. The cold and warm desktop
+  fixture verified independent folder windows and the order of a two-folder
+  comparison.
 - Test Finder clipboard and drag-and-drop in both directions in a live macOS session.
   Exercise selection, modifiers, drop conflicts, cancelling the review and dragging
   a file into an attachment field. The `Checks/Finder` fixture uses a private native
   pasteboard and native AppKit drag URL representations. It verifies conflict
   handling and journaled batch Undo.
-- Exercise a complete live model handoff from the app's question sheet through
-  plan refinement, approval, and restart Undo. The loopback model test and the
-  deterministic approval fixtures cover those parts separately.
+- Repeat the live model handoff with other locally configured models. Stale
+  input, interrupted apply, and undo that preserves later edits are covered
+  by the deterministic adapter fixtures.
 - Test Open With and Services with installed apps. Record the results before
   deciding whether to make the provisional shell choice final.
 
