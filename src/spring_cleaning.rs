@@ -483,6 +483,6 @@ fn first_folder(entry: &ReviewEntry) -> Option<&str> {
     (entry.path.len() == 2).then(|| entry.path[0].as_str())
 }
 
-fn folded(path: &[String]) -> Vec<String> {
+pub(crate) fn folded(path: &[String]) -> Vec<String> {
     path.iter().map(|name| name.to_lowercase()).collect()
 }

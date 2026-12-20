@@ -152,6 +152,33 @@ fn finish_review(
                 _ => Err(invalid_approval()),
             }
         }
+        Some(ReviewRequest::Renames { renames }) => {
+            let revised = plan.review_renames(
+                renames
+                    .into_iter()
+                    .map(|rename| (rename.id, rename.filename))
+                    .collect(),
+                journal,
+            )?;
+            #[derive(serde::Serialize)]
+            struct RenamePreview<'a> {
+                id: &'a str,
+                proposed_moves: &'a [pairfinder_core::cleaning_plan::ProposedMove],
+            }
+            print_json(&RenamePreview {
+                id: revised.id(),
+                proposed_moves: revised.proposed(),
+            })?;
+            match read_request(&mut stdin, deadline, false)? {
+                Some(ReviewRequest::ApproveRenames {
+                    selected,
+                    destinations,
+                    review_id,
+                }) => print_json(&revised.apply(&review_id, &selected, &destinations, journal)?),
+                None => Ok(()),
+                _ => Err(invalid_approval()),
+            }
+        }
         None => Ok(()),
         _ => Err(invalid_approval()),
     }
@@ -163,6 +190,14 @@ fn finish_review(
 enum ReviewRequest {
     Rename {
         rename: Rename,
+    },
+    Renames {
+        renames: Vec<Rename>,
+    },
+    ApproveRenames {
+        selected: Vec<usize>,
+        destinations: Vec<Vec<String>>,
+        review_id: String,
     },
     ApproveRename {
         selected: Vec<usize>,
@@ -225,13 +260,16 @@ fn read_request(
             break;
         }
         bytes.extend_from_slice(&buffer[..count]);
-        if bytes.len() > buffer.len() {
+        // Bound the request even when it carries up to 100 multi-component paths.
+        if bytes.len() > 1024 * 1024 {
             return Err(invalid_approval());
         }
         // A filename proposal is read-only and leaves stdin open. Approval
         // still requires EOF so trailing edits cannot become part of a batch.
         if allow_rename && bytes.ends_with(b"\n") && Instant::now() < deadline {
-            if let Ok(request @ ReviewRequest::Rename { .. }) = serde_json::from_slice(&bytes) {
+            if let Ok(request @ (ReviewRequest::Rename { .. } | ReviewRequest::Renames { .. })) =
+                serde_json::from_slice(&bytes)
+            {
                 return Ok(Some(request));
             }
         }
@@ -240,9 +278,9 @@ fn read_request(
         return Ok(None);
     }
     match serde_json::from_slice(&bytes)? {
-        request @ (ReviewRequest::Approve { .. } | ReviewRequest::ApproveRename { .. }) => {
-            Ok(Some(request))
-        }
-        ReviewRequest::Rename { .. } => Err(invalid_approval()),
+        request @ (ReviewRequest::Approve { .. }
+        | ReviewRequest::ApproveRename { .. }
+        | ReviewRequest::ApproveRenames { .. }) => Ok(Some(request)),
+        ReviewRequest::Rename { .. } | ReviewRequest::Renames { .. } => Err(invalid_approval()),
     }
 }

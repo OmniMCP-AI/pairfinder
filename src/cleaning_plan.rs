@@ -2,7 +2,7 @@
 //! the checked local tree and use pinned parents and file descriptors.
 //! A syscall interrupted before its journal commit is shown for inspection.
 use crate::operation_journal::{FileState, Identity, OperationJournal};
-use crate::spring_cleaning::{is_excluded, open_local_root, Review, Status, DIR_FLAGS};
+use crate::spring_cleaning::{folded, is_excluded, open_local_root, Review, Status, DIR_FLAGS};
 #[cfg(target_os = "macos")]
 use rustix::fs::OFlags;
 use rustix::fs::{self, AtFlags, Mode, RenameFlags};
@@ -77,18 +77,15 @@ struct TagState {
 }
 
 /// An edited move awaiting approval of its exact destination in the live review.
-pub struct ReviewedRename {
-    proposed: ProposedMove,
-    batch: Batch,
-}
+pub struct ReviewedRename(ReviewedRenames);
 
 impl ReviewedRename {
     pub fn id(&self) -> &str {
-        &self.batch.id
+        self.0.id()
     }
 
     pub fn proposed(&self) -> &ProposedMove {
-        &self.proposed
+        &self.0.proposed()[0]
     }
 
     pub fn apply(
@@ -98,15 +95,46 @@ impl ReviewedRename {
         destination: &[String],
         journal: &Path,
     ) -> io::Result<Batch> {
+        self.0.apply(review_id, selected, &[destination], journal)
+    }
+}
+
+/// Edited moves awaiting approval of every exact destination in the live review.
+pub struct ReviewedRenames {
+    proposed: Vec<ProposedMove>,
+    batch: Batch,
+}
+
+impl ReviewedRenames {
+    pub fn id(&self) -> &str {
+        &self.batch.id
+    }
+
+    pub fn proposed(&self) -> &[ProposedMove] {
+        &self.proposed
+    }
+
+    pub fn apply(
+        self,
+        review_id: &str,
+        selected: &[usize],
+        destinations: &[impl AsRef<[String]>],
+        journal: &Path,
+    ) -> io::Result<Batch> {
         if review_id != self.id()
-            || selected != [self.proposed.id]
-            || destination != self.proposed.destination
+            || selected.len() != self.proposed.len()
+            || destinations.len() != self.proposed.len()
+            || self.proposed.iter().zip(selected).zip(destinations).any(
+                |((step, id), destination)| {
+                    step.id != *id || step.destination != destination.as_ref()
+                },
+            )
         {
             return Err(failure(
-                "Approval must match the reviewed rename destination.",
+                "Approval must match the reviewed rename destinations.",
             ));
         }
-        self.batch.check_rename(journal)?;
+        self.batch.check_reviewed_moves(journal)?;
         self.batch.apply(journal)
     }
 }
@@ -267,9 +295,9 @@ impl Plan {
             .to_str()
             .ok_or_else(|| failure("The full review folder cannot be shown as UTF-8."))?;
         let batch = self.prepare_batch(&BTreeSet::from([step.id]))?;
-        batch.check_rename(journal)?;
+        batch.check_reviewed_moves(journal)?;
         approve(root, step)?;
-        batch.check_rename(journal)?;
+        batch.check_reviewed_moves(journal)?;
         batch.apply_guarded(journal, check)
     }
 
@@ -335,46 +363,66 @@ impl Plan {
 
     /// Prepare one filename edit, keeping the reviewed parents and file state.
     pub fn review_rename(
-        mut self,
+        self,
         id: usize,
         filename: String,
         journal: &Path,
     ) -> io::Result<ReviewedRename> {
+        self.review_renames(vec![(id, filename)], journal)
+            .map(ReviewedRename)
+    }
+
+    /// Prepare filename edits for selected moves without creating folders or changing files.
+    pub fn review_renames(
+        mut self,
+        renames: Vec<(usize, String)>,
+        journal: &Path,
+    ) -> io::Result<ReviewedRenames> {
         if self.root.to_str().is_none() {
             return Err(failure(
                 "The full rename destination cannot be shown as UTF-8.",
             ));
         }
-        let step = self
+        if renames.is_empty() || renames.len() > MAX_SELECTED {
+            return Err(failure(
+                "Select between 1 and 100 reviewed moves to rename.",
+            ));
+        }
+        let mut selected = BTreeSet::new();
+        for (id, filename) in renames {
+            let step = self
+                .moves
+                .get_mut(id)
+                .filter(|step| step.id == id && selected.insert(id))
+                .ok_or_else(|| failure("Select each reviewed move to rename exactly once."))?;
+            if filename == name(&step.destination)
+                || filename.trim().is_empty()
+                || filename.len() > 255
+                || filename.contains(['\\', ':'])
+                || !valid(std::slice::from_ref(&filename))
+            {
+                return Err(failure(
+                    "Enter a different filename without separators or a leading dot (up to 255 bytes).",
+                ));
+            }
+            *step.destination.last_mut().unwrap() = filename;
+            if is_excluded(
+                &step.destination.iter().collect::<PathBuf>(),
+                &self.exclusions,
+            ) {
+                return Err(failure(
+                    "The rename destination was left out of this review.",
+                ));
+            }
+        }
+        let batch = self.prepare_batch(&selected)?;
+        batch.check_reviewed_moves(journal)?;
+        let proposed = self
             .moves
-            .get_mut(id)
-            .filter(|step| step.id == id)
-            .ok_or_else(|| failure("Select a reviewed move to rename."))?;
-        if filename == name(&step.destination)
-            || filename.trim().is_empty()
-            || filename.len() > 255
-            || filename.contains(['\\', ':'])
-            || !valid(std::slice::from_ref(&filename))
-        {
-            return Err(failure(
-                "Enter a different filename without separators or a leading dot (up to 255 bytes).",
-            ));
-        }
-        *step.destination.last_mut().unwrap() = filename;
-        if is_excluded(
-            &step.destination.iter().collect::<PathBuf>(),
-            &self.exclusions,
-        ) {
-            return Err(failure(
-                "The rename destination was left out of this review.",
-            ));
-        }
-        let batch = self.prepare_batch(&BTreeSet::from([id]))?;
-        batch.check_rename(journal)?;
-        Ok(ReviewedRename {
-            proposed: self.moves.swap_remove(id),
-            batch,
-        })
+            .into_iter()
+            .filter(|step| selected.contains(&step.id))
+            .collect();
+        Ok(ReviewedRenames { proposed, batch })
     }
 
     /// The input refers only to indices in this live, single-use review.
@@ -797,21 +845,29 @@ impl Batch {
         Ok(())
     }
 
-    fn check_rename(&self, journal: &Path) -> io::Result<()> {
+    fn check_reviewed_moves(&self, journal: &Path) -> io::Result<()> {
         protect(&self.root(), journal)?;
-        let Some(Step {
-            action:
-                Action::Move {
-                    source,
-                    destination,
-                    before,
-                },
-            ..
-        }) = self.steps.last()
-        else {
-            return Err(failure("Select a reviewed move to rename."));
-        };
-        self.check_move(source, destination, before)?;
+        let folders: BTreeSet<_> = self
+            .directories
+            .iter()
+            .map(|dir| folded(&dir.path))
+            .collect();
+        let mut destinations = BTreeSet::new();
+        for step in &self.steps {
+            let Action::Move {
+                source,
+                destination,
+                before,
+            } = &step.action
+            else {
+                continue;
+            };
+            let key = folded(destination);
+            if folders.contains(&key) || !destinations.insert(key) {
+                return Err(failure("Reviewed moves have conflicting destinations."));
+            }
+            self.check_move(source, destination, before)?;
+        }
         Ok(())
     }
 

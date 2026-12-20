@@ -216,6 +216,33 @@ impl NativeReview {
         .unwrap();
     }
 
+    fn request_renames(&mut self, renames: &[(&Value, &str)]) {
+        use std::io::Write;
+        let renames: Vec<_> = renames
+            .iter()
+            .map(|(id, filename)| serde_json::json!({"id": id, "filename": filename}))
+            .collect();
+        writeln!(
+            self.child.stdin.as_mut().unwrap(),
+            "{}",
+            serde_json::json!({"renames": renames})
+        )
+        .unwrap();
+    }
+
+    fn approve_renames(&mut self, review_id: &Value, selected: &[&Value], destinations: &Value) {
+        use std::io::Write;
+        let mut input = self.child.stdin.take().unwrap();
+        writeln!(
+            input,
+            "{}",
+            serde_json::json!({
+                "review_id": review_id, "selected": selected, "destinations": destinations
+            })
+        )
+        .unwrap();
+    }
+
     fn next_message(&mut self) -> Value {
         use std::io::BufRead;
         let mut result = String::new();
@@ -549,6 +576,133 @@ fn reviews_an_edited_filename_before_applying_and_undoes_the_exact_move() {
         fs::read(root.join("Acme proposal.docx")).unwrap(),
         b"proposal"
     );
+    assert!(!root.join("Acme").exists());
+}
+
+fn handoff_move_ids(review: &NativeReview) -> (Value, Value) {
+    let id = |name: &str| {
+        review
+            .moves()
+            .iter()
+            .find(|item| item["source"] == serde_json::json!([name]))
+            .unwrap()["id"]
+            .clone()
+    };
+    (id("Acme approved delivery.zip"), id("Acme proposal.docx"))
+}
+
+#[test]
+fn reviews_two_edited_destinations_and_undoes_them_as_one_batch() {
+    let (_fixture, root, journal) = approval_fixture();
+    fs::write(root.join("Acme approved delivery.zip"), b"delivery").unwrap();
+    let mut review = NativeReview::open(&root, &journal);
+    let (delivery, editable) = handoff_move_ids(&review);
+    review.request_renames(&[
+        (&editable, "Editable master.docx"),
+        (&delivery, "Approved delivery.zip"),
+    ]);
+    let revised = review.next_message();
+    let destinations = serde_json::json!([
+        ["Acme", "Approved delivery.zip"],
+        ["Acme", "Editable master.docx"]
+    ]);
+    assert_eq!(revised["proposed_moves"][0]["destination"], destinations[0]);
+    assert_eq!(revised["proposed_moves"][1]["destination"], destinations[1]);
+    assert!(!journal.exists());
+    assert!(!root.join("Acme").exists());
+
+    review.approve_renames(&revised["id"], &[&delivery, &editable], &destinations);
+    let batch = review.result();
+    assert_eq!(batch["steps"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        fs::read(root.join("Acme/Editable master.docx")).unwrap(),
+        b"proposal"
+    );
+    assert_eq!(
+        fs::read(root.join("Acme/Approved delivery.zip")).unwrap(),
+        b"delivery"
+    );
+    assert_eq!(fs::read(root.join("Acme signed.pdf")).unwrap(), b"signed");
+
+    cleaning_history(&journal, batch["id"].as_str());
+    assert_eq!(
+        fs::read(root.join("Acme proposal.docx")).unwrap(),
+        b"proposal"
+    );
+    assert_eq!(
+        fs::read(root.join("Acme approved delivery.zip")).unwrap(),
+        b"delivery"
+    );
+    assert!(!root.join("Acme").exists());
+}
+
+#[test]
+fn edited_destinations_require_the_full_live_approval_and_current_files() {
+    let (_fixture, root, journal) = approval_fixture();
+    let original = root.join("Acme proposal.docx");
+    let delivery_file = root.join("Acme approved delivery.zip");
+    fs::write(&delivery_file, b"delivery").unwrap();
+    for action in ["cancel", "deselect", "change destination", "edit source"] {
+        fs::write(&original, b"proposal").unwrap();
+        let mut review = NativeReview::open(&root, &journal);
+        let (delivery, editable) = handoff_move_ids(&review);
+        review.request_renames(&[
+            (&delivery, "Approved delivery.zip"),
+            (&editable, "Editable master.docx"),
+        ]);
+        let revised = review.next_message();
+        let mut destinations = serde_json::json!([
+            ["Acme", "Approved delivery.zip"],
+            ["Acme", "Editable master.docx"]
+        ]);
+        match action {
+            "cancel" => drop(review.child.stdin.take()),
+            "deselect" => review.approve_renames(&revised["id"], &[&delivery], &destinations),
+            "change destination" => {
+                destinations[1][1] = "Unreviewed.docx".into();
+                review.approve_renames(&revised["id"], &[&delivery, &editable], &destinations);
+            }
+            _ => {
+                fs::write(&original, b"edited source").unwrap();
+                review.approve_renames(&revised["id"], &[&delivery, &editable], &destinations);
+            }
+        }
+        assert_eq!(
+            review.child.wait().unwrap().success(),
+            action == "cancel",
+            "{action}"
+        );
+        assert!(!journal.exists(), "{action}");
+        assert!(!root.join("Acme").exists(), "{action}");
+        assert!(original.exists());
+        assert!(delivery_file.exists());
+    }
+    assert_eq!(fs::read(original).unwrap(), b"edited source");
+}
+
+#[test]
+fn refuses_conflicting_or_excluded_destinations_in_a_rename_group() {
+    let (_fixture, root, journal) = approval_fixture();
+    fs::write(root.join("Acme approved delivery.zip"), b"delivery").unwrap();
+
+    for filename in ["Same file", "same file"] {
+        let mut review = NativeReview::open(&root, &journal);
+        let (delivery, editable) = handoff_move_ids(&review);
+        review.request_renames(&[(&delivery, "Same file"), (&editable, filename)]);
+        drop(review.child.stdin.take());
+        assert!(!review.child.wait().unwrap().success());
+    }
+
+    let mut review =
+        NativeReview::open_with_flags(&root, &journal, &["--exclude", "Acme/Editable master.docx"]);
+    let (delivery, editable) = handoff_move_ids(&review);
+    review.request_renames(&[
+        (&delivery, "Approved delivery.zip"),
+        (&editable, "Editable master.docx"),
+    ]);
+    drop(review.child.stdin.take());
+    assert!(!review.child.wait().unwrap().success());
+    assert!(!journal.exists());
     assert!(!root.join("Acme").exists());
 }
 
