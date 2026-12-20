@@ -1,4 +1,7 @@
-use crate::mcp::{Access, AuthorizedRead, ListResult, PreviewMetadata, ReadAccess, SearchResult};
+use crate::mcp::{
+    Access, AuthorizedRead, ListResult, PreviewMetadata, ReadAccess, SearchResult,
+    SpringCleaningV1Grant,
+};
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig},
@@ -27,9 +30,14 @@ pub struct PreviewRequest {
     path: String,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SpringCleaningRequest {}
+
 #[derive(Clone)]
 pub struct Server {
     access: Reader,
+    spring_cleaning_v1: Option<SpringCleaningV1Grant>,
     slots: Arc<tokio::sync::Semaphore>,
 }
 
@@ -37,6 +45,11 @@ pub struct Server {
 enum Reader {
     Granted(Arc<Access>),
     Trusted(Arc<dyn ReadAccess>),
+}
+
+enum ReadTarget {
+    Path(String),
+    SpringCleaningV1(SpringCleaningV1Grant),
 }
 
 enum ReadRequest<'a> {
@@ -81,6 +94,7 @@ impl Server {
     pub fn with_capacity(access: Arc<Access>, capacity: usize) -> Self {
         Self {
             access: Reader::Granted(access),
+            spring_cleaning_v1: None,
             slots: Arc::new(tokio::sync::Semaphore::new(capacity.min(4))),
         }
     }
@@ -88,8 +102,15 @@ impl Server {
     pub fn with_reader(access: Arc<dyn ReadAccess>, capacity: usize) -> Self {
         Self {
             access: Reader::Trusted(access),
+            spring_cleaning_v1: None,
             slots: Arc::new(tokio::sync::Semaphore::new(capacity.min(4))),
         }
+    }
+
+    /// Enable the reviewed skill on the server instance for the approved connection.
+    pub fn with_spring_cleaning_v1(mut self, grant: SpringCleaningV1Grant) -> Self {
+        self.spring_cleaning_v1 = Some(grant);
+        self
     }
 
     fn available_tools(&self) -> ToolRouter<Self> {
@@ -97,6 +118,13 @@ impl Server {
         if matches!(self.access, Reader::Trusted(_)) {
             router.remove_route("disk_usage");
             router.remove_route("find_duplicates");
+        }
+        if !self
+            .spring_cleaning_v1
+            .as_ref()
+            .is_some_and(SpringCleaningV1Grant::is_active)
+        {
+            router.remove_route("spring_cleaning_review_v1");
         }
         router
     }
@@ -107,9 +135,11 @@ impl Server {
         Parameters(args): Parameters<PathRequest>,
         ctx: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        self.read(args.path, ctx, move |request, cancelled| {
-            request.list(args.limit, cancelled)
-        })
+        self.read(
+            ReadTarget::Path(args.path),
+            ctx,
+            move |request, cancelled| request.list(args.limit, cancelled),
+        )
         .await
     }
 
@@ -119,9 +149,11 @@ impl Server {
         Parameters(args): Parameters<SearchRequest>,
         ctx: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        self.read(args.path, ctx, move |request, cancelled| {
-            request.search(&args.query, args.limit, cancelled)
-        })
+        self.read(
+            ReadTarget::Path(args.path),
+            ctx,
+            move |request, cancelled| request.search(&args.query, args.limit, cancelled),
+        )
         .await
     }
 
@@ -131,7 +163,7 @@ impl Server {
         Parameters(args): Parameters<PreviewRequest>,
         ctx: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        self.read(args.path, ctx, |request, cancelled| {
+        self.read(ReadTarget::Path(args.path), ctx, |request, cancelled| {
             let metadata = request.preview_metadata(cancelled)?;
             Ok(serde_json::json!({"kind": "file", "size_bytes": metadata.size_bytes}))
         })
@@ -146,10 +178,14 @@ impl Server {
         Parameters(args): Parameters<PathRequest>,
         ctx: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        self.read(args.path, ctx, move |request, cancelled| match request {
-            ReadRequest::Granted(grant) => grant.disk_usage(args.limit, cancelled),
-            ReadRequest::Trusted(..) => Err(io::ErrorKind::Unsupported.into()),
-        })
+        self.read(
+            ReadTarget::Path(args.path),
+            ctx,
+            move |request, cancelled| match request {
+                ReadRequest::Granted(grant) => grant.disk_usage(args.limit, cancelled),
+                ReadRequest::Trusted(..) => Err(io::ErrorKind::Unsupported.into()),
+            },
+        )
         .await
     }
 
@@ -161,16 +197,47 @@ impl Server {
         Parameters(args): Parameters<PathRequest>,
         ctx: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        self.read(args.path, ctx, move |request, cancelled| match request {
-            ReadRequest::Granted(grant) => grant.find_duplicates(args.limit, cancelled),
-            ReadRequest::Trusted(..) => Err(io::ErrorKind::Unsupported.into()),
-        })
+        self.read(
+            ReadTarget::Path(args.path),
+            ctx,
+            move |request, cancelled| match request {
+                ReadRequest::Granted(grant) => grant.find_duplicates(args.limit, cancelled),
+                ReadRequest::Trusted(..) => Err(io::ErrorKind::Unsupported.into()),
+            },
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Review the approved folder with the saved Spring Cleaning v1 recipe. Returns relative names, sizes, and suggested organization from file metadata. Performs no changes.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn spring_cleaning_review_v1(
+        &self,
+        Parameters(_): Parameters<SpringCleaningRequest>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        let Some(grant) = &self.spring_cleaning_v1 else {
+            return render(Err("Spring Cleaning v1 is not enabled".into()));
+        };
+        self.read(
+            ReadTarget::SpringCleaningV1(grant.clone()),
+            ctx,
+            |request, cancelled| match request {
+                ReadRequest::Granted(grant) => grant.spring_cleaning_review_v1(cancelled),
+                ReadRequest::Trusted(..) => Err(io::ErrorKind::Unsupported.into()),
+            },
+        )
         .await
     }
 
     async fn read<T: Serialize>(
         &self,
-        path: String,
+        target: ReadTarget,
         ctx: RequestContext<RoleServer>,
         operation: impl FnOnce(&ReadRequest<'_>, &dyn Fn() -> bool) -> io::Result<T> + Send + 'static,
     ) -> CallToolResult {
@@ -185,16 +252,22 @@ impl Server {
         let token = ctx.ct.clone();
         let worker = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let path = Path::new(&path);
             let cancelled = || token.is_cancelled();
             if cancelled() {
                 return Err("cancelled".into());
             }
-            let request = match &access {
-                Reader::Granted(access) => {
-                    ReadRequest::Granted(access.authorize(path).map_err(|e| e.to_string())?)
+            let request = match (&target, &access) {
+                (ReadTarget::SpringCleaningV1(grant), _) => {
+                    ReadRequest::Granted(grant.authorize().map_err(|e| e.to_string())?)
                 }
-                Reader::Trusted(reader) => ReadRequest::Trusted(reader.as_ref(), path),
+                (ReadTarget::Path(path), Reader::Granted(access)) => ReadRequest::Granted(
+                    access
+                        .authorize(Path::new(path))
+                        .map_err(|e| e.to_string())?,
+                ),
+                (ReadTarget::Path(path), Reader::Trusted(reader)) => {
+                    ReadRequest::Trusted(reader.as_ref(), Path::new(path))
+                }
             };
             let result = operation(&request, &cancelled).map_err(|e| e.to_string())?;
             let payload = serde_json::to_string(&result).map_err(|e| e.to_string())?;

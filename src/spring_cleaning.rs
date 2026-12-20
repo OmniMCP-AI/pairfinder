@@ -1,6 +1,6 @@
 //! A read-only, deterministic Spring Cleaning preview based on local filenames and metadata.
 
-use crate::folder_purpose::EffectivePurpose;
+use crate::{disk_scan::ScanScope, folder_purpose::EffectivePurpose};
 use rustix::fd::OwnedFd;
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
 use serde::Serialize;
@@ -121,13 +121,34 @@ pub fn review_folder(root: &Path, options: ReviewOptions) -> io::Result<Review> 
         ));
     }
     let fd = open_local_root(root)?;
-    let stat = fs::fstat(&fd)?;
+    review_pinned(
+        &fd,
+        options,
+        ScanScope {
+            cancelled: &|| false,
+            directory_check: None,
+            max_entries: MAX_ENTRIES,
+            max_depth: MAX_DEPTH,
+        },
+    )
+}
+
+#[cfg(feature = "experimental-mcp")]
+pub(crate) fn review_saved_v1(fd: &OwnedFd, scope: ScanScope<'_>) -> io::Result<Review> {
+    check_local_root(fd)?;
+    // This is the v1 saved recipe with drafts grouped together and no stored purpose.
+    review_pinned(fd, ReviewOptions::default(), scope)
+}
+
+fn review_pinned(fd: &OwnedFd, options: ReviewOptions, scope: ScanScope<'_>) -> io::Result<Review> {
+    let stat = fs::fstat(fd)?;
     let mut report = Review {
         root_identity: Some(RootIdentity::from_stat(&stat)),
         root_stat: Some(stat),
         ..Review::default()
     };
-    scan(&fd, &stat, &[], &options.exclusions, &mut report)?;
+    scan(fd, &stat, &[], &options.exclusions, &scope, &mut report)?;
+    check_cancelled(&scope)?;
     report.entries.sort_by(|a, b| a.path.cmp(&b.path));
     make_plan(&mut report, &options);
     report.saved_purpose = options.purpose.map(|record| SavedPurpose {
@@ -140,11 +161,16 @@ pub fn review_folder(root: &Path, options: ReviewOptions) -> io::Result<Review> 
 
 pub(crate) fn open_local_root(root: &Path) -> io::Result<OwnedFd> {
     let fd = fs::open(root, DIR_FLAGS, Mode::empty())?;
+    check_local_root(&fd)?;
+    Ok(fd)
+}
+
+pub(crate) fn check_local_root(_fd: &impl std::os::fd::AsFd) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
         let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
-        if unsafe { libc::fstatfs(fd.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+        if unsafe { libc::fstatfs(_fd.as_fd().as_raw_fd(), stat.as_mut_ptr()) } != 0 {
             return Err(io::Error::last_os_error());
         }
         if unsafe { stat.assume_init() }.f_flags & libc::MNT_LOCAL as u32 == 0 {
@@ -154,7 +180,7 @@ pub(crate) fn open_local_root(root: &Path) -> io::Result<OwnedFd> {
             ));
         }
     }
-    Ok(fd)
+    Ok(())
 }
 
 fn scan(
@@ -162,16 +188,24 @@ fn scan(
     root: &fs::Stat,
     parent: &[String],
     exclusions: &[PathBuf],
+    scope: &ScanScope<'_>,
     report: &mut Review,
 ) -> io::Result<()> {
+    check_cancelled(scope)?;
+    let stat = fs::fstat(fd)?;
+    if stat.st_dev != root.st_dev {
+        return Err(io::Error::other("filesystem changed before inspection"));
+    }
+    scope.check_directory(&parent.iter().collect::<PathBuf>(), &stat)?;
     let mut directory = Dir::read_from(fd)?;
     while let Some(next) = directory.read() {
+        check_cancelled(scope)?;
         let record = next?;
         let bytes = record.file_name().to_bytes();
         if bytes == b"." || bytes == b".." {
             continue;
         }
-        if report.entries.len() == MAX_ENTRIES {
+        if report.entries.len() == MAX_ENTRIES.min(scope.max_entries) {
             report.limited = true;
             break;
         }
@@ -210,7 +244,7 @@ fn scan(
                         entry.reason =
                             "The filename alone does not establish the role of this file.";
                     } else if entry.directory {
-                        if entry.path.len() == MAX_DEPTH {
+                        if entry.path.len() == MAX_DEPTH.min(scope.max_depth) {
                             report.limited = true;
                             entry.reason = "The folder is at the scan depth limit.";
                         } else {
@@ -231,7 +265,12 @@ fn scan(
         let descend = entry.status == Status::Folder;
         let path = entry.path.clone();
         report.entries.push(entry);
-        if descend && scan_child(fd, root, name, &path, exclusions, report).is_err() {
+        if descend
+            && fs::openat(fd, name, DIR_FLAGS, Mode::empty())
+                .map_err(io::Error::from)
+                .and_then(|child| scan(&child, root, &path, exclusions, scope, report))
+                .is_err()
+        {
             report.entries[index].status = Status::Unavailable;
             report.entries[index].reason = "The folder could not be fully listed.";
         }
@@ -239,19 +278,11 @@ fn scan(
     Ok(())
 }
 
-fn scan_child(
-    fd: &OwnedFd,
-    root: &fs::Stat,
-    name: &OsStr,
-    path: &[String],
-    exclusions: &[PathBuf],
-    report: &mut Review,
-) -> io::Result<()> {
-    let child = fs::openat(fd, name, DIR_FLAGS, Mode::empty())?;
-    if fs::fstat(&child)?.st_dev != root.st_dev {
-        return Err(io::Error::other("filesystem changed before inspection"));
+fn check_cancelled(scope: &ScanScope<'_>) -> io::Result<()> {
+    if (scope.cancelled)() {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
     }
-    scan(&child, root, path, exclusions, report)
+    Ok(())
 }
 
 fn make_plan(report: &mut Review, options: &ReviewOptions) {

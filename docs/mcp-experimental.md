@@ -16,6 +16,22 @@ exact duplicate detection over read-only tools. Preview reports the type and
 byte size of one regular file. Listings and searches return up to 1,000 results
 and report truncation. Search visits up to 10,000 entries and 64 directory levels.
 
+Add `--allow-spring-cleaning-v1` to expose the saved Spring Cleaning review that
+groups drafts together. The flag grants this recipe on the configured root for
+the connected stdio client. The tool `spring_cleaning_review_v1` takes no inputs
+and returns relative names, file sizes, review reasons, and suggested locations
+based on filenames and metadata. It visits at most 1,000 entries across six
+levels and reports up to 100 entries within a 16 KiB path budget. Review results
+identify scan limits and omitted details. Applying file changes remains a native
+Spring Cleaning action.
+
+For an embedded connection, create a `SpringCleaningV1Grant` with the explicitly
+approved folder and attach it to that client's `Server` using
+`with_spring_cleaning_v1`. `SpringCleaningV1Grant::revoke` hides this capability
+and invalidates its calls. `SIGUSR1` revokes both grants on the stdio host. The
+approval is specific to this version and workflow. A later version or new
+capability requires its own explicit approval.
+
 Enable exact duplicate detection explicitly with
 `pairfinder-mcp --root PATH --allow-duplicates`, or call
 `Access::grant_with_duplicates` when embedding. The scanner reads files locally to verify duplicates.

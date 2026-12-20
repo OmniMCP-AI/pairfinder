@@ -98,6 +98,22 @@ impl ReadAccess for Access {
 }
 
 impl Grant {
+    fn open(root: &Path, _allow_duplicates: bool) -> io::Result<Self> {
+        let requested = absolute(root)?;
+        let root = fs::canonicalize(&requested)?;
+        let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
+        let grant = Self {
+            dir,
+            root,
+            requested,
+            active: AtomicBool::new(true),
+            #[cfg(unix)]
+            allow_duplicates: _allow_duplicates,
+        };
+        check(&grant, &|| false)?;
+        Ok(grant)
+    }
+
     fn check_active(&self) -> io::Result<()> {
         if !self.active.load(Ordering::Acquire) {
             return Err(io::Error::new(
@@ -147,6 +163,33 @@ pub(crate) struct AuthorizedRead {
     relative: PathBuf,
     #[cfg(unix)]
     scan_directories: disk::ScanDirectories,
+}
+
+/// One client session may run the fixed Spring Cleaning v1 review on this folder.
+#[cfg(unix)]
+#[derive(Clone)]
+pub struct SpringCleaningV1Grant(Arc<Grant>);
+
+#[cfg(unix)]
+impl SpringCleaningV1Grant {
+    pub fn approve(root: impl AsRef<Path>) -> io::Result<Self> {
+        let grant = Grant::open(root.as_ref(), false)?;
+        crate::spring_cleaning::check_local_root(&grant.dir)?;
+        Ok(Self(Arc::new(grant)))
+    }
+
+    pub fn revoke(&self) {
+        self.0.active.store(false, Ordering::Release);
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.0.check_active().is_ok()
+    }
+
+    pub(crate) fn authorize(&self) -> io::Result<AuthorizedRead> {
+        self.0.check_active()?;
+        Ok(AuthorizedRead::new(self.0.clone(), PathBuf::new()))
+    }
 }
 
 #[cfg(unix)]
@@ -215,18 +258,7 @@ impl Access {
     }
 
     fn install_grant(&self, root: &Path, _allow_duplicates: bool) -> io::Result<()> {
-        let requested = absolute(root)?;
-        let root = fs::canonicalize(&requested)?;
-        let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
-        let grant = Grant {
-            dir,
-            root,
-            requested,
-            active: AtomicBool::new(true),
-            #[cfg(unix)]
-            allow_duplicates: _allow_duplicates,
-        };
-        check(&grant, &|| false)?;
+        let grant = Grant::open(root, _allow_duplicates)?;
         let mut roots = self.roots.lock().unwrap();
         let replace = registered_root(&roots, &grant.requested);
         if roots.iter().any(|(key, current)| {
@@ -286,12 +318,7 @@ impl Access {
             return Err(path_denied());
         }
         grant.check_active()?;
-        Ok(AuthorizedRead {
-            grant: grant.clone(),
-            relative: relative.to_path_buf(),
-            #[cfg(unix)]
-            scan_directories: disk::ScanDirectories::default(),
-        })
+        Ok(AuthorizedRead::new(grant.clone(), relative.to_path_buf()))
     }
 
     pub fn list(&self, path: impl AsRef<Path>, limit: usize) -> io::Result<Vec<PathBuf>> {
@@ -358,6 +385,15 @@ impl Access {
 }
 
 impl AuthorizedRead {
+    fn new(grant: Arc<Grant>, relative: PathBuf) -> Self {
+        Self {
+            grant,
+            relative,
+            #[cfg(unix)]
+            scan_directories: disk::ScanDirectories::default(),
+        }
+    }
+
     #[cfg(unix)]
     pub(crate) fn check_active(&self) -> io::Result<()> {
         self.grant.check_active()

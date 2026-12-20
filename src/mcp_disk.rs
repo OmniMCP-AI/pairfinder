@@ -1,5 +1,5 @@
 use super::{check, check_directory, open_directory, path_denied, AuthorizedRead, Grant};
-use crate::{disk_scan::ScanScope, disk_usage, exact_duplicates};
+use crate::{disk_scan::ScanScope, disk_usage, exact_duplicates, spring_cleaning};
 use rustix::{
     fd::OwnedFd,
     fs::{openat, Mode, OFlags, Stat},
@@ -167,6 +167,40 @@ impl AuthorizedRead {
             })
         })
     }
+
+    pub(crate) fn spring_cleaning_review_v1(
+        &self,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<SpringCleaningReview> {
+        self.scan(cancelled, |directory, scope| {
+            let review = spring_cleaning::review_saved_v1(&directory, scope)?;
+            let mut details = DetailBudget::new(MAX_RESULTS);
+            let mut entries = Vec::new();
+            for entry in review.entries {
+                let bytes = entry
+                    .path
+                    .iter()
+                    .chain(entry.proposed.iter().flatten())
+                    .map(String::len)
+                    .sum();
+                if details.keep(entries.len(), bytes) {
+                    entries.push(SpringCleaningEntry {
+                        path: entry.path,
+                        status: entry.status,
+                        size: entry.size,
+                        reason: entry.reason,
+                        proposed: entry.proposed,
+                    });
+                }
+            }
+            Ok(SpringCleaningReview {
+                limited: review.limited,
+                truncated: details.truncated,
+                suggested_purpose: review.suggested_purpose,
+                entries,
+            })
+        })
+    }
 }
 
 struct DetailBudget {
@@ -228,4 +262,21 @@ struct DuplicateGroup {
     file_bytes: u64,
     file_count: usize,
     paths: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct SpringCleaningReview {
+    limited: bool,
+    truncated: bool,
+    suggested_purpose: Option<&'static str>,
+    entries: Vec<SpringCleaningEntry>,
+}
+
+#[derive(Serialize)]
+struct SpringCleaningEntry {
+    path: Vec<String>,
+    status: spring_cleaning::Status,
+    size: Option<u64>,
+    reason: &'static str,
+    proposed: Option<Vec<String>>,
 }

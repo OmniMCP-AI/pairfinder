@@ -53,6 +53,16 @@ async fn explicit_root_enables_a_stdio_client() {
     let stdout = tokio::process::ChildStdout::from_std(child.0.stdout.take().unwrap()).unwrap();
     let stdin = tokio::process::ChildStdin::from_std(child.0.stdin.take().unwrap()).unwrap();
     let client = ().serve((stdout, stdin)).await.unwrap();
+    assert!(!client
+        .list_all_tools()
+        .await
+        .unwrap()
+        .iter()
+        .any(|tool| tool.name == "spring_cleaning_review_v1"));
+    assert!(client
+        .call_tool(CallToolRequestParams::new("spring_cleaning_review_v1"))
+        .await
+        .is_err());
     let args = serde_json::json!({"path": tree.path().to_str().unwrap(), "limit": 5});
     let list = client
         .call_tool(
@@ -147,5 +157,97 @@ async fn explicit_root_enables_a_stdio_client() {
     client.cancel().await.unwrap();
     drop(child);
     #[cfg(unix)]
+    assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
+}
+
+#[tokio::test]
+async fn explicitly_granted_spring_cleaning_v1_can_be_reviewed_and_revoked_over_stdio() {
+    let tree = tempfile::tempdir().unwrap();
+    for name in [
+        "Example signed.pdf",
+        "Example agreement.docx",
+        "Example draft.docx",
+    ] {
+        std::fs::write(tree.path().join(name), "private contents").unwrap();
+    }
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_pairfinder-mcp"))
+            .arg("--root")
+            .arg(tree.path())
+            .arg("--allow-spring-cleaning-v1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = child.0.id();
+    let stdout = tokio::process::ChildStdout::from_std(child.0.stdout.take().unwrap()).unwrap();
+    let stdin = tokio::process::ChildStdin::from_std(child.0.stdin.take().unwrap()).unwrap();
+    let client = ().serve((stdout, stdin)).await.unwrap();
+    let name = "spring_cleaning_review_v1";
+    let tools = client.list_all_tools().await.unwrap();
+    let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+    assert_eq!(
+        tool.annotations.as_ref().unwrap().read_only_hint,
+        Some(true)
+    );
+    let unexpected_args = serde_json::json!({"path": tree.path()});
+    let rejected = client
+        .call_tool(
+            CallToolRequestParams::new(name)
+                .with_arguments(unexpected_args.as_object().unwrap().clone()),
+        )
+        .await;
+    let rejected = rejected.unwrap();
+    assert_eq!(rejected.is_error, Some(true));
+    assert!(rejected.content[0]
+        .as_text()
+        .unwrap()
+        .text
+        .contains("unknown field"));
+
+    let result = client
+        .call_tool(CallToolRequestParams::new(name))
+        .await
+        .unwrap();
+    assert_ne!(result.is_error, Some(true));
+    let payload = &result.content[0].as_text().unwrap().text;
+    assert!(!payload.contains("private contents"));
+    assert!(!payload.contains("preview_stamp"));
+    assert!(!payload.contains("root_identity"));
+    let review: serde_json::Value = serde_json::from_str(payload).unwrap();
+    let draft = review["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == serde_json::json!(["Example draft.docx"]))
+        .unwrap();
+    assert_eq!(draft["status"], "archive_candidate");
+    assert_eq!(
+        draft["proposed"],
+        serde_json::json!(["Drafts", "Example", "Example draft.docx"])
+    );
+    assert_eq!(std::fs::read_dir(tree.path()).unwrap().count(), 3);
+
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGUSR1) }, 0);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while client
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name == name)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("revocation should remove the reviewed skill");
+    assert!(client
+        .call_tool(CallToolRequestParams::new(name))
+        .await
+        .is_err());
+    client.cancel().await.unwrap();
+    drop(child);
     assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
 }

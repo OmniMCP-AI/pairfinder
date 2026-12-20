@@ -418,7 +418,8 @@ async fn disk_tools_report_partial_scans_and_bound_details_with_totals() {
 }
 
 #[tokio::test]
-async fn client_can_cancel_running_disk_tools() {
+async fn client_can_cancel_running_disk_tools_and_the_reviewed_skill() {
+    use pairfinder_core::mcp::SpringCleaningV1Grant;
     use rmcp::{
         model::{CallToolRequest, CancelledNotification, CancelledNotificationParam},
         service::PeerRequestOptions,
@@ -432,9 +433,12 @@ async fn client_can_cancel_running_disk_tools() {
     }
     let access = Arc::new(Access::default());
     access.grant_with_duplicates(tree.path()).unwrap();
+    let grant = SpringCleaningV1Grant::approve(tree.path()).unwrap();
+    let server_grant = grant.clone();
     let (server_io, client_io) = tokio::io::duplex(8192);
     let server = tokio::spawn(async move {
         Server::with_capacity(access, 1)
+            .with_spring_cleaning_v1(server_grant)
             .serve(server_io)
             .await
             .unwrap()
@@ -443,8 +447,13 @@ async fn client_can_cancel_running_disk_tools() {
     let running = server.await.unwrap();
     let probe = || scan_request("list", tree.path(), 0);
 
-    for tool in ["disk_usage", "find_duplicates"] {
-        let request = CallToolRequest::new(scan_request(tool, tree.path(), 0));
+    let recipe = || CallToolRequestParams::new("spring_cleaning_review_v1");
+    for args in [
+        scan_request("disk_usage", tree.path(), 0),
+        scan_request("find_duplicates", tree.path(), 0),
+        recipe(),
+    ] {
+        let request = CallToolRequest::new(args);
         let handle = client
             .send_cancellable_request(request.into(), PeerRequestOptions::no_options())
             .await
@@ -486,6 +495,12 @@ async fn client_can_cancel_running_disk_tools() {
         .expect("cancelled scan should release its slot");
     }
 
+    grant.revoke();
+    assert!(client.call_tool(recipe()).await.is_err());
+    assert_ne!(
+        client.call_tool(probe()).await.unwrap().is_error,
+        Some(true)
+    );
     client.cancel().await.unwrap();
     running.cancel().await.unwrap();
 }
