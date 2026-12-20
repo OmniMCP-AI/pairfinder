@@ -24,7 +24,7 @@ private struct RecoveryRequest: Identifiable {
     let selectedItems: [Data]
 }
 
-private final class PaneModel: ObservableObject {
+final class PaneModel: ObservableObject {
     private static let initialBatchSize = 64
     @Published private(set) var tabState: PaneTabs
     @Published private(set) var items: [Item] = []
@@ -43,6 +43,8 @@ private final class PaneModel: ObservableObject {
     private var filterRevision = 0
     private var filterScannedRows = 0
     private let worker = ListingWorker()
+    private let listingExecutable: String
+    private var unmountedVolume: MountedVolumePath?
     @Published private var smbConnection: SMBPaneConnection?
 
     var navigation: PaneNavigation { tabState.navigation }
@@ -69,15 +71,21 @@ private final class PaneModel: ObservableObject {
         return smbConnection.address
     }
 
-    init(path: Data) { tabState = PaneTabs(navigation: PaneNavigation(rawPath: path)); reload() }
+    init(path: Data, listingExecutable: String = AdapterLocator.executable("pairfinder-list", override: "PAIRFINDER_LIST")) {
+        self.listingExecutable = listingExecutable
+        tabState = PaneTabs(navigation: PaneNavigation(rawPath: path))
+        reload()
+    }
     func open(_ path: String) { tabState.navigation.open(path); reload() }
     func openSMBMount(_ path: String, address: SMBShareAddress) {
         smbConnection = SMBPaneConnection(address: address, mountPath: path)
         open(path)
     }
     func volumeDidUnmount(_ url: URL) {
-        guard MountedVolumePath(url.path).contains(navigation.rawPath) else { return }
+        let volume = MountedVolumePath(url.path)
+        guard volume.contains(navigation.rawPath) else { return }
         resetListing()
+        unmountedVolume = volume
         worker.cancel()
         waiting = false
         loading = false
@@ -86,6 +94,10 @@ private final class PaneModel: ObservableObject {
         } else {
             listingError = "The volume \(url.lastPathComponent) was unmounted."
         }
+    }
+    func volumeDidMount(_ url: URL) {
+        guard unmountedVolume == MountedVolumePath(url.path) else { return }
+        reload()
     }
     func open(rawPath: Data) { tabState.navigation.open(rawPath: rawPath); reload() }
     func restore(_ tabs: PaneTabs) { tabState = tabs; reload() }
@@ -146,6 +158,7 @@ private final class PaneModel: ObservableObject {
         unpublishedItems.removeAll()
         error = nil
         listingError = nil
+        unmountedVolume = nil
         rowOrder += 1
         items = []
         filteredItems = []
@@ -156,8 +169,7 @@ private final class PaneModel: ObservableObject {
         resetListing()
         let request = generation
         loading = true
-        let executable = AdapterLocator.executable("pairfinder-list", override: "PAIRFINDER_LIST")
-        waiting = worker.submitListing(executable: executable, rawPath: navigation.rawPath, onStart: { [weak self] in
+        waiting = worker.submitListing(executable: listingExecutable, rawPath: navigation.rawPath, onStart: { [weak self] in
             guard let self, self.generation == request else { return }
             self.waiting = false
         }, onRows: { [weak self] rows in
@@ -806,6 +818,13 @@ private struct ShellView: View {
             guard let url = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
             left.volumeDidUnmount(url)
             right.volumeDidUnmount(url)
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)
+            .receive(on: DispatchQueue.main)) { notification in
+            guard let url = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+            // The SMB sheet opens its confirmed result in its target pane.
+            if smbConnectRequest?.pane != .left { left.volumeDidMount(url) }
+            if smbConnectRequest?.pane != .right { right.volumeDidMount(url) }
         }
         .onAppear {
             restoreTabSession()

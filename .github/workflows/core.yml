@@ -81,6 +81,8 @@ jobs:
             -emit-module-path "$check_dir/PaneNavigation.swiftmodule" -o "$check_dir/libPaneNavigation.dylib"
           swiftc -target "$target" -typecheck -parse-as-library -I "$check_dir" \
             prototypes/mac-shell/Sources/MacShellSpike/*.swift
+          TMPDIR="$check_dir" swift test --package-path prototypes/mac-shell --scratch-path "$check_dir/swift" \
+            --filter VolumeReconnectTests
           swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
             -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/main.swift -o "$check_dir/worker-check"
           TMPDIR="$check_dir" "$check_dir/worker-check"
