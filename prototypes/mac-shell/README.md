@@ -143,8 +143,8 @@ sparse file using both its logical size and its allocated bytes.
 
 For questions about file contents, switch to **Folder Text**, select **Allow
 Folder**, and ask a specific question such as “When is the launch?” PairFinder
-indexes UTF-8 Markdown, plain text, embedded PDF text, and Word (.docx) body
-text in the displayed folder and its subfolders.
+indexes UTF-8 Markdown, plain text, embedded PDF text, Word (.docx) body text,
+and CSV rows in the displayed folder and its subfolders.
 It reuses unchanged text in memory and checks current access and file changes
 on each question. Answers quote matching lines. Click a citation to reopen its
 surrounding lines. A PDF citation includes the page and the line within its
@@ -167,6 +167,13 @@ in tables. PairFinder reads the package locally and reports unsupported or
 omitted content, such as headers, footnotes, comments, and embedded objects.
 It reads up to 4 MiB per package, 1 MiB of body XML, and retains up to 512 KiB
 of extracted text. Word line numbers refer to that extracted text.
+
+CSV questions use the first nonempty comma-delimited record as column headings.
+Citations identify the row and its physical line range, including records that
+span several lines. Reopening a citation checks the same file revision and
+shows the literal record with nearby lines. PairFinder reads UTF-8 CSV files
+up to 512 KiB, with up to 4,000 records and 4,096 bytes per record. It reports
+omitted or malformed input and treats formulas as text.
 
 **Remove Access**, switching question modes, or closing the sheet cancels the
 local search and clears the grant, its results, and its in-memory index. Open
@@ -241,8 +248,12 @@ Similar names can belong to unrelated documents. If a signed copy is authoritati
 keep it alongside the editable source.
 
 Choose **Preview with Previous…** to see two originals side by side in Quick Look.
-**Text Diff with Previous…** shows line changes for supported text files. These
-actions read the selected originals on demand. The review leaves files in place.
+**Text Diff with Previous…** shows line changes for supported text files.
+When both adjacent candidates are DOCX, **Word Body Text Diff with Previous…**
+compares lines extracted from their main document bodies, including table
+paragraphs. It rechecks the exact originals from the revision review and reports
+omissions such as headers, notes, comments and embedded objects. The review
+leaves files in place.
 Set `PAIRFINDER_REVISIONS` to use a custom revision review adapter path.
 
 Choose **Spring Cleaning → Review Folder…** to open a read-only review of the active folder.
@@ -283,11 +294,13 @@ and the apply window expires after five minutes. PairFinder skips changed
 items, protected paths and occupied destinations. A batch can create a folder
 when the recovery journal and destination are on the same volume.
 
-To edit destination filenames, select the moves and choose **Edit Selected
-Filenames…**. **Review Renames** checks each changed filename in its planned
-folder and shows every exact destination. Apply the reviewed renames together,
-or cancel to leave the originals in place. The renames share one history entry
-and can be undone together.
+To edit a proposed move, select its row and choose **Edit Destination…**, or
+select moves in the approval sheet and choose **Edit Selected Destinations…**.
+Enter a destination folder relative to the reviewed folder and a filename.
+**Review Destinations** checks the selected moves and shows the exact paths,
+including unchanged selections and directories the batch needs to create.
+Apply the reviewed moves together, or cancel to leave the originals in place.
+The moves share one history entry and can be undone together.
 
 Open **Spring Cleaning → History…** to inspect completed, skipped, interrupted
 and unattempted steps. **Undo Completed Steps…** reverses the completed work
