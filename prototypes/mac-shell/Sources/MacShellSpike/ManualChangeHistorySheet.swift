@@ -11,7 +11,7 @@ private struct ManualChange: Decodable, Identifiable {
 
     var detail: String? {
         switch status {
-        case "moving", "undoing": "Interrupted. Check both locations before making another change."
+        case "creating", "moving", "undoing": "Interrupted. Check the listed paths and Recovery before making another change."
         case "undone": "Undone"
         case "damaged": error ?? "Damaged record"
         default: nil
@@ -20,6 +20,7 @@ private struct ManualChange: Decodable, Identifiable {
 }
 
 struct ManualChangeHistorySheet: View {
+    let recoveryRoot: Data?
     let onFileChange: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var worker = ListingWorker()
@@ -31,7 +32,7 @@ struct ManualChangeHistorySheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Manual Change History").font(.headline)
             if let items, items.isEmpty {
-                Text("No recorded moves or renames.").foregroundStyle(.secondary)
+                Text("No recorded changes.").foregroundStyle(.secondary)
             } else if let items {
                 List(items) { item in
                     HStack(alignment: .top) {
@@ -47,7 +48,7 @@ struct ManualChangeHistorySheet: View {
                         .textSelection(.enabled)
                         Spacer()
                         if item.status == "ready" {
-                            Button("Undo") { undo(item.id) }
+                            Button("Undo") { undo(item) }
                                 .buttonStyle(.borderless)
                                 .disabled(running)
                         }
@@ -69,7 +70,7 @@ struct ManualChangeHistorySheet: View {
     }
 
     private func load() {
-        submit(["history"]) { result in
+        submit([Data("history".utf8)]) { result in
             do {
                 items = try JSONDecoder().decode([ManualChange].self, from: result.get())
             } catch {
@@ -79,11 +80,19 @@ struct ManualChangeHistorySheet: View {
         }
     }
 
-    private func undo(_ id: String) {
-        submit(["undo", id]) { result in
+    private func undo(_ item: ManualChange) {
+        var arguments = [Data("undo".utf8), Data(item.id.utf8)]
+        if item.source == nil {
+            guard let recoveryRoot else {
+                message = "Choose a private folder on the same volume in Recovery, then reopen Manual Change History."
+                return
+            }
+            arguments.append(recoveryRoot)
+        }
+        submit(arguments) { result in
             do {
                 _ = try result.get()
-                message = "Original location restored."
+                message = item.source == nil ? "Item moved to Recovery." : "Original location restored."
             } catch {
                 message = error.localizedDescription
             }
@@ -92,10 +101,10 @@ struct ManualChangeHistorySheet: View {
         }
     }
 
-    private func submit(_ arguments: [String], completion: @escaping (Result<Data, Error>) -> Void) {
+    private func submit(_ arguments: [Data], completion: @escaping (Result<Data, Error>) -> Void) {
         running = true
         do {
-            try FileOperations.submit(worker: worker, arguments: arguments.map { Data($0.utf8) }) { result in
+            try FileOperations.submit(worker: worker, arguments: arguments) { result in
                 running = false
                 completion(result)
             }

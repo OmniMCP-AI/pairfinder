@@ -372,7 +372,15 @@ impl Recovery {
     /// Move a regular file or a folder on the same volume into Recovery.
     /// Folders are moved as entries without traversing the contents.
     pub fn move_item(&self, source: impl AsRef<Path>) -> io::Result<String> {
-        self.move_entry(source.as_ref(), true, |_, _| Ok(()))
+        self.move_item_checked(source.as_ref(), |_, _| Ok(()))
+    }
+
+    pub(crate) fn move_item_checked(
+        &self,
+        source: &Path,
+        check: impl Fn(&File, &File) -> io::Result<()>,
+    ) -> io::Result<String> {
+        self.move_entry(source, true, check)
     }
 
     fn checked_location(
