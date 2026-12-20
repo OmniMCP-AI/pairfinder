@@ -198,38 +198,98 @@ struct FinderChecks {
 
     @MainActor
     private static func checkRenameBatch(in root: URL) async throws {
+        struct HistoryEntry: Decodable {
+            let id: String
+            let status: String
+        }
+
         let manager = FileManager.default
         let folder = root.appendingPathComponent("Batch Rename", isDirectory: true)
         try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        let journal = root.appendingPathComponent("Test Journal", isDirectory: true)
         let missing = folder.appendingPathComponent("gone.txt")
+        let replaced = folder.appendingPathComponent("replaced.txt")
         let source = folder.appendingPathComponent("source #%é.txt")
         let existing = folder.appendingPathComponent("draft.txt")
         let untouched = folder.appendingPathComponent("keep.txt")
         let renamed = folder.appendingPathComponent("draft (2).txt")
+        try Data("will disappear".utf8).write(to: missing)
+        try Data("will move away".utf8).write(to: replaced)
         try Data("source contents".utf8).write(to: source)
         try Data("existing contents".utf8).write(to: existing)
         try Data("untouched contents".utf8).write(to: untouched)
-        let files = [missing, source, untouched].map { file in
+        let files = [missing, replaced, source, untouched].map { file in
             let bytes = path(file)
             let separator = bytes.lastIndex(of: 47)!
             return FinderTransfer.File(path: bytes, name: Data(bytes.suffix(from: separator + 1)))
         }
-        precondition(FinderTransfer.isRegularFile(files[1].path) && !FinderTransfer.isRegularFile(path(folder)))
+        precondition(FinderTransfer.regularFileIdentity(at: path(folder)) == nil)
         var draft = FileNameBatch(kind: .rename, destination: path(folder), files: files)
+        precondition(draft.hasRegularSources && draft.actions.isEmpty)
+        draft.rows[0].editedName = replaced.lastPathComponent
+        draft.rows[1].editedName = missing.lastPathComponent
         precondition(draft.actions.isEmpty)
-        draft.rows[0].editedName = "unavailable.txt"
-        draft.rows[1].editedName = "draft.txt"
-        precondition(draft.validationError == nil && draft.actions.count == 2)
-        let batch = FileActionBatch()
-        await withCheckedContinuation { continuation in
-            batch.start(draft.actions, keepBoth: true, recordUndo: false) { continuation.resume() }
+        draft.rows[1].editedName = "must not move.txt"
+        if FinderTransfer.usesCaseInsensitiveNames(at: path(folder)) {
+            draft.rows[0].editedName = replaced.lastPathComponent.uppercased()
+            precondition(draft.actions.isEmpty)
         }
-        precondition(batch.phase == .finished && batch.messages.count == 2)
-        precondition(batch.messages[0].contains("gone.txt") && batch.messages[1].hasPrefix("Renamed "))
+        draft.rows[0].editedName = "unavailable.txt"
+        draft.rows[2].editedName = "draft.txt"
+        precondition(draft.validationError == nil && draft.actions.count == 3)
+        try manager.removeItem(at: missing)
+        try manager.moveItem(at: replaced, to: folder.appendingPathComponent("moved aside.txt"))
+        try Data("new path occupant".utf8).write(to: replaced)
+        let batch = FileActionBatch(journal: journal)
+        await withCheckedContinuation { continuation in
+            batch.start(draft.actions, keepBoth: true, recordUndo: true) { continuation.resume() }
+        }
+        precondition(batch.phase == .finished && batch.messages.count == 3)
+        precondition(batch.messages[0].contains("gone.txt") && batch.messages[1].contains("was replaced"))
+        precondition(batch.messages[2].hasPrefix("Renamed "))
+        let replacement = try Data(contentsOf: replaced)
+        precondition(replacement == Data("new path occupant".utf8))
+        precondition(!manager.fileExists(atPath: folder.appendingPathComponent("must not move.txt").path))
         let renamedContents = try Data(contentsOf: renamed)
         let existingContents = try Data(contentsOf: existing)
         let untouchedContents = try Data(contentsOf: untouched)
         precondition(renamedContents == Data("source contents".utf8) && !manager.fileExists(atPath: source.path))
         precondition(existingContents == Data("existing contents".utf8) && untouchedContents == Data("untouched contents".utf8))
+
+        let historyData = try await operation(["history"], journal: journal)
+        let history = try JSONDecoder().decode([HistoryEntry].self, from: historyData)
+        precondition(history.count == 1 && history[0].status == "ready")
+        let undo = ["undo", history[0].id]
+        try Data("new original".utf8).write(to: source)
+        let blockedUndo = try? await operation(undo, journal: journal)
+        let blockedSource = try Data(contentsOf: source)
+        let blockedDestination = try Data(contentsOf: renamed)
+        precondition(blockedUndo == nil && blockedSource == Data("new original".utf8) && blockedDestination == renamedContents)
+        try manager.removeItem(at: source)
+        let undoneData = try await operation(undo, journal: journal)
+        let undone = try JSONDecoder().decode(FileActionResult.self, from: undoneData)
+        let restored = try Data(contentsOf: source)
+        precondition(undone.status == "undone" && restored == renamedContents && !manager.fileExists(atPath: renamed.path))
+
+        let rawName = Data([0x66, 0xff])
+        let rawPath = path(folder) + Data([47]) + rawName
+        let rawFile = FinderTransfer.File(path: rawPath, name: rawName)
+        let rawRow = FileNameBatch.Row(file: rawFile)
+        precondition(rawRow.name == rawName && !rawRow.hasChange)
+        let rawResult = try JSONDecoder().decode(FileActionResult.self, from: JSONSerialization.data(withJSONObject: [
+            "status": "moved", "path": "lossy", "pathBytes": Array(rawPath)
+        ]))
+        precondition(rawResult.displayPath == FileAction.display(rawPath))
+    }
+
+    private static func operation(_ arguments: [String], journal: URL) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            do {
+                try FileOperations.submit(worker: ListingWorker(), arguments: arguments.map { Data($0.utf8) },
+                                          journal: journal) { continuation.resume(with: $0) }
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
     }
 }

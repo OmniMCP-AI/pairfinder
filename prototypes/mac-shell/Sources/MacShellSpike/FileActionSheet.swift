@@ -35,6 +35,7 @@ struct FileAction: Identifiable {
     let source: Data?
     let destinationFolder: Data
     let initialName: Data
+    var sourceIdentity: FinderTransfer.FileIdentity? = nil
 
     static func isValidName(_ leaf: Data) -> Bool {
         !leaf.isEmpty && !leaf.contains(0) && !leaf.contains(47)
@@ -47,19 +48,29 @@ struct FileAction: Identifiable {
     }
 
     func submit(
-        name: Data, keepBoth: Bool, recordUndo: Bool = false, on worker: ListingWorker,
+        name: Data, keepBoth: Bool, recordUndo: Bool = false, journal: URL? = nil, on worker: ListingWorker,
         completion: @escaping (Result<FileActionResult, Error>) -> Void
     ) {
         var arguments = [Data(kind.rawValue.utf8), Data((keepBoth ? "--keep-both" : "--skip").utf8)]
         if let source { arguments.append(source) }
         arguments.append(destination(named: name))
-        do {
-            try FileOperations.submit(worker: worker, arguments: arguments, withHistory: recordUndo) { result in
-                completion(Result { try JSONDecoder().decode(FileActionResult.self, from: result.get()) })
+        let perform = { [arguments] in
+            do {
+                if let sourceIdentity, let source,
+                   FinderTransfer.regularFileIdentity(at: source) != sourceIdentity {
+                    throw CocoaError(.fileReadNoSuchFile, userInfo: [
+                        NSLocalizedDescriptionKey: "The source is missing or was replaced since this batch opened."
+                    ])
+                }
+                try FileOperations.submit(worker: worker, arguments: arguments, withHistory: recordUndo, journal: journal) { result in
+                    completion(Result { try JSONDecoder().decode(FileActionResult.self, from: result.get()) })
+                }
+            } catch {
+                DispatchQueue.main.async { completion(.failure(error)) }
             }
-        } catch {
-            completion(.failure(error))
         }
+        if sourceIdentity == nil { perform() }
+        else { DispatchQueue.global(qos: .userInitiated).async { perform() } }
     }
 
     func destination(named name: Data) -> Data {
@@ -72,12 +83,12 @@ struct FileAction: Identifiable {
 
 enum FileOperations {
     static func submit(
-        worker: ListingWorker, arguments: [Data], withHistory: Bool = true,
+        worker: ListingWorker, arguments: [Data], withHistory: Bool = true, journal: URL? = nil,
         completion: @escaping (Result<Data, Error>) -> Void
     ) throws {
         let manager = FileManager.default
         let executable = AdapterLocator.executable("pairfinder-fileops", override: "PAIRFINDER_FILEOPS")
-        let journal = try journalURL()
+        let journal = try journal ?? journalURL()
         if withHistory {
             try manager.createDirectory(at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
         }

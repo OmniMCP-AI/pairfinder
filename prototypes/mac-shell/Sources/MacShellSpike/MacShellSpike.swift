@@ -806,14 +806,14 @@ private struct ShellView: View {
         let destination = model.navigation.rawPath
         let files = items.map { FinderTransfer.File(path: $0.path, name: $0.rawName) }
         DispatchQueue.global(qos: .userInitiated).async {
-            let regularFiles = files.allSatisfy { FinderTransfer.isRegularFile($0.path) }
+            let request = FileNameBatch(kind: .rename, destination: destination, files: files)
             DispatchQueue.main.async {
                 guard model.generation == generation, window?.attachedSheet == nil, fileNameBatch == nil else { return }
-                guard regularFiles else {
+                guard request.hasRegularSources else {
                     model.error = "Batch rename requires accessible regular files."
                     return
                 }
-                fileNameBatch = FileNameBatch(kind: .rename, destination: destination, files: files)
+                fileNameBatch = request
             }
         }
     }

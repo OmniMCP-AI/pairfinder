@@ -7,6 +7,13 @@ enum FinderTransfer {
         let name: Data
     }
 
+    struct FileIdentity: Equatable, Sendable {
+        let device: dev_t
+        let inode: ino_t
+        let birthSeconds: Int
+        let birthNanoseconds: Int
+    }
+
     enum Input: Sendable {
         case folder(Data)
         case files([File])
@@ -68,7 +75,7 @@ enum FinderTransfer {
         for url in urls {
             guard let path = path(for: url) else { throw Rejection.invalidURL }
             guard seen.insert(path).inserted else { continue }
-            switch try fileType(at: path) {
+            switch try fileInfo(at: path).st_mode & S_IFMT {
             case S_IFDIR:
                 guard openFolder, urls.count == 1 else { throw Rejection.folder }
                 return .folder(path)
@@ -82,15 +89,22 @@ enum FinderTransfer {
         return .files(files)
     }
 
-    static func isRegularFile(_ path: Data) -> Bool {
-        (try? fileType(at: path)) == S_IFREG
+    static func regularFileIdentity(at path: Data) -> FileIdentity? {
+        guard let info = try? fileInfo(at: path), info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return FileIdentity(device: info.st_dev, inode: info.st_ino,
+                            birthSeconds: info.st_birthtimespec.tv_sec,
+                            birthNanoseconds: info.st_birthtimespec.tv_nsec)
     }
 
-    private static func fileType(at path: Data) throws -> mode_t {
+    static func usesCaseInsensitiveNames(at path: Data) -> Bool {
+        pathconf(path.map(CChar.init(bitPattern:)) + [0], _PC_CASE_SENSITIVE) == 0
+    }
+
+    private static func fileInfo(at path: Data) throws -> stat {
         let bytes = path.map(CChar.init(bitPattern:)) + [0]
         var info = stat()
         guard lstat(bytes, &info) == 0 else { throw Rejection.unsupportedItem }
-        return info.st_mode & S_IFMT
+        return info
     }
 
     static func path(for url: URL) -> Data? {

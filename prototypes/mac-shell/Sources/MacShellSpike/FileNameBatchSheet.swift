@@ -4,10 +4,12 @@ struct FileNameBatch: Identifiable {
     struct Row: Identifiable {
         let id = UUID()
         let file: FinderTransfer.File?
+        let sourceIdentity: FinderTransfer.FileIdentity?
         var editedName: String?
 
         init(file: FinderTransfer.File? = nil) {
             self.file = file
+            sourceIdentity = file.flatMap { FinderTransfer.regularFileIdentity(at: $0.path) }
         }
 
         var name: Data { editedName.map { Data($0.utf8) } ?? file?.name ?? Data() }
@@ -17,13 +19,17 @@ struct FileNameBatch: Identifiable {
     let id = UUID()
     let kind: FileAction.Kind
     let destination: Data
+    private let caseInsensitiveNames: Bool
     var rows: [Row]
 
     init(kind: FileAction.Kind, destination: Data, files: [FinderTransfer.File] = []) {
         self.kind = kind
         self.destination = destination
+        caseInsensitiveNames = kind == .rename && FinderTransfer.usesCaseInsensitiveNames(at: destination)
         rows = kind == .rename ? files.map { Row(file: $0) } : [Row(), Row()]
     }
+
+    var hasRegularSources: Bool { rows.allSatisfy { $0.sourceIdentity != nil } }
 
     var title: String {
         switch kind {
@@ -37,19 +43,32 @@ struct FileNameBatch: Identifiable {
         guard rows.allSatisfy({ FileAction.isValidName($0.name) }) else {
             return "Enter one file or folder name per row. Names cannot contain a slash or be “.” or “..”."
         }
-        let names = rows.filter(\.hasChange).map(\.name)
-        guard !names.isEmpty else { return "Edit at least one name." }
-        let normalized = names.map { name in
-            String(data: name, encoding: .utf8).map { Data($0.precomposedStringWithCanonicalMapping.utf8) } ?? name
+        let changedRows = rows.filter(\.hasChange)
+        guard !changedRows.isEmpty else { return "Edit at least one name." }
+        let names = changedRows.map { nameKey($0.name) }
+        guard Set(names).count == names.count else { return "Enter a different destination name for each change." }
+        if kind == .rename {
+            let originals = Set(changedRows.compactMap { $0.file.map { nameKey($0.name) } })
+            for (row, name) in zip(changedRows, names) {
+                if originals.contains(name), row.file.map({ nameKey($0.name) }) != name {
+                    return "A new name is also an original name in this batch. Rename those files in separate batches."
+                }
+            }
         }
-        guard Set(normalized).count == names.count else { return "Enter a different destination name for each change." }
         return nil
+    }
+
+    private func nameKey(_ name: Data) -> Data {
+        guard let text = String(data: name, encoding: .utf8) else { return name }
+        let folded = caseInsensitiveNames ? text.folding(options: .caseInsensitive, locale: nil) : text
+        return Data(folded.precomposedStringWithCanonicalMapping.utf8)
     }
 
     var actions: [FileAction] {
         guard validationError == nil else { return [] }
         return rows.filter(\.hasChange).map {
-            FileAction(kind: kind, source: $0.file?.path, destinationFolder: destination, initialName: $0.name)
+            FileAction(kind: kind, source: $0.file?.path, destinationFolder: destination,
+                       initialName: $0.name, sourceIdentity: $0.sourceIdentity)
         }
     }
 }

@@ -237,6 +237,8 @@ From a row, choose **Rename**, **Copy to Other Pane**, or **Move to Other Pane**
 Select multiple regular files to edit their names with **Rename Files**. Leave a
 name alone to omit that file from the batch. You can also select multiple rows to
 copy or move them to the other pane. Choose **Skip** or **Keep Both** for collisions.
+Use separate operations when a rename needs the original name of another file
+in the batch.
 The app runs the batch in order and lists each result, including failures.
 **Stop After Current** lets the active operation finish. Use
 **Recovery → Manual Change History** to undo each completed change, including
