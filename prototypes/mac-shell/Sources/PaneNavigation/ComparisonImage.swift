@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -39,18 +40,29 @@ public struct ComparisonImage: Sendable {
         try load(url, thumbnailLimit: 1_600)
     }
 
-    static func load(_ url: URL, thumbnailLimit: Int) throws -> Self {
+    static func load(_ url: URL, thumbnailLimit: Int, localOnly: Bool = false) throws -> Self {
         try Task.checkCancellation()
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard values.isRegularFile == true, values.isSymbolicLink != true else {
+        guard url.isFileURL else { throw ImageLoadError.reason("Select a regular image file.") }
+        let descriptor = url.withUnsafeFileSystemRepresentation { path in
+            path.map { open($0, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) } ?? -1
+        }
+        guard descriptor >= 0 else { throw ImageLoadError.reason("Can’t open the selected image file.") }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
             throw ImageLoadError.reason("Select a regular image file.")
         }
+        if localOnly {
+            var volume = statfs()
+            guard fstatfs(descriptor, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0 else {
+                throw ImageLoadError.reason("Photo review requires files on a local volume.")
+            }
+        }
         let limit = 32 * 1024 * 1024
-        guard let size = values.fileSize, size <= limit else {
+        guard info.st_size <= limit else {
             throw ImageLoadError.reason("Choose an image smaller than 32 MiB.")
         }
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
         var bytes = Data()
         while bytes.count <= limit {
             try Task.checkCancellation()

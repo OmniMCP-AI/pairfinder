@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import PaneNavigation
@@ -44,6 +45,21 @@ final class PhotoVariantReviewTests: XCTestCase {
     func testRejectsOversizedSelection() {
         let files = (0...PhotoVariantReview.maximumFiles).map { URL(fileURLWithPath: "/unused-photo-\($0).png") }
         XCTAssertThrowsError(try PhotoVariantReview.analyze(files))
+    }
+
+    func testSkipsASymbolicLinkAndAFifo() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        addTeardownBlock { try FileManager.default.removeItem(at: folder) }
+        let photo = try save(draw(width: 96), in: folder, name: "photo.png", as: .png)
+        let alias = folder.appendingPathComponent("alias.png")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: photo)
+        let pipe = folder.appendingPathComponent("pipe.png")
+        XCTAssertEqual(mkfifo(pipe.path, 0o600), 0)
+
+        let report = try PhotoVariantReview.analyze([photo, alias, pipe])
+        XCTAssertTrue(report.pairs.isEmpty)
+        XCTAssertEqual(report.skipped.map(\.url), [alias, pipe])
     }
 
     func testCancelledReviewReturnsCancellation() async {

@@ -50,11 +50,7 @@ public enum PhotoVariantReview {
             try Task.checkCancellation()
             do {
                 let result = try autoreleasepool {
-                    guard file.isFileURL,
-                          try file.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal == true else {
-                        throw ReviewError.nonlocal
-                    }
-                    let image = try ComparisonImage.load(file, thumbnailLimit: 768)
+                    let image = try ComparisonImage.load(file, thumbnailLimit: 768, localOnly: true)
                     try Task.checkCancellation()
                     return (Photo(url: file, image: image), try image.featurePrint())
                 }
@@ -84,13 +80,9 @@ public enum PhotoVariantReview {
 
     private enum ReviewError: LocalizedError {
         case selection
-        case nonlocal
 
         var errorDescription: String? {
-            switch self {
-            case .selection: return "Select 2 to \(maximumFiles) distinct local images to compare."
-            case .nonlocal: return "Photo review requires files on a local volume."
-            }
+            "Select 2 to \(maximumFiles) distinct local images to compare."
         }
     }
 }
