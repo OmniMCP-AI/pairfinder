@@ -8,7 +8,7 @@ struct DesktopFolderChecks {
         let root = manager.temporaryDirectory.appendingPathComponent("desktop-folders-\(UUID())", isDirectory: true)
         try manager.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? manager.removeItem(at: root) }
-        let left = root.appendingPathComponent("Left #1 雪", isDirectory: true)
+        let left = root.appendingPathComponent("Left #1 雪 & 50%", isDirectory: true)
         let right = root.appendingPathComponent("Right Folder", isDirectory: true)
         let regular = root.appendingPathComponent("notes.txt")
         let package = root.appendingPathComponent("Utility.app", isDirectory: true)
@@ -26,9 +26,7 @@ struct DesktopFolderChecks {
         let nulpadded = URL(string: left.absoluteString + "%00suffix")!
         let parameters = URL(string: left.absoluteString + "?name=folder")!
         let missing = root.appendingPathComponent("Missing", isDirectory: true)
-        let commandLinks = [
-            URL(string: "pairfinder://send-to?folder=/tmp&target=backup")!,
-            URL(string: "pairfinder://terminal?folder=/tmp")!,
+        let unsupportedFileURLs = [
             URL(string: left.absoluteString + "#copy")!,
             URL(string: "file://user@localhost/tmp")!
         ]
@@ -37,9 +35,12 @@ struct DesktopFolderChecks {
                          [URL(string: "https://example.test/folder")!], [nulpadded], [parameters]] {
             try require((try? DesktopFolderRequest(urls: rejected)) == nil)
         }
-        for link in commandLinks {
+        for link in unsupportedFileURLs {
             try require((try? DesktopFolderRequest(urls: [link])) == nil)
         }
+        try await checkOpen([left], expects: [left])
+        try await checkOpen([right, left], expects: [right, left])
+        try await checkLinks(left: left, right: right, unavailable: [regular, package, missing])
         try await checkFolderService(left: left, right: right)
         try require(manager.contentsOfDirectory(atPath: left.path).isEmpty)
         try require(manager.contentsOfDirectory(atPath: right.path).isEmpty)
@@ -51,7 +52,74 @@ struct DesktopFolderChecks {
         try require(Data(contentsOf: renamed) == Data("unchanged".utf8))
         try manager.createDirectory(at: regular, withIntermediateDirectories: false)
         try require((try? DesktopFileOpen.check(regular)) == nil)
-        print("Desktop folder, comparison, Finder Service, and stale file checks passed")
+        print("Desktop folder, comparison, deep link, Finder Service, and stale file checks passed")
+    }
+
+    @MainActor
+    private static func checkLinks(left: URL, right: URL, unavailable: [URL]) async throws {
+        let pathCharacters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "/-._~"))
+        let leftPath = left.path.addingPercentEncoding(withAllowedCharacters: pathCharacters)!
+        let rightPath = right.path.addingPercentEncoding(withAllowedCharacters: pathCharacters)!
+        let open = "pairfinder://open?folder=\(leftPath)"
+        let compare = "pairfinder://compare?right=\(rightPath)&left=\(leftPath)"
+        try await checkOpen([URL(string: open)!], expects: [left])
+        try await checkOpen([URL(string: compare)!], expects: [left, right])
+
+        let refusedLinks = [
+            "https://open?folder=\(leftPath)",
+            "pairfinder:open?folder=\(leftPath)",
+            "pairfinder://user@open?folder=\(leftPath)",
+            "pairfinder://open:42?folder=\(leftPath)",
+            "pairfinder://open/?folder=\(leftPath)",
+            "pairfinder://open?f%6Flder=\(leftPath)",
+            "pairfinder://open",
+            "pairfinder://open?folder=",
+            "pairfinder://open?folder=relative/path",
+            "pairfinder://open?folder=file%3A%2F%2Fremote.example\(leftPath)",
+            "pairfinder://open?folder=%2F%2Fremote.example\(leftPath)",
+            "pairfinder://open?folder=\(leftPath)%00suffix",
+            "pairfinder://open?folder=\(leftPath)%FF",
+            "\(open)#",
+            "\(open)&folder=\(rightPath)",
+            "\(open)&delete=true",
+            "pairfinder://compare?left=\(leftPath)",
+            "pairfinder://compare?left=\(leftPath)&left=\(rightPath)",
+            "\(compare)&target=backup",
+            "pairfinder://delete?folder=\(leftPath)",
+            "pairfinder://send-to?folder=\(leftPath)&target=backup",
+            "pairfinder://terminal?folder=\(leftPath)"
+        ]
+        for link in refusedLinks {
+            try await checkOpen([URL(string: link)!], expects: nil)
+        }
+        for item in unavailable {
+            let path = item.path.addingPercentEncoding(withAllowedCharacters: pathCharacters)!
+            try await checkOpen([URL(string: "pairfinder://open?folder=\(path)")!], expects: nil)
+            try await checkOpen([URL(string: "pairfinder://compare?left=\(leftPath)&right=\(path)")!], expects: nil)
+        }
+        try await checkOpen([URL(string: open)!, right], expects: nil)
+        try await checkOpen([URL(string: open)!, URL(string: compare)!], expects: nil)
+    }
+
+    @MainActor
+    private static func checkOpen(_ urls: [URL], expects folders: [URL]?) async throws {
+        let delegate = DesktopFolderOpen()
+        var opened: DesktopFolderRequest?
+        var error: Error?
+        delegate.connect { request, _ in opened = request }
+        delegate.open(urls) { error = $0 }
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while opened == nil, error == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        if let folders {
+            try require(error == nil)
+            try require(opened?.left == Data(folders[0].path.utf8))
+            try require(opened?.right == folders.dropFirst().first.map { Data($0.path.utf8) })
+        } else {
+            try require(opened == nil && error != nil)
+        }
     }
 
     @MainActor
