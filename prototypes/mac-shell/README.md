@@ -371,6 +371,13 @@ Reopen **Teach Interface…** to preview and save a different display name, roll
 the last name edit, disable or re-enable the field, or remove it. These actions
 preserve the browser's existing preferences and access grants.
 
+Choose **Export Field…** to share a saved status field as a JSON definition with
+its display name. In another PairFinder installation, select sample files and
+choose **Import Field…** in **Teach Interface…**. Review the imported field with
+those samples, then choose **Enable Field** or **Save Edit**. The definition
+contains only the supported field type and its name. Each installation uses its
+own video inspection preferences.
+
 Choose **Browse ZIP Contents…** from a ZIP file's row menu to see member
 paths, sizes and modification times. Select a member and choose **Preview Text**
 to read an unencrypted UTF-8 text file up to 128 KiB using stored or Deflate

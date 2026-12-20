@@ -128,11 +128,48 @@ func checkLearnedField(defaults: UserDefaults) throws {
     }
 }
 
+@MainActor
+func checkPortableField(defaults: UserDefaults) throws {
+    let preferences = BrowserPreferences(defaults: defaults)
+    let example = Data(#"{"format":"pairfinder.selection-video-duration.v1","label":"Clip Runtime"}"#.utf8)
+    let preview = try SelectionDurationDefinition(data: example)
+    try expect(preview.label == "Clip Runtime", "A supported definition supplies the preview label.")
+    try expect(preferences.selectionDurationField == nil, "Opening a definition does not enable the field.")
+
+    preferences.applySelectionDuration(preview.label)
+    try expect(preferences.selectionDurationField?.label == "Clip Runtime", "Saving the preview enables the field.")
+    preferences.setSelectionDurationEnabled(false)
+    guard let field = preferences.selectionDurationField,
+          let shared = SelectionDurationDefinition(label: field.label) else { throw CocoaError(.featureUnsupported) }
+    let roundTrip = try SelectionDurationDefinition(data: shared.encoded())
+    try expect(roundTrip.label == "Clip Runtime", "Export preserves the saved display name.")
+
+    let invalid = [
+        #"{"format":"pairfinder.selection-video-duration.v2","label":"Clip Runtime"}"#,
+        #"{"format":"pairfinder.selection-video-duration.v1","label":"Clip Runtime","command":"ffprobe"}"#,
+        #"{"format":"pairfinder.selection-video-duration.v1","label":" "}"#,
+        #"{"format":"pairfinder.selection-video-duration.v1"}"#,
+    ].map { Data($0.utf8) } + [example + Data(repeating: 0x20, count: 4_096)]
+    for data in invalid {
+        try expect((try? SelectionDurationDefinition(data: data)) == nil, "Reject unsupported or invalid definitions.")
+    }
+    try expect(preferences.selectionDurationField?.isEnabled == false, "Sharing or rejecting a definition does not enable a disabled field.")
+
+    let replacement = try SelectionDurationDefinition(data: Data(#"{"format":"pairfinder.selection-video-duration.v1","label":"Selected Video Time"}"#.utf8))
+    preferences.applySelectionDuration(replacement.label)
+    let reopened = BrowserPreferences(defaults: defaults)
+    try expect(reopened.selectionDurationField?.label == "Selected Video Time" && reopened.selectionDurationField?.isEnabled == false,
+               "Saving an imported edit preserves the existing field's enabled state.")
+    reopened.rollbackSelectionDuration()
+    try expect(reopened.selectionDurationField?.label == "Clip Runtime", "An imported edit can be rolled back.")
+}
+
 do {
     try MainActor.assumeIsolated {
         try withDefaults(checkExperienceAndKeyboard)
         try withDefaults(checkMenuChange)
         try withDefaults(checkLearnedField)
+        try withDefaults(checkPortableField)
     }
     print("Browser preferences validation passed")
 } catch {

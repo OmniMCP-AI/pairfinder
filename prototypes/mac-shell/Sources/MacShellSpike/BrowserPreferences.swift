@@ -35,6 +35,48 @@ enum BrowserKeyboard: String, CaseIterable {
     }
 }
 
+struct SelectionDurationDefinition {
+    static let maximumFileSize = 4_096
+    private static let format = "pairfinder.selection-video-duration.v1"
+
+    let label: String
+
+    init?(label: String) {
+        let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty, label.count <= BrowserPreferences.SelectionDurationField.maximumLabelLength else { return nil }
+        self.label = label
+    }
+
+    init(data: Data) throws {
+        guard data.count <= Self.maximumFileSize else { throw Failure.tooLarge }
+        guard let fields = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+              fields.count == 2, let format = fields["format"], let label = fields["label"] else { throw Failure.invalidFile }
+        guard format == Self.format else { throw Failure.unsupportedFormat }
+        guard let definition = Self(label: label) else { throw Failure.invalidLabel }
+        self = definition
+    }
+
+    func encoded() throws -> Data {
+        let data = try JSONSerialization.data(withJSONObject: ["format": Self.format, "label": label],
+                                              options: [.prettyPrinted, .sortedKeys])
+        guard data.count <= Self.maximumFileSize else { throw Failure.tooLarge }
+        return data
+    }
+
+    private enum Failure: LocalizedError {
+        case tooLarge, invalidFile, unsupportedFormat, invalidLabel
+
+        var errorDescription: String? {
+            switch self {
+            case .tooLarge: return "Status-field definitions must fit in 4 KB."
+            case .invalidFile: return "Choose a PairFinder status-field definition exported as JSON."
+            case .unsupportedFormat: return "Choose a version 1 video-duration status-field definition."
+            case .invalidLabel: return "The status field needs a display name of 1 to \(BrowserPreferences.SelectionDurationField.maximumLabelLength) characters."
+            }
+        }
+    }
+}
+
 @MainActor
 final class BrowserPreferences: ObservableObject {
     struct SelectionDurationField: Codable {
@@ -134,8 +176,7 @@ final class BrowserPreferences: ObservableObject {
     }
 
     func applySelectionDuration(_ label: String) {
-        let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !label.isEmpty, label.count <= SelectionDurationField.maximumLabelLength,
+        guard let label = SelectionDurationDefinition(label: label)?.label,
               label != selectionDurationField?.label
         else { return }
         selectionDurationField = SelectionDurationField(
