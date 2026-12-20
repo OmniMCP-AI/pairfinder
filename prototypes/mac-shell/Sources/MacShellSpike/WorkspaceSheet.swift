@@ -2,8 +2,8 @@ import SwiftUI
 import PaneNavigation
 
 struct WorkspaceSheet: View {
-    let left: PaneNavigation
-    let right: PaneNavigation
+    let left: PaneTabs
+    let right: PaneTabs
     let focus: PreviewPaneFocus.Pane
     let open: (NamedWorkspace) -> Void
 
@@ -69,7 +69,7 @@ struct WorkspaceSheet: View {
     private func save() {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            try library().save(name: trimmed, left: left, right: right, focus: focus)
+            try library().save(name: trimmed, leftTabs: left, rightTabs: right, focus: focus)
             name = ""
             load()
             selection = trimmed

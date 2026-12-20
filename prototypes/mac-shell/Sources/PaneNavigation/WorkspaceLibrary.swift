@@ -3,10 +3,14 @@ import Darwin
 
 public struct NamedWorkspace: Codable, Identifiable {
     public let name: String
-    public let left: PaneNavigation
-    public let right: PaneNavigation
+    public let leftTabs: PaneTabs
+    public let rightTabs: PaneTabs
     public let focus: PreviewPaneFocus.Pane
 
+    private enum CodingKeys: String, CodingKey { case name, leftTabs = "left", rightTabs = "right", focus }
+
+    public var left: PaneNavigation { leftTabs.navigation }
+    public var right: PaneNavigation { rightTabs.navigation }
     public var id: String { name }
 }
 
@@ -24,10 +28,14 @@ public struct WorkspaceLibrary {
     }
 
     public func save(name: String, left: PaneNavigation, right: PaneNavigation, focus: PreviewPaneFocus.Pane) throws {
+        try save(name: name, leftTabs: PaneTabs(navigation: left), rightTabs: PaneTabs(navigation: right), focus: focus)
+    }
+
+    public func save(name: String, leftTabs: PaneTabs, rightTabs: PaneTabs, focus: PreviewPaneFocus.Pane) throws {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw NameError.empty }
-        let workspace = try NamedWorkspace(name: name, left: left.anchoringRelativePaths(),
-                                           right: right.anchoringRelativePaths(), focus: focus)
+        let workspace = try NamedWorkspace(name: name, leftTabs: leftTabs.anchoringRelativePaths(),
+                                           rightTabs: rightTabs.anchoringRelativePaths(), focus: focus)
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
 

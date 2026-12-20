@@ -21,13 +21,23 @@ run outside the UI process; failures appear in the affected pane. A newer reques
 supersedes a slower result. Filenames that cannot be represented as UTF-8 are
 shown in hexadecimal; their original bytes are retained for opening and history.
 
+Use **+** in either pane to start a tab at its current location with a fresh
+history. Select a tab to return to its location and independent Back and Forward
+history. Use **×** to close a tab, and the **Reopen Closed Tab** button to restore
+the last tab closed in that pane. Each pane keeps one tab open and remembers up
+to ten recently closed tabs until a workspace is opened or the window closes.
+
 Choose **Workspaces**, enter a name, and select **Save Current** to keep the
-two pane locations, back and forward histories, and active pane. After relaunch,
-select a workspace and choose **Open** to restore it in the current window.
-Workspaces are kept locally under Application Support/PairFinder/Workspaces.
-The shell retains unavailable locations and reports listing errors in the
-affected pane. Use Back, edit the path, or refresh once the folder is available.
-The prototype still needs live tabs, a way to reopen closed tabs, and saved pane filters.
+open tabs and their histories, order, active tab in each pane, and active pane.
+After relaunch, select the workspace and choose **Open**. Earlier workspace saves
+open as one tab in each pane. Workspaces are kept locally under Application
+Support/PairFinder/Workspaces. If a location is unavailable, the shell keeps the
+original path and reports a listing error in that pane. Switch tabs, use Back,
+edit the path, or refresh when the location becomes available.
+
+Issue #8 still needs saved pane filters. Issue #44 still needs tab search and
+pinning, named and colored groups with collapse and reopen, and grouping by
+purpose or location that remembers manual moves and dismissed suggestions.
 
 Each pane's Purpose button opens the current folder's locally stored purpose.
 Save explicitly approves the text; Reset removes this folder's override and

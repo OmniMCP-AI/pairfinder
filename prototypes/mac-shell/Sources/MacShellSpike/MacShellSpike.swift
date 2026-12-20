@@ -29,7 +29,7 @@ private struct RecoveryRequest: Identifiable {
 }
 
 private final class PaneModel: ObservableObject {
-    @Published var navigation: PaneNavigation
+    @Published private(set) var tabState: PaneTabs
     @Published var items: [Item] = []
     @Published var selection: Set<String> = []
     @Published var error: String?
@@ -41,6 +41,7 @@ private final class PaneModel: ObservableObject {
     private let worker = ListingWorker()
     @Published private var smbMount: (root: Data, host: String)?
 
+    var navigation: PaneNavigation { tabState.navigation }
     var selectedItem: Item? { items.first { selection.contains($0.id) } }
     var selectedItems: [Item] { items.filter { selection.contains($0.id) } }
     var smbHost: String? {
@@ -49,8 +50,8 @@ private final class PaneModel: ObservableObject {
         return path == smbMount.root || path.starts(with: smbMount.root + Data([47])) ? smbMount.host : nil
     }
 
-    init(path: String) { navigation = PaneNavigation(path: path); reload() }
-    func open(_ path: String) { navigation.open(path); reload() }
+    init(path: String) { tabState = PaneTabs(navigation: PaneNavigation(path: path)); reload() }
+    func open(_ path: String) { tabState.navigation.open(path); reload() }
     func openSMBMount(_ path: String, host: String) {
         smbMount = (Data(path.utf8), host)
         open(path)
@@ -58,10 +59,26 @@ private final class PaneModel: ObservableObject {
     func clearSMBMount(_ url: URL) {
         if smbMount?.root == Data(url.path.utf8) { smbMount = nil }
     }
-    func open(rawPath: Data) { navigation.open(rawPath: rawPath); reload() }
-    func restore(_ navigation: PaneNavigation) { self.navigation = navigation; reload() }
-    func back() { guard navigation.canGoBack else { return }; navigation.back(); reload() }
-    func forward() { guard navigation.canGoForward else { return }; navigation.forward(); reload() }
+    func open(rawPath: Data) { tabState.navigation.open(rawPath: rawPath); reload() }
+    func restore(_ tabs: PaneTabs) { tabState = tabs; reload() }
+    func back() { guard navigation.canGoBack else { return }; tabState.navigation.back(); reload() }
+    func forward() { guard navigation.canGoForward else { return }; tabState.navigation.forward(); reload() }
+    func newTab() { tabState.newTab(); reload() }
+    func selectTab(_ id: UUID) {
+        let previous = tabState.activeTabID
+        tabState.select(id)
+        if tabState.activeTabID != previous { reload() }
+    }
+    func closeTab(_ id: UUID) {
+        let previous = tabState.activeTabID
+        tabState.close(id)
+        if tabState.activeTabID != previous { reload() }
+    }
+    func reopenClosedTab() {
+        guard tabState.canReopenClosedTab else { return }
+        tabState.reopenClosedTab()
+        reload()
+    }
     func up() {
         var path = navigation.rawPath
         while path.count > 1 && path.last == 47 { path.removeLast() }
@@ -76,9 +93,13 @@ private final class PaneModel: ObservableObject {
     func activate(_ item: Item) {
         if item.directory { open(rawPath: item.path) }
         else {
+            let tab = tabState.activeTabID
             NSWorkspace.shared.open(item.fileURL, configuration: .init()) { [weak self] _, failure in
                 if let failure {
-                    DispatchQueue.main.async { self?.error = failure.localizedDescription }
+                    DispatchQueue.main.async {
+                        guard let self, self.tabState.activeTabID == tab else { return }
+                        self.error = failure.localizedDescription
+                    }
                 }
             }
         }
@@ -308,7 +329,7 @@ private struct ShellView: View {
             }
         }
         .sheet(isPresented: $workspacesOpen, onDismiss: restoreSelectedWorkspace) {
-            WorkspaceSheet(left: left.navigation, right: right.navigation, focus: lastActive.active) {
+            WorkspaceSheet(left: left.tabState, right: right.tabState, focus: lastActive.active) {
                 workspaceToOpen = $0
             }
         }
@@ -429,13 +450,14 @@ private struct ShellView: View {
         let token = UUID()
         incomingTransfer = token
         let destination = model.navigation.rawPath
+        let destinationTab = model.tabState.activeTabID
         read { urls in
             DispatchQueue.global(qos: .userInitiated).async {
                 let input = Result { try FinderTransfer.prepare(urls, openFolder: openFolder) }
                 DispatchQueue.main.async {
                     guard incomingTransfer == token else { return }
                     incomingTransfer = nil
-                    guard model.navigation.rawPath == destination,
+                    guard model.tabState.activeTabID == destinationTab, model.navigation.rawPath == destination,
                           window?.attachedSheet == nil, fileTransfer == nil else { return }
                     switch input {
                     case .success(.folder(let path)):
@@ -458,8 +480,8 @@ private struct ShellView: View {
         guard let workspace = workspaceToOpen else { return }
         workspaceToOpen = nil
         incomingTransfer = nil
-        left.restore(workspace.left)
-        right.restore(workspace.right)
+        left.restore(workspace.leftTabs)
+        right.restore(workspace.rightTabs)
         lastActive.record(workspace.focus)
         pathFocus = nil
         focus = workspace.focus
@@ -475,6 +497,12 @@ private struct ShellView: View {
         return false
     }
 
+    private func focusPane(_ pane: Pane) {
+        lastActive.record(pane)
+        pathFocus = nil
+        focus = pane
+    }
+
     private func pane(_ title: String, model: PaneModel, pane: Pane) -> some View {
         let isFocused = focus == pane || pathFocus == pane
         return VStack(alignment: .leading, spacing: 4) {
@@ -488,11 +516,26 @@ private struct ShellView: View {
                 Button("Purpose") { purposeFolder = String(data: model.navigation.rawPath, encoding: .utf8) }
                     .disabled(String(data: model.navigation.rawPath, encoding: .utf8) == nil)
             }.padding(.horizontal, 8)
+            PaneTabBar(tabs: model.tabState, select: { id in
+                model.selectTab(id)
+                focusPane(pane)
+            }, close: { id in
+                model.closeTab(id)
+                focusPane(pane)
+            }, add: {
+                model.newTab()
+                focusPane(pane)
+            }, reopen: {
+                model.reopenClosedTab()
+                focusPane(pane)
+            })
+            .padding(.horizontal, 8)
             PathField(path: model.navigation.path,
                       editablePath: String(data: model.navigation.rawPath, encoding: .utf8),
                       focus: $pathFocus, pane: pane,
                       onOpen: model.open,
                       onDone: { pathFocus = nil; focus = pane })
+                .id(model.tabState.activeTabID)
                 .padding(.horizontal, 8)
             if let host = model.smbHost {
                 Label(host, systemImage: "network").font(.caption).padding(.horizontal, 8)

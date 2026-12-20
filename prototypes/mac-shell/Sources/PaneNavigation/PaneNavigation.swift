@@ -5,7 +5,9 @@ public struct PaneNavigation: Codable {
     private var paths: [Data]
     private var index = 0
 
-    public init(path: String) { paths = [Data(path.utf8)] }
+    public init(path: String) { self.init(rawPath: Data(path.utf8)) }
+
+    public init(rawPath: Data) { paths = [rawPath] }
 
     private enum CodingKeys: String, CodingKey { case paths, index }
 

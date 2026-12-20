@@ -6,6 +6,97 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) throws {
     guard condition() else { throw NSError(domain: message, code: 1) }
 }
 
+func checkTabsKeepIndependentNavigation() throws {
+    let unavailable = Data("/left/missing-".utf8) + Data([255])
+    var left = PaneTabs(navigation: PaneNavigation(path: "/left/start"))
+    let first = left.activeTabID
+    left.navigation.open(rawPath: unavailable)
+    left.newTab()
+    let second = left.activeTabID
+    try expect(first != second, "a new tab should have its own identity")
+    try expect(left.navigation.rawPath == unavailable && !left.navigation.canGoBack,
+               "a new tab should open the same raw location with fresh history")
+    left.navigation.open("/left/second")
+    left.select(first)
+    try expect(left.navigation.rawPath == unavailable, "switching tabs should restore the original raw location")
+    left.navigation.back()
+    try expect(left.navigation.path == "/left/start", "the original back history should survive switching tabs")
+    left.select(second)
+    try expect(left.navigation.path == "/left/second", "the second tab should retain its own location")
+    left.navigation.back()
+    try expect(left.navigation.rawPath == unavailable && left.navigation.canGoForward,
+               "the second tab should retain its own back and forward history")
+}
+
+func checkReopeningRestoresTabOrderAndHistory() throws {
+    var tabs = PaneTabs(navigation: PaneNavigation(path: "/start"))
+    let first = tabs.activeTabID
+    tabs.newTab()
+    let second = tabs.activeTabID
+    tabs.navigation.open("/second")
+    tabs.newTab()
+    let third = tabs.activeTabID
+
+    tabs.close(second)
+    try expect(tabs.activeTabID == third, "closing a background tab should preserve the active tab")
+    tabs.close(third)
+    try expect(tabs.activeTabID == first, "closing the active tab should select its neighbor")
+    tabs.close(first)
+    try expect(tabs.tabs.map(\.id) == [first], "closing the last tab should keep the pane usable")
+
+    tabs.reopenClosedTab()
+    try expect(tabs.activeTabID == third, "reopen should activate the tab closed most recently")
+    tabs.reopenClosedTab()
+    try expect(tabs.tabs.map(\.id) == [first, second, third], "reopen should restore the tab order")
+    try expect(tabs.activeTabID == second && tabs.navigation.path == "/second",
+               "reopen should restore the tab's current location")
+    tabs.navigation.back()
+    try expect(tabs.navigation.path == "/start", "reopen should restore the tab's back history")
+    try expect(!tabs.canReopenClosedTab, "each tab should reopen only once")
+}
+
+@MainActor
+func checkWorkspaceRestoresTabsBesideLegacySaves(at file: URL) throws {
+    let legacy = Data("""
+        [{"name":"Legacy","left":{"paths":["L2JlZm9yZQ==","L2FmdGVy"],"index":1},
+        "right":{"paths":["L3JpZ2h0"],"index":0},"focus":"right"}]
+        """.utf8)
+    try legacy.write(to: file)
+    let unavailable = Data("/disconnected-".utf8) + Data([255])
+    var left = PaneTabs(navigation: PaneNavigation(path: "/left"))
+    let first = left.activeTabID
+    left.navigation.open(rawPath: unavailable)
+    left.navigation.back()
+    left.newTab()
+    left.navigation.open("/left/active")
+    var right = PaneTabs(navigation: PaneNavigation(path: "/right"))
+    right.newTab()
+    right.navigation.open("/right/active")
+    try WorkspaceLibrary(file: file).save(name: "Tabbed", leftTabs: left, rightTabs: right, focus: .left)
+
+    let saved = try WorkspaceLibrary(file: file).list()
+    guard let older = saved.first(where: { $0.name == "Legacy" }),
+          let tabbed = saved.first(where: { $0.name == "Tabbed" }) else {
+        throw NSError(domain: "the old and new workspaces should both survive reopening", code: 1)
+    }
+    var oldLeft = older.leftTabs
+    try expect(oldLeft.tabs.count == 1 && oldLeft.navigation.path == "/after" && older.focus == .right,
+               "a legacy workspace should restore as one tab per pane")
+    oldLeft.navigation.back()
+    try expect(oldLeft.navigation.path == "/before", "the legacy tab should keep its history")
+    try expect(tabbed.leftTabs.tabs.map(\.id) == left.tabs.map(\.id) && tabbed.leftTabs.activeTabID == left.activeTabID,
+               "saving should preserve tab order and active tab")
+    try expect(tabbed.left.path == "/left/active" && tabbed.right.path == "/right/active" && tabbed.focus == .left,
+               "both panes should reopen their own active tab and restore focus")
+    var restoredLeft = tabbed.leftTabs
+    restoredLeft.select(first)
+    restoredLeft.navigation.forward()
+    try expect(restoredLeft.navigation.rawPath == unavailable, "an inactive tab should retain raw history after saving")
+    var restoredRight = tabbed.rightTabs
+    restoredRight.navigation.back()
+    try expect(restoredRight.navigation.path == "/right", "the right tab's history should restore independently")
+}
+
 @MainActor
 func checkNamedWorkspaceRestoresIndependentHistoryAndFocus(at file: URL) throws {
     var left = PaneNavigation(path: "/left/start")
@@ -51,17 +142,24 @@ func checkRelativeLocationsRestoreFromAnotherWorkingDirectory(in directory: URL)
     defer { _ = manager.changeCurrentDirectoryPath(original) }
     try expect(manager.changeCurrentDirectoryPath(directory.path), "could not enter the fixture directory")
     let physicalDirectory = manager.currentDirectoryPath
-    var left = PaneNavigation(path: "before")
-    left.open("current")
+    var left = PaneTabs(navigation: PaneNavigation(path: "before"))
+    let first = left.activeTabID
+    left.navigation.open("current")
+    left.newTab()
+    left.navigation.open("active")
     let file = directory.appendingPathComponent("relative.json")
-    try WorkspaceLibrary(file: file).save(name: "Relative", left: left, right: left, focus: .left)
+    try WorkspaceLibrary(file: file).save(name: "Relative", leftTabs: left, rightTabs: left, focus: .left)
 
     try expect(manager.changeCurrentDirectoryPath("/"), "could not change the working directory")
     let workspaces = try WorkspaceLibrary(file: file).list()
-    guard var restored = workspaces.first?.left else { throw NSError(domain: "missing saved relative workspace", code: 1) }
-    try expect(restored.path == physicalDirectory + "/current", "reopening should use the original working directory")
-    restored.back()
-    try expect(restored.path == physicalDirectory + "/before", "back should use the original working directory")
+    guard var restored = workspaces.first?.leftTabs else { throw NSError(domain: "missing saved relative workspace", code: 1) }
+    try expect(restored.navigation.path == physicalDirectory + "/active",
+               "reopening should use the original working directory")
+    restored.select(first)
+    try expect(restored.navigation.path == physicalDirectory + "/current",
+               "inactive tabs should use the original working directory")
+    restored.navigation.back()
+    try expect(restored.navigation.path == physicalDirectory + "/before", "back should use the original working directory")
 }
 
 @MainActor
@@ -72,15 +170,21 @@ func checkUnavailableLocationKeepsTheOtherPaneUsable(in directory: URL, adapter:
     let file = available.appendingPathComponent("visible.txt")
     try Data().write(to: file)
 
-    var left = PaneNavigation(path: directory.path)
-    left.open(rawPath: gone)
+    var left = PaneTabs(navigation: PaneNavigation(path: directory.path))
+    let localTab = left.activeTabID
+    left.newTab()
+    left.navigation.open(rawPath: gone)
     let library = WorkspaceLibrary(file: directory.appendingPathComponent("unavailable.json"))
-    try library.save(name: "Unavailable", left: left, right: PaneNavigation(path: available.path), focus: .left)
+    try library.save(name: "Unavailable", leftTabs: left,
+                     rightTabs: PaneTabs(navigation: PaneNavigation(path: available.path)), focus: .left)
     guard let workspace = try library.list().first else { throw NSError(domain: "missing saved unavailable workspace", code: 1) }
     try expect(workspace.left.rawPath == gone, "the unavailable location should preserve its original bytes")
     var backedUp = workspace.left
     backedUp.back()
     try expect(backedUp.path == directory.path, "the unavailable pane should retain a location to go back to")
+    var switched = workspace.leftTabs
+    switched.select(localTab)
+    try expect(switched.navigation.path == directory.path, "an unavailable tab should leave the other tabs intact")
 
     let leftWorker = ListingWorker()
     let rightWorker = ListingWorker()
@@ -148,6 +252,9 @@ func runChecks() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pairfinder-workspaces-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
+    try checkTabsKeepIndependentNavigation()
+    try checkReopeningRestoresTabOrderAndHistory()
+    try checkWorkspaceRestoresTabsBesideLegacySaves(at: directory.appendingPathComponent("tabbed.json"))
     try checkNamedWorkspaceRestoresIndependentHistoryAndFocus(at: directory.appendingPathComponent("named.json"))
     try checkRelativeLocationsRestoreFromAnotherWorkingDirectory(in: directory)
     try checkUnavailableLocationKeepsTheOtherPaneUsable(in: directory, adapter: CommandLine.arguments[1])
