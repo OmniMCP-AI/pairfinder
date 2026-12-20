@@ -670,7 +670,7 @@ private struct ShellView: View {
             ComparisonSheet(
                 leftPath: left.navigation.rawPath,
                 rightPath: right.navigation.rawPath,
-                selectedPair: selectedFiles.map { ($0.left.fileURL, $0.right.fileURL) },
+                selectedPair: selectedFiles,
                 recoveryFolder: recoveryFolder,
                 refresh: {
                     left.reload()

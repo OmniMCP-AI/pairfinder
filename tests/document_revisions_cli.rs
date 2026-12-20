@@ -299,6 +299,73 @@ fn compares_the_reviewed_word_body_text_without_changing_the_documents() {
     assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 2);
 }
 
+fn compare_selected_word_files(left: &Path, right: &Path) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_pairfinder-revisions"))
+        .arg("--compare-word-files")
+        .args([left, right])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn compares_only_the_selected_documents_in_different_folders() {
+    let fixture = tempfile::tempdir().unwrap();
+    let left = fixture.path().join("Left drafts");
+    let right = fixture.path().join("Right Archive");
+    fs::create_dir(&left).unwrap();
+    fs::create_dir(&right).unwrap();
+    let left_file = left.join("Café agreement.docx");
+    let right_file = right.join("Handoff [3].DOCX");
+    let original = word_body("Delivery in June");
+    let changed = word_body("Delivery in July");
+    fs::write(&left_file, &original).unwrap();
+    fs::write(&right_file, &changed).unwrap();
+    fs::write(right.join("Nearby.docx"), word_body("Unselected")).unwrap();
+
+    let result = compare_selected_word_files(&left_file, &right_file);
+    assert_eq!(result["status"], "compared");
+    assert_eq!(result["identical"], false);
+    assert_eq!(result["rows"][1]["left"]["text"], "Delivery in June");
+    assert_eq!(result["rows"][1]["right"]["text"], "Delivery in July");
+    assert!(result["right_issue"].as_str().unwrap().contains("omitted"));
+    assert!(!result.to_string().contains("Unselected"));
+    assert_eq!(fs::read(left_file).unwrap(), original);
+    assert_eq!(fs::read(right_file).unwrap(), changed);
+    assert_eq!(fs::read_dir(left).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(right).unwrap().count(), 2);
+}
+
+#[test]
+fn selected_word_diff_reports_unavailable_links_and_invalid_documents_by_side() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let original = fixture.path().join("Original.docx");
+    let link = fixture.path().join("Link.docx");
+    let malformed = fixture.path().join("Unreadable.docx");
+    fs::write(&original, word_body("Original body")).unwrap();
+    fs::write(&malformed, "not a Word file").unwrap();
+    symlink(&original, &link).unwrap();
+
+    let result = compare_selected_word_files(&link, &malformed);
+    assert_eq!(result["status"], "skipped");
+    assert_eq!(result["inputs"].as_array().unwrap().len(), 2);
+    assert_eq!(result["inputs"][0]["side"], "left");
+    assert_eq!(result["inputs"][1]["side"], "right");
+    assert!(result.get("rows").is_none());
+
+    let result = compare_selected_word_files(&original, &fixture.path().join("Missing.docx"));
+    assert_eq!(result["status"], "skipped");
+    assert_eq!(result["inputs"].as_array().unwrap().len(), 1);
+    assert_eq!(result["inputs"][0]["side"], "right");
+}
+
 #[test]
 fn rejects_changed_revisions_links_and_changed_review_folders() {
     use std::os::unix::fs::symlink;

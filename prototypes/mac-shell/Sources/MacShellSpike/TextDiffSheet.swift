@@ -6,6 +6,7 @@ import SwiftUI
 struct TextDiffRequest: Identifiable {
     enum Source {
         case files(left: Data, right: Data)
+        case wordFiles(left: Data, right: Data)
         case wordRevisions(root: Data, selection: Data)
     }
 
@@ -15,8 +16,10 @@ struct TextDiffRequest: Identifiable {
     let rightName: String
 
     var comparesWordBody: Bool {
-        if case .wordRevisions = source { return true }
-        return false
+        switch source {
+        case .files: return false
+        case .wordFiles, .wordRevisions: return true
+        }
     }
 
     static var executable: String {
@@ -240,6 +243,9 @@ struct TextDiffSheet: View {
         case let .files(left, right):
             executable = TextDiffRequest.executable
             arguments = [left, right]
+        case let .wordFiles(left, right):
+            executable = DocumentRevisionsRequest.executable
+            arguments = [Data("--compare-word-files".utf8), left, right]
         case let .wordRevisions(root, selection):
             executable = DocumentRevisionsRequest.executable
             arguments = [Data("--compare-word".utf8), root, selection]
