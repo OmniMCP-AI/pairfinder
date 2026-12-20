@@ -83,6 +83,8 @@ pub struct Review {
     root_identity: Option<RootIdentity>,
     #[serde(skip)]
     pub(crate) root_stat: Option<fs::Stat>,
+    #[serde(skip)]
+    pub(crate) exclusions: Vec<PathBuf>,
 }
 
 /// Inspect one user-selected directory on one filesystem. Opens only directories.
@@ -116,6 +118,7 @@ pub fn review_folder(root: &Path, options: ReviewOptions) -> io::Result<Review> 
         source: record.source.to_string_lossy().into_owned(),
         purpose: record.purpose,
     });
+    report.exclusions = options.exclusions;
     Ok(report)
 }
 
@@ -406,7 +409,7 @@ fn is_editable(filename: &str) -> bool {
     .any(|ext| filename.ends_with(ext))
 }
 
-fn is_excluded(path: &Path, exclusions: &[PathBuf]) -> bool {
+pub(crate) fn is_excluded(path: &Path, exclusions: &[PathBuf]) -> bool {
     exclusions.iter().any(|exclude| {
         path.starts_with(exclude)
             || (path.components().count() >= exclude.components().count()
