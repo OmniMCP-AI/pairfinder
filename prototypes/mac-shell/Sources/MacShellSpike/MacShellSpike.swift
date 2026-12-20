@@ -82,11 +82,11 @@ private final class PaneModel: ObservableObject {
     func activate(_ item: Item) {
         if item.directory { open(rawPath: item.path) }
         else {
-            let tab = tabState.activeTabID
+            let request = generation
             NSWorkspace.shared.open(item.fileURL, configuration: .init()) { [weak self] _, failure in
                 if let failure {
                     DispatchQueue.main.async {
-                        guard let self, self.tabState.activeTabID == tab else { return }
+                        guard let self, self.generation == request else { return }
                         self.error = failure.localizedDescription
                     }
                 }
