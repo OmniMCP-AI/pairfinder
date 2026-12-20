@@ -13,9 +13,13 @@ dotnet run --project prototypes/windows-shell -- target/debug/pairfinder-list.ex
 
 Each pane starts at your user profile. Enter an absolute local folder path with no junctions or symbolic links to browse it. Use Enter or double-click on a folder to navigate, and Enter or double-click on a file to launch its Windows default handler. F5 refreshes and Alt+Up goes to the parent folder.
 
-Select a file and use Ctrl+C and Ctrl+V across panes, or choose **Copy to other pane**. You can also drag a file between panes or between PairFinder and another Windows app that supports file drops. Drops in a pane land in its current folder. Each transfer copies one regular local file and refuses a name collision. Folder transfers, moves, overwrites, network shares and PairFinder's private Safe Delete and restart recovery are unsupported in this prototype.
+Select a file and use Ctrl+C and Ctrl+V across panes, or choose **Copy to other pane**. You can also drag a file between panes or between PairFinder and another Windows app that supports file drops. Drops in a pane land in its current folder. Each transfer copies one regular local file and refuses a name collision. Folder transfers, moves between panes, overwrites and network shares are unsupported in this prototype.
 
 Use **Show in Explorer** or Ctrl+E to reveal the selected item. Explorer shows the actions and Send To targets available on that machine. PairFinder changes no associations or Send To settings.
+
+Select one file and press Delete or choose **Safe Delete** in the file context menu. PairFinder moves eligible files into the private NTFS store at `%LOCALAPPDATA%\PairFinder.Recovery`. Safe Delete accepts one regular file on that drive with permissions limited to the current account, Windows system and local administrators. If the store or move is unavailable, the file stays in its original location. Files in Recovery continue to occupy disk space.
+
+Open **Recovery** from the menu, including after relaunch, to view original paths. Select a record and choose **Restore** to return it to the original path or **Restore As…** to choose an unused path in an existing folder on the same drive. When an item occupies the destination, PairFinder preserves both files and leaves the record available for another restore attempt. Recovery refuses junctions and symbolic links in source and destination paths.
 
 ## Automated check
 
@@ -23,7 +27,7 @@ Use **Show in Explorer** or Ctrl+E to reveal the selected item. Explorer shows t
 dotnet run --project prototypes/windows-shell -- --smoke target/debug/pairfinder-list.exe
 ```
 
-The Windows CI job compiles the shell, records the runner OS and uses the same listing and copy code as the window. The smoke check creates and removes one temporary fixture. It checks independent folder listings, a nested folder and Unicode filename, copy contents, and conflict refusal. It exercises no interactive Windows surface.
+The Windows CI job compiles the shell, records the runner OS and calls the listing, copy and Recovery code used by the window. Its temporary fixture covers independent folder listings, Unicode names, copy contents, destination conflicts, restore from a reopened Recovery store, alternate restore, and refusal of files with shared permissions. It checks a linked restore path when the runner can create symbolic links.
 
 ## Interactive conformance for [PF-805](https://github.com/OmniMCP-AI/pairfinder/issues/38)
 
@@ -37,6 +41,6 @@ Use a unique temporary folder with `left` and `right` subfolders and plain text 
 | Reveal the text file and use Explorer's context menu. On Windows 11, check **Show more options** if needed. | Whether Explorer selected the file, the observed Open/Open With verbs, and available Send To targets. Exercise a disposable local target, such as a ZIP beside the fixture, if offered. |
 | Drag a file from one pane to the other and an Explorer file into a pane. Drag a separate file out to an Explorer fixture folder. | Which drops copied, the destination contents, and whether the sources remained. |
 | Use Ctrl+C and Ctrl+V across panes, then repeat the paste. | Whether the first copy succeeded and the conflict preserved both files. |
-| Restore a PairFinder Safe Delete after restarting the shell. | Unsupported until Windows private Recovery is implemented. |
+| Safe Delete a fixture file, close the shell, relaunch and restore it from **Recovery**. Repeat with a newly created file at the original path and use **Restore As…**. | Whether Recovery found the original path after relaunch, both restore paths preserved content and the conflict preserved the new file. |
 
-Record failures and unsupported operations with the OS details and the observed results. Close the test window and fixture files, then remove the temporary fixture and any disposable Send To output you created.
+Record failures and unsupported operations with the OS details and the observed results. Restore any test records still in Recovery. Close the test window and fixture files, then remove the temporary fixture and any disposable Send To output you created.
