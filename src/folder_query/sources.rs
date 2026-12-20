@@ -20,7 +20,7 @@ pub(crate) mod docx;
 mod odt;
 mod package_xml;
 #[cfg(target_os = "macos")]
-mod pdf;
+pub(crate) mod pdf;
 
 pub const MAX_QUESTION_BYTES: usize = 512;
 

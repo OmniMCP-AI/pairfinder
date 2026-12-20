@@ -18,17 +18,19 @@ private struct RevisionReport: Decodable {
         let orderingConflict: Bool
         let versions: [Version]
         let differentFilenameStems: Bool?
-        let wordEvidence: [WordEvidence]?
+        let wordEvidence: [BodyEvidence]?
+        let pdfEvidence: [BodyEvidence]?
     }
 
-    struct WordEvidence: Decodable {
+    struct BodyEvidence: Decodable {
         enum Relationship: String, Decodable {
             case similar, uncertain
             case littleOverlap = "little_overlap"
 
-            var label: String {
+            func label(includesPDF: Bool) -> String {
                 switch self {
-                case .similar: "Similar Word body text"
+                case .similar:
+                    includesPDF ? "Similar embedded PDF and Word body text" : "Similar Word body text"
                 case .littleOverlap: "Little overlap. These files may be unrelated."
                 case .uncertain: "The body text offers limited evidence of a relationship."
                 }
@@ -42,7 +44,7 @@ private struct RevisionReport: Decodable {
         let relationship: Relationship
     }
 
-    struct WordContent: Decodable {
+    struct ContentCoverage: Decodable {
         let analyzed: Int
         let unavailable: Int
         let overLimit: Int
@@ -84,10 +86,11 @@ private struct RevisionReport: Decodable {
     let limited: Bool
     let skipped: Int
     let groups: [Group]
-    let wordContent: WordContent?
+    let wordContent: ContentCoverage?
+    let pdfContent: ContentCoverage?
 }
 
-private struct ReviewedWordScope: Encodable {
+private struct ReviewedBodyScope: Encodable {
     let rootIdentity: CleaningPreviewSource.RootIdentity
 }
 
@@ -122,7 +125,7 @@ struct DocumentRevisionsSheet: View {
     @State private var diffWorker = ListingWorker()
     @State private var report: RevisionReport?
     @State private var scanError: String?
-    @State private var checkingWordContent = false
+    @State private var checkingBodyContent = false
     @State private var comparisonError: String?
     @State private var preview: Preview?
     @State private var diff: TextDiffRequest?
@@ -166,23 +169,17 @@ struct DocumentRevisionsSheet: View {
 
     @ViewBuilder
     private func results(_ report: RevisionReport) -> some View {
-        if let wordContent = report.wordContent {
-            Text("Word body text checked for \(wordContent.analyzed) documents. Overlap counts shared three-word phrases relative to the larger set of phrases.")
+        if let wordContent = report.wordContent, let pdfContent = report.pdfContent {
+            coverage(wordContent, format: "Word")
+            coverage(pdfContent, format: "PDF")
+            Text("Overlap measures shared three-word phrases relative to the larger set of phrases.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if wordContent.unavailable > 0 {
-                Text("Word body evidence was unavailable for \(wordContent.unavailable) files due to access, extraction limits or too little readable text.")
-                    .foregroundStyle(.secondary)
-            }
-            if wordContent.overLimit > 0 {
-                Text("Reached the Word document limit. \(wordContent.overLimit) additional files were left unchecked.")
-                    .foregroundStyle(.secondary)
-            }
-        } else if checkingWordContent {
-            ProgressView("Comparing Word body text…")
+        } else if checkingBodyContent {
+            ProgressView("Comparing Word and PDF text…")
         } else {
-            Button("Compare Word Body Text") { scan(usingWordContentFrom: report.rootIdentity) }
-            Text("Read the body text of up to 48 accessible Word (.docx) files in this folder to look for related drafts with different names and check similar filenames.")
+            Button("Compare Word and PDF Text") { scan(usingBodyContentFrom: report.rootIdentity) }
+            Text("Check up to 48 Word (.docx) files and embedded text from up to 24 PDFs in this folder. PDFs with image-only pages are excluded from text comparison.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -209,7 +206,9 @@ struct DocumentRevisionsSheet: View {
                         DisclosureGroup {
                             groupDetails(group, rootIdentity: report.rootIdentity)
                         } label: {
-                            if group.differentFilenameStems == true {
+                            if group.differentFilenameStems == true, group.pdfEvidence?.isEmpty == false {
+                                Text("\(group.nameStem) · Word and PDF text match").fontWeight(.medium)
+                            } else if group.differentFilenameStems == true {
                                 Text("\(group.nameStem) · Word body match").fontWeight(.medium)
                             } else {
                                 Text("\(group.nameStem) · \(group.versions.count) possible versions").fontWeight(.medium)
@@ -219,6 +218,20 @@ struct DocumentRevisionsSheet: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func coverage(_ coverage: RevisionReport.ContentCoverage, format: String) -> some View {
+        Text("\(format) text checked for \(coverage.analyzed) files.")
+            .foregroundStyle(.secondary)
+        if coverage.unavailable > 0 {
+            Text("\(format) text was unavailable or insufficient for \(coverage.unavailable) files.")
+                .foregroundStyle(.secondary)
+        }
+        if coverage.overLimit > 0 {
+            Text("Reached the \(format) file limit. Left \(coverage.overLimit) additional files unchecked.")
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -233,13 +246,18 @@ struct DocumentRevisionsSheet: View {
             }
             if let evidence = group.wordEvidence {
                 ForEach(evidence.indices, id: \.self) { index in
+                    evidenceDetails(evidence[index], includesPDF: false)
+                }
+            }
+            if let evidence = group.pdfEvidence {
+                ForEach(evidence.indices, id: \.self) { index in
                     let pair = evidence[index]
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: "\(pair.left) and \(pair.right)").textSelection(.enabled)
-                        Text(pair.relationship.label)
-                            .foregroundStyle(.secondary)
-                        Text("\(pair.overlapPercent)% overlap · \(pair.sharedPhrases) shared phrases")
-                            .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        evidenceDetails(pair, includesPDF: true)
+                        if let word = group.versions.first(where: { $0.name == pair.left }),
+                           let pdf = group.versions.first(where: { $0.name == pair.right }) {
+                            Button("Preview These Files…") { compare(word, pdf, rootIdentity, asText: false) }
+                        }
                     }
                 }
             }
@@ -271,25 +289,35 @@ struct DocumentRevisionsSheet: View {
         .padding(.vertical, 6)
     }
 
-    private func scan(usingWordContentFrom identity: CleaningPreviewSource.RootIdentity? = nil) {
+    private func evidenceDetails(_ pair: RevisionReport.BodyEvidence, includesPDF: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: "\(pair.left) and \(pair.right)").textSelection(.enabled)
+            Text(pair.relationship.label(includesPDF: includesPDF))
+                .foregroundStyle(.secondary)
+            Text("\(pair.overlapPercent)% overlap · \(pair.sharedPhrases) shared phrases")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func scan(usingBodyContentFrom identity: CleaningPreviewSource.RootIdentity? = nil) {
         scanError = nil
         let arguments: [Data]
         if let identity {
             let encoder = JSONEncoder()
             encoder.keyEncodingStrategy = .convertToSnakeCase
             do {
-                let scope = try encoder.encode(ReviewedWordScope(rootIdentity: identity))
-                arguments = [Data("--word-evidence".utf8), request.root, scope]
-                checkingWordContent = true
+                let scope = try encoder.encode(ReviewedBodyScope(rootIdentity: identity))
+                arguments = [Data("--body-evidence".utf8), request.root, scope]
+                checkingBodyContent = true
             } catch {
-                scanError = "Could not prepare the Word body review. \(error.localizedDescription)"
+                scanError = "Could not prepare the document text review. \(error.localizedDescription)"
                 return
             }
         } else {
             arguments = [request.root]
         }
         worker.submit(executable: DocumentRevisionsRequest.executable, arguments: arguments) { result in
-            checkingWordContent = false
+            checkingBodyContent = false
             do {
                 let decoder = JSONDecoder()
                 decoder.keyDecodingStrategy = .convertFromSnakeCase
