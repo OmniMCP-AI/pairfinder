@@ -13,6 +13,8 @@ use pairfinder_core::{
     create_empty_file, create_folder, move_item, CollisionPolicy, CopyOutcome, CreateOutcome,
     MoveOutcome,
 };
+#[cfg(unix)]
+mod cancel_stdin;
 mod local_destination;
 
 use local_destination::mutable_path;
@@ -240,7 +242,7 @@ fn operation(
             let [policy, paths @ ..] = paths else {
                 return Err(invalid());
             };
-            (policy, paths, Some(&cancel_requested))
+            (policy, paths, Some(&cancel_stdin::requested))
         } else {
             (policy, paths, None)
         };
@@ -371,18 +373,6 @@ fn write_copy(outcome: io::Result<CopyOutcome>, _destination: PathBuf) -> io::Re
         }
         Err(error) => Err(error),
     }
-}
-
-#[cfg(unix)]
-fn cancel_requested() -> bool {
-    let mut descriptor = libc::pollfd {
-        fd: libc::STDIN_FILENO,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let ready = unsafe { libc::poll(&mut descriptor, 1, 0) };
-    ready > 0
-        && descriptor.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

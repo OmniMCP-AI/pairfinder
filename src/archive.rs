@@ -3,7 +3,9 @@
 
 use crate::recovery::Recovery;
 use crate::spring_cleaning::{open_local_root, PreviewStamp, RootIdentity};
-use crate::{candidate_path, CollisionPolicy};
+use crate::{
+    candidate_path, check_copy_cancelled, stage_file_data_with_cancellation, CollisionPolicy,
+};
 use rustix::fs::{self as at, Dir, FileType, Mode, OFlags, RenameFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -282,9 +284,27 @@ fn open_relative(root: &File, path: &Path) -> io::Result<File> {
     Ok(current)
 }
 
-fn hash(file: &mut File) -> io::Result<(u64, String)> {
+fn hash(file: &mut File, cancelled: Option<&dyn Fn() -> bool>) -> io::Result<(u64, String)> {
     let mut hash = Sha256::new();
-    let size = io::copy(file, &mut hash)?;
+    let size = if cancelled.is_none() {
+        io::copy(file, &mut hash)?
+    } else {
+        let mut buffer = [0; 64 * 1024];
+        let mut size = 0_u64;
+        loop {
+            check_copy_cancelled(cancelled)?;
+            match file.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => {
+                    hash.update(&buffer[..count]);
+                    size += count as u64;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        size
+    };
     Ok((size, format!("{:x}", hash.finalize())))
 }
 
@@ -303,7 +323,7 @@ fn verify_file(
     message: &str,
 ) -> io::Result<()> {
     check_stamp(file, expected, message)?;
-    let (size, sha256) = hash(&mut file.try_clone()?)?;
+    let (size, sha256) = hash(&mut file.try_clone()?, None)?;
     if contents != &(Contents::File { size, sha256 }) {
         return Err(io::Error::other(message));
     }
@@ -317,7 +337,9 @@ fn scan(
     device: u64,
     depth: usize,
     entries: &mut BTreeMap<PathBuf, Contents>,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> io::Result<()> {
+    check_copy_cancelled(cancelled)?;
     if depth > MAX_DEPTH || entries.len() >= MAX_ENTRIES {
         return Err(invalid(
             "Selection exceeds 100,000 entries or 64 directory levels.",
@@ -343,11 +365,19 @@ fn scan(
             let child = child?;
             let name = OsStr::from_bytes(child.file_name().to_bytes());
             if !matches!(name.as_bytes(), b"." | b"..") {
-                scan(&file, &path.join(name), name, device, depth + 1, entries)?;
+                scan(
+                    &file,
+                    &path.join(name),
+                    name,
+                    device,
+                    depth + 1,
+                    entries,
+                    cancelled,
+                )?;
             }
         }
     } else {
-        let (size, sha256) = hash(&mut file)?;
+        let (size, sha256) = hash(&mut file, cancelled)?;
         entries.insert(path.to_path_buf(), Contents::File { size, sha256 });
     }
     if stamp(&file.metadata()?) != stamp(&before) {
@@ -364,7 +394,9 @@ fn prepare(
     destination: &Directory,
     catalog: &Directory,
     selection: Selection<'_>,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> io::Result<Preview> {
+    check_copy_cancelled(cancelled)?;
     disjoint(&destination.path, &catalog.path)?;
     let single = match selection {
         Selection::Children([path]) => Some(path.as_path()),
@@ -401,6 +433,7 @@ fn prepare(
                         source.identity.0,
                         0,
                         &mut entries,
+                        cancelled,
                     )?;
                 }
             }
@@ -419,7 +452,7 @@ fn prepare(
             let item = source.path.join(path);
             disjoint(&item, &destination.path)?;
             disjoint(&item, &catalog.path)?;
-            let (size, sha256) = hash(&mut file)?;
+            let (size, sha256) = hash(&mut file, cancelled)?;
             reviewed.check(&file)?;
             reviewed.check(&open_relative(&source.handle, path).map_err(|_| stale_review())?)?;
             reviewed.check_root(root, source)?;
@@ -511,6 +544,7 @@ fn preview_selection(
         &Directory::open(destination)?,
         &Directory::open(catalog)?,
         selection,
+        None,
     )
 }
 
@@ -521,12 +555,25 @@ pub fn create(
     requested: &str,
     selected: &[PathBuf],
 ) -> io::Result<Archive> {
+    create_with_cancellation(source, destination, catalog, requested, selected, None)
+}
+
+/// Create a verified archive, accepting cancellation until publication begins.
+pub fn create_with_cancellation(
+    source: &Path,
+    destination: &Path,
+    catalog: &Path,
+    requested: &str,
+    selected: &[PathBuf],
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> io::Result<Archive> {
     create_selection(
         source,
         destination,
         catalog,
         requested,
         Selection::Children(selected),
+        cancelled,
     )
 }
 
@@ -538,6 +585,27 @@ pub fn create_reviewed_file(
     path: &Path,
     reviewed: &ReviewedFile,
 ) -> io::Result<Archive> {
+    create_reviewed_file_with_cancellation(
+        source,
+        destination,
+        catalog,
+        requested,
+        path,
+        reviewed,
+        None,
+    )
+}
+
+/// Create a verified archive of the reviewed file, accepting cancellation until publication begins.
+pub fn create_reviewed_file_with_cancellation(
+    source: &Path,
+    destination: &Path,
+    catalog: &Path,
+    requested: &str,
+    path: &Path,
+    reviewed: &ReviewedFile,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> io::Result<Archive> {
     create_selection(
         source,
         destination,
@@ -548,6 +616,7 @@ pub fn create_reviewed_file(
             path,
             reviewed,
         },
+        cancelled,
     )
 }
 
@@ -557,11 +626,13 @@ fn create_selection(
     catalog: &Path,
     requested: &str,
     selection: Selection<'_>,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> io::Result<Archive> {
+    check_copy_cancelled(cancelled)?;
     let source = Directory::open(source)?;
     let destination = Directory::open(destination)?;
     let catalog = Directory::open(catalog)?;
-    let preview = prepare(&source, &destination, &catalog, selection)?;
+    let preview = prepare(&source, &destination, &catalog, selection, cancelled)?;
     if preview.approval != requested {
         return Err(invalid(
             "The selection or destination changed. Review a new preview.",
@@ -594,9 +665,10 @@ fn create_selection(
         &payload,
         Path::new(""),
         reviewed,
+        cancelled,
     )?;
     File::open(&payload)?.sync_all()?;
-    if prepare(&source, &destination, &catalog, selection)?.approval != requested {
+    if prepare(&source, &destination, &catalog, selection, cancelled)?.approval != requested {
         return Err(invalid(
             "The selection or destination changed while copying. Review a new preview.",
         ));
@@ -649,6 +721,7 @@ fn create_selection(
     destination.recheck()?;
     catalog.recheck()?;
     staged.recheck()?;
+    check_copy_cancelled(cancelled)?;
     at::renameat_with(
         &destination.handle,
         stage_name,
@@ -680,8 +753,10 @@ fn copy_entries(
     target: &Path,
     prefix: &Path,
     reviewed: Option<&ReviewedFile>,
+    cancelled: Option<&dyn Fn() -> bool>,
 ) -> io::Result<()> {
     for entry in entries {
+        check_copy_cancelled(cancelled)?;
         let relative = entry
             .path
             .strip_prefix(prefix)
@@ -691,7 +766,7 @@ fn copy_entries(
         } else {
             target.join(relative)
         };
-        let mut input = open_relative(root, &entry.path)?;
+        let input = open_relative(root, &entry.path)?;
         let before = input.metadata()?;
         match &entry.contents {
             Contents::Directory if before.is_dir() => fs::create_dir(&output)?,
@@ -699,16 +774,16 @@ fn copy_entries(
                 if let Some(reviewed) = reviewed {
                     reviewed.check(&input)?;
                 }
-                let mut written = fs::OpenOptions::new()
+                let written = fs::OpenOptions::new()
                     .write(true)
                     .read(true)
                     .create_new(true)
                     .open(&output)?;
-                copy_data(&mut input, &mut written)?;
+                stage_file_data_with_cancellation(&input, &written, cancelled)?;
                 written.set_permissions(fs::Permissions::from_mode(before.mode() & 0o777))?;
                 written.set_times(fs::FileTimes::new().set_modified(before.modified()?))?;
                 written.sync_all()?;
-                let (copied_size, copied_hash) = hash(&mut File::open(&output)?)?;
+                let (copied_size, copied_hash) = hash(&mut File::open(&output)?, cancelled)?;
                 if stamp(&input.metadata()?) != stamp(&before)
                     || copied_size != *size
                     || copied_hash != *sha256
@@ -732,6 +807,7 @@ fn copy_entries(
         .rev()
         .filter(|entry| entry.contents == Contents::Directory)
     {
+        check_copy_cancelled(cancelled)?;
         let relative = entry.path.strip_prefix(prefix).unwrap();
         let folder = if relative.as_os_str().is_empty() {
             target.to_path_buf()
@@ -740,27 +816,6 @@ fn copy_entries(
         };
         File::open(folder)?.sync_all()?;
     }
-    Ok(())
-}
-
-fn copy_data(input: &mut File, output: &mut File) -> io::Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::fd::AsRawFd;
-        if unsafe {
-            libc::fcopyfile(
-                input.as_raw_fd(),
-                output.as_raw_fd(),
-                std::ptr::null_mut(),
-                libc::COPYFILE_DATA | libc::COPYFILE_XATTR,
-            )
-        } != 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    #[cfg(target_os = "linux")]
-    io::copy(input, output)?;
     Ok(())
 }
 
@@ -1005,6 +1060,20 @@ pub fn restore(
     name: &Path,
     policy: CollisionPolicy,
 ) -> io::Result<RestoreOutcome> {
+    restore_with_cancellation(catalog, id, item, destination, name, policy, None)
+}
+
+/// Restore a verified archive item, accepting cancellation until publication begins.
+pub fn restore_with_cancellation(
+    catalog: &Path,
+    id: &str,
+    item: &Path,
+    destination: &Path,
+    name: &Path,
+    policy: CollisionPolicy,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> io::Result<RestoreOutcome> {
+    check_copy_cancelled(cancelled)?;
     if !valid_id(id) || !valid_path(item) {
         return Err(invalid("Invalid archive version or item."));
     }
@@ -1060,12 +1129,13 @@ pub fn restore(
     let staged = stage.path().join("item");
     destination.recheck()?;
     let payload = open_relative(&package.handle, Path::new("files"))?;
-    copy_entries(&payload, &entries, &staged, item, None)?;
+    copy_entries(&payload, &entries, &staged, item, None, cancelled)?;
     package.recheck()?;
     destination.recheck()?;
     stage_handle.recheck()?;
     for number in 1..=10_000 {
         let candidate = candidate_path(name, number)?;
+        check_copy_cancelled(cancelled)?;
         match at::renameat_with(
             &stage_handle.handle,
             "item",

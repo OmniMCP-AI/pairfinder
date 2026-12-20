@@ -74,6 +74,10 @@ private struct ArchiveRestore: Decodable {
     let path: String
 }
 
+private struct ArchiveOperationStatus: Decodable {
+    let status: String?
+}
+
 struct ColdStorageSheet: View {
     let request: ColdStorageRequest
     @Binding var recoveryFolder: Data?
@@ -106,6 +110,8 @@ struct ColdStorageSheet: View {
     @State private var notice: String?
     @State private var error: String?
     @State private var isWriting = false
+    @State private var cancelInput: Pipe?
+    @State private var cancellationRequested = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -123,6 +129,10 @@ struct ColdStorageSheet: View {
             if let notice { Text(notice).textSelection(.enabled) }
             HStack {
                 Spacer()
+                if cancelInput != nil {
+                    Button("Cancel Transfer", action: cancelTransfer)
+                        .disabled(cancellationRequested)
+                }
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).disabled(isWriting)
             }
         }
@@ -246,6 +256,7 @@ struct ColdStorageSheet: View {
                 }
             }
             .onChange(of: selected) { _ in restoreTarget = nil }
+            .disabled(progress != nil)
             if let matches, matches.matches.isEmpty, progress == nil {
                 Text("No archived paths match.").foregroundStyle(.secondary)
             }
@@ -316,18 +327,42 @@ struct ColdStorageSheet: View {
     }
 
     private func submit<T: Decodable>(_ arguments: [Data], progress label: String, writing: Bool = false,
+                                      cancellable: Bool = false,
                                       completion: @escaping (T) -> Void) {
         progress = label
         error = nil
         notice = nil
         isWriting = writing
+        let input = cancellable ? Pipe() : nil
+        cancelInput = input
+        cancellationRequested = false
+        let command = cancellable ? [Data("--cancel-stdin".utf8)] + arguments : arguments
         let executable = AdapterLocator.executable("pairfinder-archive", override: "PAIRFINDER_ARCHIVE")
-        worker.submit(executable: executable, arguments: arguments) { result in
+        worker.submit(executable: executable, arguments: command, input: input) { result in
+            try? input?.fileHandleForWriting.close()
+            cancelInput = nil
+            cancellationRequested = false
             progress = nil
             isWriting = false
-            do { completion(try JSONDecoder().decode(T.self, from: result.get())) }
+            do {
+                let data = try result.get()
+                let decoder = JSONDecoder()
+                if cancellable, try decoder.decode(ArchiveOperationStatus.self, from: data).status == "cancelled" {
+                    notice = "Transfer cancelled before publication."
+                } else {
+                    completion(try decoder.decode(T.self, from: data))
+                }
+            }
             catch { self.error = error.localizedDescription }
         }
+    }
+
+    private func cancelTransfer() {
+        guard let cancelInput, !cancellationRequested else { return }
+        // The worker reports whether the request arrived before publication.
+        try? cancelInput.fileHandleForWriting.write(contentsOf: Data([1]))
+        cancellationRequested = true
+        progress = "Stopping transfer. An unresponsive volume can delay cancellation…"
     }
 
     private func review(_ folder: Data) {
@@ -354,7 +389,7 @@ struct ColdStorageSheet: View {
             let action = request.reviewedFile == nil ? "create" : "create-file"
             submit([Data(action.utf8), request.source, destination, Data(catalog.path.utf8),
                     Data(approved.approval.utf8)] + request.selectionArguments,
-                   progress: "Copying and verifying archive…", writing: true) { (receipt: ArchiveReceipt) in
+                   progress: "Copying and verifying archive…", writing: true, cancellable: true) { (receipt: ArchiveReceipt) in
                 self.receipt = receipt
                 didWrite()
             }
@@ -400,7 +435,7 @@ struct ColdStorageSheet: View {
             let catalog = try catalogURL()
             submit([Data("restore".utf8), Data(catalog.path.utf8), Data(target.match.version.utf8),
                     Data(target.match.path.utf8), target.folder, Data(target.match.name.utf8), Data(policy.utf8)],
-                   progress: "Verifying and restoring…", writing: true) { (receipt: ArchiveRestore) in
+                   progress: "Verifying and restoring…", writing: true, cancellable: true) { (receipt: ArchiveRestore) in
                 if receipt.status == "conflict" {
                     notice = "An item already exists at \(receipt.path). Keep Both or choose another folder."
                     restoreTarget = target

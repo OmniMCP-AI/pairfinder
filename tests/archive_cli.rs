@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
 struct Fixture {
@@ -156,6 +156,104 @@ fn previews_the_selected_tree_then_creates_a_new_verified_version() {
     assert_eq!(
         fs::read(f.source.join("draft.txt")).unwrap(),
         b"next draft\n"
+    );
+}
+
+#[test]
+fn archive_and_restore_adapters_report_cancellation_without_publication() {
+    let f = Fixture::new();
+    let preview = f.preview();
+    let cancel = |action: &str| {
+        let mut command = cli("--cancel-stdin");
+        command.arg(action).stdin(Stdio::null());
+        command
+    };
+    let created = cancel("create")
+        .args([&f.source, &f.archive, &f.catalog])
+        .args([
+            preview["approval"].as_str().unwrap(),
+            "Project",
+            "draft.txt",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(json(created)["status"], "cancelled");
+    assert_eq!(fs::read_dir(&f.archive).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&f.catalog).unwrap().count(), 0);
+
+    let archive = f.archive(&preview);
+    let restored = cancel("restore")
+        .arg(&f.catalog)
+        .args([archive["id"].as_str().unwrap(), "Project"])
+        .arg(&f.restore)
+        .args(["Restored", "skip"])
+        .output()
+        .unwrap();
+    assert_eq!(json(restored)["status"], "cancelled");
+    assert_eq!(fs::read_dir(&f.restore).unwrap().count(), 0);
+    assert_eq!(
+        fs::read(f.source.join("Project/agreement.txt")).unwrap(),
+        b"signed agreement\n"
+    );
+    let package = Path::new(archive["package"].as_str().unwrap());
+    assert_eq!(
+        fs::read(package.join("files/Project/agreement.txt")).unwrap(),
+        b"signed agreement\n"
+    );
+}
+
+#[test]
+fn cancellation_after_staged_bytes_preserves_the_original_and_archive() {
+    use pairfinder_core::{archive, CollisionPolicy, CopyCancelled};
+
+    let f = Fixture::new();
+    let content = vec![b'x'; 512 * 1024];
+    fs::write(f.source.join("Project/agreement.txt"), &content).unwrap();
+    let preview = f.preview();
+    let has_staged_bytes = |folder: &Path, member: &str| {
+        fs::read_dir(folder)
+            .unwrap()
+            .flatten()
+            .any(|entry| fs::metadata(entry.path().join(member)).is_ok_and(|info| info.len() > 0))
+    };
+    let create = archive::create_with_cancellation(
+        &f.source,
+        &f.archive,
+        &f.catalog,
+        preview["approval"].as_str().unwrap(),
+        &["Project".into(), "draft.txt".into()],
+        Some(&|| has_staged_bytes(&f.archive, "files/Project/agreement.txt")),
+    );
+    assert!(create
+        .unwrap_err()
+        .get_ref()
+        .is_some_and(|cause| cause.is::<CopyCancelled>()));
+    assert_eq!(fs::read_dir(&f.archive).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&f.catalog).unwrap().count(), 0);
+
+    let archive = f.archive(&preview);
+    let restore = archive::restore_with_cancellation(
+        &f.catalog,
+        archive["id"].as_str().unwrap(),
+        Path::new("Project"),
+        &f.restore,
+        Path::new("Restored"),
+        CollisionPolicy::Skip,
+        Some(&|| has_staged_bytes(&f.restore, "item/agreement.txt")),
+    );
+    assert!(restore
+        .unwrap_err()
+        .get_ref()
+        .is_some_and(|cause| cause.is::<CopyCancelled>()));
+    assert_eq!(fs::read_dir(&f.restore).unwrap().count(), 0);
+    assert_eq!(
+        fs::read(f.source.join("Project/agreement.txt")).unwrap(),
+        content
+    );
+    let package = Path::new(archive["package"].as_str().unwrap());
+    assert_eq!(
+        fs::read(package.join("files/Project/agreement.txt")).unwrap(),
+        content
     );
 }
 

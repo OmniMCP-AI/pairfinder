@@ -1,11 +1,13 @@
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod cancel_stdin;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod local_destination;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn main() {
     use pairfinder_core::operation_journal::protect_journal_path;
     use pairfinder_core::recovery::{AmbiguousOutcome, Recovery};
-    use pairfinder_core::{archive, CollisionPolicy};
+    use pairfinder_core::{archive, CollisionPolicy, CopyCancelled};
     use std::ffi::OsString;
     use std::io::{self, Write};
     use std::path::{Path, PathBuf};
@@ -25,7 +27,9 @@ REVIEW_JSON contains its root_identity, preview_stamp and size.
 Copy the approval string from the reviewed preview. Retire requires the retirement receipt from
 create and separate approval of the original and the private same-volume Recovery folder.
 Choose a catalog folder that stays available when the archive is disconnected.
-Restore ITEM is a relative path from search results.";
+Restore ITEM is a relative path from search results.
+Prefix create, create-file or restore with --cancel-stdin to use a dedicated
+pipe. A stop byte or closing the pipe requests cancellation before publication.";
 
     fn writable(path: &OsString) -> io::Result<PathBuf> {
         let canonical = Path::new(path).canonicalize()?;
@@ -51,7 +55,13 @@ Restore ITEM is a relative path from search results.";
         Ok(report)
     }
 
-    fn run(args: &[OsString]) -> io::Result<serde_json::Value> {
+    fn run(
+        args: &[OsString],
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> io::Result<serde_json::Value> {
+        if cancelled.is_some_and(|check| check()) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, CopyCancelled));
+        }
         Ok(match args {
             [action, source, destination, catalog, names @ ..] if action == "preview" => {
                 writable(destination)?;
@@ -66,12 +76,13 @@ Restore ITEM is a relative path from search results.";
             [action, source, destination, catalog, approval, names @ ..] if action == "create" => {
                 writable(destination)?;
                 writable(catalog)?;
-                receipt(archive::create(
+                receipt(archive::create_with_cancellation(
                     Path::new(source),
                     Path::new(destination),
                     Path::new(catalog),
                     string(approval)?,
                     &selection(names),
+                    cancelled,
                 )?)?
             }
             [action, source, destination, catalog, path, reviewed] if action == "preview-file" => {
@@ -90,13 +101,14 @@ Restore ITEM is a relative path from search results.";
             {
                 writable(destination)?;
                 writable(catalog)?;
-                receipt(archive::create_reviewed_file(
+                receipt(archive::create_reviewed_file_with_cancellation(
                     Path::new(source),
                     Path::new(destination),
                     Path::new(catalog),
                     string(approval)?,
                     Path::new(path),
                     &serde_json::from_str(string(reviewed)?)?,
+                    cancelled,
                 )?)?
             }
             [action, recovery, approval, protected @ ..] if action == "retire" => {
@@ -126,13 +138,14 @@ Restore ITEM is a relative path from search results.";
                         ))
                     }
                 };
-                serde_json::to_value(archive::restore(
+                serde_json::to_value(archive::restore_with_cancellation(
                     Path::new(catalog),
                     string(id)?,
                     Path::new(item),
                     Path::new(destination),
                     Path::new(name),
                     policy,
+                    cancelled,
                 )?)?
             }
             _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
@@ -144,7 +157,26 @@ Restore ITEM is a relative path from search results.";
         println!("{USAGE}");
         return;
     }
-    let result = run(&args).and_then(|report| {
+    let report = match args.as_slice() {
+        [flag, command, ..]
+            if flag == "--cancel-stdin"
+                && matches!(command.to_str(), Some("create" | "create-file" | "restore")) =>
+        {
+            run(&args[1..], Some(&cancel_stdin::requested))
+        }
+        _ => run(&args, None),
+    };
+    let report = report.or_else(|error| {
+        if error
+            .get_ref()
+            .is_some_and(|cause| cause.is::<CopyCancelled>())
+        {
+            Ok(serde_json::json!({"status": "cancelled"}))
+        } else {
+            Err(error)
+        }
+    });
+    let result = report.and_then(|report| {
         let mut output = io::stdout().lock();
         serde_json::to_writer(&mut output, &report)?;
         writeln!(output)

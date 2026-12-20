@@ -894,6 +894,11 @@ its archive at the recorded path, choose a destination folder, and use **Keep
 Both** or choose another folder if the name already exists. Missing verification
 data, inconsistent manifests and damaged selected files block restoration.
 
+During archive creation or restore, **Cancel Transfer** requests a stop while
+PairFinder is copying or verifying. A cancelled transfer removes its private
+staging data. If publication already began, PairFinder reports the actual
+outcome. An unresponsive volume can delay the cancellation check.
+
 Cold Storage requires UTF-8 names, trusted local paths and a destination
 filesystem with exclusive rename and an owner-only staging folder. Inherited
 macOS ACLs on the staging folder stop the copy before it writes file data.
