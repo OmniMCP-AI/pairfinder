@@ -287,9 +287,18 @@ have no effect on access or approval requirements.
 Browse the original and proposed trees independently. The review keeps signed
 and editable versions, marks draft archive candidates and leaves ambiguous
 files in place. Select a proposed file and use **Keep selected file in place**
-to remove its move from the simulation. This choice survives the supported
-offline refinements, “Keep drafts under each customer” and “Group drafts
-together”. Content shown in Quick Look stays separate from purpose inference.
+to remove its move from the simulation. Content shown in Quick Look stays
+separate from purpose inference.
+
+Choose **Refine** for offline requests such as “Leave scan-017.pdf where it is”
+or “Move Acme draft 2.docx to Acme/Drafts/”. Use the exact original filename or
+relative path. End destination folders with a slash, and quote a filename that
+contains “ to ”. A move changes an existing proposal and keeps the original
+filename. Check the exact paths and choose **Update Preview** to accept the edit.
+When a file already has an edit or exclusion, the request shows the current
+choice. Change it in the proposed tree if needed. Named edits and exclusions
+survive “Keep drafts under each customer”, “Group drafts together” and later
+Ollama grouping refinements.
 
 Use **Refine with Ollama…** to request either draft grouping in your own words.
 Review the text and confirm local-only mode before sending it to Ollama at

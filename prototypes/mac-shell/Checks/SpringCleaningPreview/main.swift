@@ -213,6 +213,8 @@ func editedHandoff() throws {
                      "Acme approved delivery.zip", scanName]
     let newFolder = ["Acme", "Drafts"]
     let editedPath = ["Acme", "Drafts", "Working draft.docx"]
+    let languageFolder = newFolder + ["Reviewed"]
+    let languagePath = languageFolder + [draftName]
     for name in originals {
         try Data(name.utf8).write(to: root.appendingPathComponent(name))
     }
@@ -223,7 +225,8 @@ func editedHandoff() throws {
             rootNames.remove(draftName)
             rootNames.formUnion(["Acme", "Reference"])
             try check(try files.contentsOfDirectory(atPath: root.appendingPathComponent("Acme").path) == ["Drafts"]
-                      && files.contentsOfDirectory(atPath: root.appendingPathComponent("Acme/Drafts").path) == ["Working draft.docx"],
+                      && files.contentsOfDirectory(atPath: root.appendingPathComponent("Acme/Drafts").path) == ["Reviewed"]
+                      && files.contentsOfDirectory(atPath: root.appendingPathComponent("Acme/Drafts/Reviewed").path) == [draftName],
                       "\(phase): Only the edited draft belongs in the new folders.")
             try check(try files.contentsOfDirectory(atPath: root.appendingPathComponent("Reference").path) == ["Templates"]
                       && files.contentsOfDirectory(atPath: root.appendingPathComponent("Reference/Templates").path).isEmpty,
@@ -234,7 +237,7 @@ func editedHandoff() throws {
         try check(try files.contentsOfDirectory(atPath: root.appendingPathComponent("Beta").path) == ["Private"],
                   "\(phase): The incomplete Beta branch must stay in place.")
         for name in originals {
-            let path = draftMoved && name == draftName ? editedPath.joined(separator: "/") : name
+            let path = draftMoved && name == draftName ? languagePath.joined(separator: "/") : name
             try check(try Data(contentsOf: root.appendingPathComponent(path)) == Data(name.utf8),
                       "\(phase): \(path) must contain its original bytes.")
         }
@@ -266,6 +269,17 @@ func editedHandoff() throws {
     var draft = CleaningDraft()
     try check(initialScan.status == .uncertain, "The handoff scan should need review.")
     try check(initialDraft.proposed == ["Drafts", "Acme", draftName], "The original suggestion should put the draft elsewhere.")
+    let moveDraft = try draft.suggestRefinement("Move “Acme draft 2.docx” to Acme/Drafts/", root: rootBytes, report: initial).unwrap()
+    try check(moveDraft.message == "Move “Acme draft 2.docx” to “Acme/Drafts/Acme draft 2.docx”."
+              && draft.project(root: rootBytes, report: initial).destination(for: initialDraft) == initialDraft.proposed,
+              "Interpreting a move should show its exact paths while leaving the draft alone.")
+    try draft.useRefinement(moveDraft, root: rootBytes, report: initial)
+    let targeted = draft.project(root: rootBytes, report: initial)
+    try check(targeted.destination(for: initialDraft) == newFolder + [draftName]
+              && targeted.moves.contains { $0.source == [draftName] && targeted.revisedMoves.contains($0.id) },
+              "A confirmed language edit should enter the same exact destination review as a direct edit.")
+    try checkTree("After the language edit")
+    draft.undo()
     let originalFolder = ["Drafts", "Acme"]
     try draft.addFolder(originalFolder, root: rootBytes, report: initial)
     let emptyFolder = ["Reference", "Templates"]
@@ -284,7 +298,19 @@ func editedHandoff() throws {
     let originalUnselectedFolder = originalFolder + ["Keep for later"]
     try draft.addFolder(originalUnselectedFolder, root: rootBytes, report: initial)
     try draft.change(.destination(originalFolder + [draftName]), entry: initialDraft, root: rootBytes, report: initial)
-    try draft.change(.exclude, entry: initialScan, root: rootBytes, report: initial)
+    let conflictingMove = try draft.suggestRefinement("Move Acme draft 2.docx to Acme/Drafts/", root: rootBytes, report: initial).unwrap()
+    try check(conflictingMove.conflict == "Move “Acme draft 2.docx” to “Drafts/Acme/Acme draft 2.docx”.",
+              "A later language request should surface an existing destination.")
+    if case .success = Result(catching: { try draft.useRefinement(moveDraft, root: rootBytes, report: initial) }) {
+        try check(false, "An earlier suggestion must not replace a later explicit edit.")
+    }
+    let keepScan = try draft.suggestRefinement("Leave scan-017.pdf where it is.", root: rootBytes, report: initial).unwrap()
+    try check(keepScan.message == "Keep “scan-017.pdf” in its original location."
+              && !draft.project(root: rootBytes, report: initial).kept.contains(initialScan.pathBytes),
+              "Interpreting the request should name the exact original without changing the draft.")
+    try draft.useRefinement(keepScan, root: rootBytes, report: initial)
+    let conflictingKeep = try draft.suggestRefinement("Keep scan-017.pdf in place", root: rootBytes, report: initial).unwrap()
+    try check(conflictingKeep.conflict == keepScan.message, "Further language requests should keep the existing exclusion.")
     try draft.change(.destination(originalFolder + ["Working draft.docx"]), entry: initialDraft, root: rootBytes, report: initial)
     draft.undo()
     try check(draft.project(root: rootBytes, report: initial).destination(for: initialDraft) == originalFolder + [draftName],
@@ -318,6 +344,9 @@ func editedHandoff() throws {
               && collision.moves.contains(where: { $0.source == ["Acme signed.pdf"] }),
               "The occupied destination must appear immediately and only block the affected move.")
     draft.undo()
+    draft.restoreSuggestion(for: initialDraft)
+    let finalMove = try draft.suggestRefinement("Move Acme draft 2.docx to Acme/Drafts/Reviewed/", root: rootBytes, report: initial).unwrap()
+    try draft.useRefinement(finalMove, root: rootBytes, report: initial)
     try checkTree("After editing the simulation")
     try check(!files.fileExists(atPath: journal.path), "A draft edit must stay out of the journal.")
 
@@ -350,15 +379,15 @@ func editedHandoff() throws {
               && !projection.moves.contains { $0.source == [scanName] }
               && !projection.tags.contains { $0.source == [scanName] },
               "Keep in place should survive language refinement.")
-    try check(projection.messages.contains(where: { $0.contains("Working draft.docx") && $0.contains(draftName) }),
+    try check(projection.messages.contains(where: { $0.contains(languagePath.joined(separator: "/")) && $0.contains(draftName) }),
               "A new conflicting suggestion must show both paths.")
     let proposed = try projection.moves.first(where: { $0.source == [draftName] }).unwrap()
     let request = CleaningDestinationRequest(moves: [.init(id: proposed.id, destination: proposed.destination)], folders: [emptyFolder])
     try input.fileHandleForWriting.write(contentsOf: request.message())
     let reviewed = try read(CleaningDestinationPreview.self)
     try check(reviewed.proposedMoves.map(\.source) == [[draftName]]
-              && reviewed.proposedMoves.map(\.destination) == [editedPath]
-              && reviewed.proposedMoves.flatMap(\.creates) == [["Acme"], newFolder]
+              && reviewed.proposedMoves.map(\.destination) == [languagePath]
+              && reviewed.proposedMoves.flatMap(\.creates) == [["Acme"], newFolder, languageFolder]
               && reviewed.proposedFolders == [["Reference"], emptyFolder],
               "Approval must describe the exact move, its required folders, and only the selected standalone folder tree.")
     try checkTree("Before approval")
@@ -369,7 +398,7 @@ func editedHandoff() throws {
     waitFor { completion != nil }
     try check(try completion?.get() != nil, "Approval did not complete.")
     let applied = batch.steps.compactMap(\.action.move)
-    try check(batch.steps.count == 5
+    try check(batch.steps.count == 6
               && applied.map(\.source) == reviewed.proposedMoves.map(\.source)
               && applied.map(\.destination) == reviewed.proposedMoves.map(\.destination)
               && batch.steps.compactMap(\.action.create).map(\.path) == reviewed.proposedFolders + reviewed.proposedMoves.flatMap(\.creates)
