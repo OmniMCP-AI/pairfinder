@@ -52,3 +52,15 @@ showing the suggestion. A missing or replaced folder leaves the generic **Review
 action available. **Dismiss Suggestion** persists across relaunch. Review always asks you to
 choose a folder and uses that selection for the scan. Turn the setting off or clear history
 to forget the suggestion.
+
+Open **Cleanup Advice** from the Spring Cleaning preview launched by **Review a Folder** or
+**Review Folder Growth**. A completed Disk Usage comparison shows the folder's measured growth
+when available. **Verify Exact Duplicates** checks file contents within the same reviewed scope.
+You can remember which paths to keep or dismiss those suggestions. Use **Forget Choices for
+This Folder** to reset them.
+
+Select candidates and choose **Measure Free Space Baseline** to record a reading alongside their
+estimated logical size. After you act, return to Free Space and use **Measure After Cleanup**.
+The comparison uses volume readings, which include unrelated activity. Choose the same-volume
+Recovery option when applicable to show that those file contents still occupy space on the source
+volume.

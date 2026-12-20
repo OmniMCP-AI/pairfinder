@@ -82,6 +82,7 @@ pub struct ReviewEntry {
     pub status: Status,
     pub directory: bool,
     pub size: Option<u64>,
+    pub cleanup_eligible: bool,
     pub reason: &'static str,
     pub proposed: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -225,6 +226,7 @@ fn scan(
             status: Status::Unchecked,
             directory: false,
             size: None,
+            cleanup_eligible: false,
             reason: "The filename cannot be represented as UTF-8.",
             proposed: None,
             preview_stamp: None,
@@ -244,6 +246,12 @@ fn scan(
                     } else if kind == FileType::RegularFile {
                         entry.status = Status::Uncertain;
                         entry.size = u64::try_from(stat.st_size).ok();
+                        entry.cleanup_eligible = stat.st_nlink == 1;
+                        #[cfg(target_os = "macos")]
+                        {
+                            entry.cleanup_eligible &=
+                                !crate::cleaning_plan::has_protected_flags(&stat);
+                        }
                         entry.preview_stamp = Some(PreviewStamp::from_stat(&stat));
                         entry.reason =
                             "The filename alone does not establish the role of this file.";

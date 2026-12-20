@@ -25,6 +25,13 @@ final class SpaceModel: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var error: String?
     @Published private var baselines: [String: LocalSpaceVolume.Counters] = [:]
+    struct CleanupMeasurement {
+        let folder: String
+        let candidateBytes: UInt64
+        var comparison: CleanupSpaceComparison?
+    }
+
+    @Published private(set) var cleanupMeasurements: [String: CleanupMeasurement] = [:]
     private static let selectionKey = "PairFinder.freeSpaceVolumes"
     private let queue = DispatchQueue(label: "pairfinder.space")
     private var timer: Timer?
@@ -88,6 +95,10 @@ final class SpaceModel: ObservableObject {
     var canAdd: Bool { selections.count < 31 }
     var hasBaseline: Bool { selectedID.flatMap { baselines[$0] } != nil }
 
+    var selectedCleanupMeasurement: CleanupMeasurement? {
+        selectedID.flatMap { cleanupMeasurements[$0] }
+    }
+
     var measuredChange: String? {
         guard let volume = selected, let reading = volume.reading, let baseline = baselines[volume.id] else { return nil }
         guard reading.free != baseline.free else { return "No measured change in free space." }
@@ -106,6 +117,17 @@ final class SpaceModel: ObservableObject {
     func action(_ action: String, value: UInt64? = nil) { perform(action: action, value: value) }
     func measureBaseline() { perform(measuring: selectedID) }
 
+    func measureCleanupBaseline(volume: String, folder: String, candidateBytes: UInt64) {
+        guard !busy, candidateBytes > 0, volumes.contains(where: { $0.id == volume && $0.reading != nil }) else { return }
+        perform(measuring: volume, selecting: volume,
+                cleanup: CleanupMeasurement(folder: folder, candidateBytes: candidateBytes))
+    }
+
+    func compareCleanup(sameVolumeRecovery: Bool) {
+        guard let id = selectedID, cleanupMeasurements[id] != nil else { return }
+        perform(comparing: (id, sameVolumeRecovery))
+    }
+
     func add(_ volume: LocalSpaceVolume) {
         guard !busy, canAdd else { return }
         selections[volume.id] = volume.name
@@ -116,6 +138,7 @@ final class SpaceModel: ObservableObject {
         guard !busy else { return }
         selections.removeValue(forKey: id)
         baselines.removeValue(forKey: id)
+        cleanupMeasurements.removeValue(forKey: id)
         sample()
     }
 
@@ -127,7 +150,10 @@ final class SpaceModel: ObservableObject {
         action("reserve", value: UInt64(value * 1_000_000_000))
     }
 
-    private func perform(action: String? = nil, value: UInt64? = nil, measuring: String? = nil, selecting: String? = nil) {
+    private func perform(
+        action: String? = nil, value: UInt64? = nil, measuring: String? = nil, selecting: String? = nil,
+        cleanup: CleanupMeasurement? = nil, comparing: (id: String, sameVolumeRecovery: Bool)? = nil
+    ) {
         if busy {
             if action == nil { samplePending = true }
             return
@@ -171,7 +197,22 @@ final class SpaceModel: ObservableObject {
                     self.baselines = self.baselines.filter { id, baseline in
                         !reset.contains(id) && volumes.first { $0.id == id }?.reading?.capacity == baseline.capacity
                     }
-                    if let measuring { self.baselines[measuring] = volumes.first { $0.id == measuring }?.reading }
+                    if let measuring {
+                        let reading = volumes.first { $0.id == measuring }?.reading
+                        self.baselines[measuring] = reading
+                        self.cleanupMeasurements[measuring] = reading == nil ? nil : cleanup
+                    }
+                    self.cleanupMeasurements = self.cleanupMeasurements.filter { self.baselines[$0.key] != nil }
+                    if let comparing, let before = self.baselines[comparing.id],
+                       let after = volumes.first(where: { $0.id == comparing.id })?.reading,
+                       let measurement = self.cleanupMeasurements[comparing.id] {
+                        self.cleanupMeasurements[comparing.id]?.comparison = CleanupSpaceComparison(
+                            estimate: measurement.candidateBytes,
+                            before: .init(volume: comparing.id, capacity: before.capacity, free: before.free),
+                            after: .init(volume: comparing.id, capacity: after.capacity, free: after.free),
+                            sameVolumeRecovery: comparing.sameVolumeRecovery
+                        )
+                    }
                     if let selecting { self.selectedID = selecting }
                     if self.selected == nil { self.selectedID = startup.id }
                     self.finish()
@@ -181,6 +222,7 @@ final class SpaceModel: ObservableObject {
                     self.error = "Monitor unavailable. \(error.localizedDescription)"
                     self.unmountedPaths.formUnion(unmountedPaths)
                     self.baselines.removeAll()
+                    self.cleanupMeasurements.removeAll()
                     self.volumes = self.volumes.map { volume in
                         Volume(id: volume.id, name: volume.name, startup: volume.startup, reading: nil,
                                warning: false, message: "Volume reading unavailable.")
@@ -315,7 +357,9 @@ struct FreeSpaceView: View {
                     Button("Dismiss Suggestion") { dismissedReview = source.path }
                 }
             }
-            if let change = model.measuredChange, !model.busy {
+            if let measurement = model.selectedCleanupMeasurement {
+                cleanupComparison(measurement)
+            } else if let change = model.measuredChange, !model.busy {
                 Text(change).textSelection(.enabled)
                 Text("Moving files into Recovery on the same volume keeps them on that volume.")
                     .foregroundStyle(.secondary)
@@ -329,7 +373,7 @@ struct FreeSpaceView: View {
             if let reviewError { Text(reviewError).foregroundStyle(.secondary).textSelection(.enabled) }
         }.padding().frame(minWidth: 520, minHeight: 160)
         .sheet(item: $reviewFolder) { request in
-            SpringCleaningSheet(request: request, worker: cleaningWorker, onChange: {
+            SpringCleaningSheet(request: request, worker: cleaningWorker, space: model, onChange: {
                 model.sample()
             }, onReview: {
                 if rememberReview, let chosenReview, let stored = try? JSONEncoder().encode(chosenReview) {
@@ -348,6 +392,29 @@ struct FreeSpaceView: View {
         .onAppear { UserDefaults.standard.removeObject(forKey: "PairFinder.lastFreeSpaceReview") }
         .onChange(of: rememberReview) { enabled in
             if !enabled { clearReviewHistory() }
+        }
+    }
+
+    private func cleanupComparison(_ measurement: SpaceModel.CleanupMeasurement) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Cleanup baseline for \(measurement.folder)").lineLimit(1).truncationMode(.middle)
+            Text("Estimated candidate size: \(cleanupSize(measurement.candidateBytes)) logical")
+            if let comparison = measurement.comparison, !model.busy {
+                switch comparison.measured {
+                case .more(let bytes): Text("Measured \(cleanupSize(bytes)) more free since the baseline.")
+                case .less(let bytes): Text("Measured \(cleanupSize(bytes)) less free since the baseline.")
+                case .unchanged: Text("Measured no change in free space since the baseline.")
+                }
+                if comparison.retainedInRecovery {
+                    Text("The file contents stayed on this volume after the Recovery move, reclaiming 0 bytes of their space.")
+                }
+                Text("The reading includes all volume activity. Allocation, clones and snapshots can affect the result.")
+                    .foregroundStyle(.secondary)
+            }
+            Menu("Measure After Cleanup") {
+                Button("After external archival or another change") { model.compareCleanup(sameVolumeRecovery: false) }
+                Button("After moving to Recovery on this volume") { model.compareCleanup(sameVolumeRecovery: true) }
+            }.disabled(model.busy || model.selected?.reading == nil)
         }
     }
 

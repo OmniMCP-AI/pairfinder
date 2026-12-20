@@ -598,9 +598,19 @@ fn checked_tag_state(stat: &fs::Stat) -> io::Result<FileState> {
     if stat.st_nlink != 1 {
         return Err(failure("Multiple hard links refer to this file."));
     }
+    if has_protected_flags(stat) {
+        return Err(failure(
+            "The file is protected, locked or needs to be downloaded.",
+        ));
+    }
+    Ok(state)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn has_protected_flags(stat: &fs::Stat) -> bool {
     const SF_RESTRICTED: u32 = 0x0008_0000;
     const SF_DATALESS: u32 = 0x4000_0000;
-    if stat.st_flags
+    stat.st_flags
         & (libc::UF_IMMUTABLE
             | libc::SF_IMMUTABLE
             | libc::UF_APPEND
@@ -608,12 +618,6 @@ fn checked_tag_state(stat: &fs::Stat) -> io::Result<FileState> {
             | SF_RESTRICTED
             | SF_DATALESS)
         != 0
-    {
-        return Err(failure(
-            "The file is protected, locked or needs to be downloaded.",
-        ));
-    }
-    Ok(state)
 }
 
 #[cfg(target_os = "macos")]

@@ -8,6 +8,7 @@ struct CleaningReport: Decodable {
         let status: Status
         let directory: Bool
         let size: Int64?
+        let cleanupEligible: Bool?
         let reason: String
         let proposed: [String]?
         fileprivate let previewStamp: CleaningPreviewSource.Stamp?
@@ -45,7 +46,7 @@ struct CleaningReport: Decodable {
     let purposeEvidence: [[String]]
     let purposeError: String?
     let plan: CleaningPlan?
-    private let rootIdentity: CleaningPreviewSource.RootIdentity?
+    let rootIdentity: CleaningPreviewSource.RootIdentity?
 
     func previewSource(root: Data, entryAt index: Int) -> CleaningPreviewSource? {
         guard let rootIdentity, entries.indices.contains(index) else { return nil }

@@ -124,3 +124,35 @@ fn continues_to_report_verified_groups_when_a_deep_subtree_is_skipped() {
     assert_eq!(report.verified_bytes, 4);
     assert_eq!(report.groups[0].paths.len(), 2);
 }
+
+#[test]
+fn scoped_review_verifies_only_included_files_in_the_reviewed_folder() {
+    use pairfinder_core::exact_duplicates::find_review_duplicates;
+    use std::os::unix::fs::MetadataExt;
+
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path().canonicalize().unwrap();
+    fs::create_dir(root.join("nested")).unwrap();
+    fs::write(root.join("original"), b"same").unwrap();
+    fs::write(root.join("nested/copy"), b"same").unwrap();
+    fs::write(root.join("excluded"), b"same").unwrap();
+    let metadata = fs::metadata(&root).unwrap();
+    let identity = (metadata.dev(), metadata.ino());
+    let selected = [PathBuf::from("original"), PathBuf::from("nested/copy")];
+    let cancel = AtomicBool::new(false);
+
+    let report = find_review_duplicates(&root, &cancel, identity, &selected);
+    assert!(report.complete);
+    assert_eq!(report.verified_bytes, 4);
+    let mut verified_paths = report.groups[0].paths.clone();
+    verified_paths.sort();
+    assert_eq!(
+        verified_paths,
+        [PathBuf::from("nested/copy"), PathBuf::from("original")]
+    );
+    assert_eq!(fs::read(root.join("excluded")).unwrap(), b"same");
+
+    let replaced = find_review_duplicates(&root, &cancel, (identity.0, 0), &selected);
+    assert!(!replaced.complete);
+    assert!(replaced.groups.is_empty());
+}

@@ -6,6 +6,8 @@ import SwiftUI
 struct SpringCleaningSheet: View {
     let request: SpringCleaningRequest
     let worker: ListingWorker
+    var space: SpaceModel? = nil
+    var folderGrowth: CleanupFolderGrowth? = nil
     var onChange: () -> Void = {}
     var onReview: () -> Void = {}
 
@@ -24,6 +26,7 @@ struct SpringCleaningSheet: View {
     @State private var savedGrouping: SpringCleaningPreferences.Preference?
     @State private var groupingOffer: DraftGrouping?
     @State private var groupingPreferencesOpen = false
+    @State private var cleanupAdviceOpen = false
     @State private var folderApproved = false
     @State private var exportMessage: String?
     @State private var editingPurpose = false
@@ -133,6 +136,10 @@ struct SpringCleaningSheet: View {
                     Button("Draft Grouping Preferences…") { groupingPreferencesOpen = true }
                         .disabled(batchRunning || loading)
                 }
+                if space != nil, request.skill == nil {
+                    Button("Cleanup Advice…") { cleanupAdviceOpen = true }
+                        .disabled(batchRunning || loading || adviceReport == nil)
+                }
                 Spacer()
                 Button(previewOpen ? "Hide Preview" : "Preview") {
                     previewedEntry = previewOpen ? nil : selected
@@ -168,6 +175,13 @@ struct SpringCleaningSheet: View {
                 apply: { selection in apply(review, selection: selection) }
             )
         }
+        .sheet(isPresented: $cleanupAdviceOpen) {
+            if let space, let report = adviceReport, let identity = report.rootIdentity, let scope = preferenceScope {
+                CleanupAdviceSheet(root: request.root, folder: String(decoding: scope, as: UTF8.self),
+                                   identity: identity, entries: adviceEntries(report), limited: report.limited,
+                                   growth: matchingGrowth(identity), space: space)
+            }
+        }
         .sheet(isPresented: $historyOpen) {
             CleaningHistorySheet(onChange: onChange)
         }
@@ -178,6 +192,28 @@ struct SpringCleaningSheet: View {
             if let folder = request.folder, let suggested = report?.suggestedPurpose {
                 PurposeSheet(folder: folder, suggestedPurpose: suggested)
             }
+        }
+    }
+
+    private var adviceReport: CleaningReport? {
+        guard let report, report.rootIdentity != nil, preferenceScope != nil,
+              let plan = report.plan, plan.unavailable == nil else { return nil }
+        return report
+    }
+
+    private func matchingGrowth(_ identity: CleaningPreviewSource.RootIdentity) -> DiskUsageHistory.Change? {
+        guard let folderGrowth, folderGrowth.device == identity.device, folderGrowth.inode == identity.inode,
+              folderGrowth.revision == DiskUsageHistory.shared.revision else { return nil }
+        return folderGrowth.change
+    }
+
+    private func adviceEntries(_ report: CleaningReport) -> [CleaningReport.Entry] {
+        let skipped = Set((report.plan?.skipped ?? []).map { CleanupAdvice.pathID($0.source) })
+        return report.entries.filter { entry in
+            guard entry.cleanupEligible == true, [.preserve, .archiveCandidate, .uncertain].contains(entry.status),
+                  !entry.path.contains(where: { $0.hasPrefix(".") || $0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) }),
+                  !skipped.contains(CleanupAdvice.pathID(entry.path)) else { return false }
+            return !keptInPlace.contains(entry.pathBytes)
         }
     }
 

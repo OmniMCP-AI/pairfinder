@@ -29,7 +29,11 @@ struct LocalSpaceVolume: Identifiable {
     }
 
     static func contains(_ folder: String, id: String) -> Bool {
-        Self(url: URL(fileURLWithPath: folder, isDirectory: true))?.id == id
+        Self.id(containing: folder) == id
+    }
+
+    static func id(containing folder: String) -> String? {
+        Self(url: URL(fileURLWithPath: folder, isDirectory: true))?.id
     }
 
     func counters() -> Counters? {

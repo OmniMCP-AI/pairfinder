@@ -1,6 +1,7 @@
 //! Read-only discovery of byte-identical files in a local directory tree.
 
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -64,13 +65,45 @@ pub fn display_relative_path(path: &Path) -> String {
 }
 
 pub fn find_exact_duplicates(root: impl AsRef<Path>, cancel: &AtomicBool) -> DuplicateReport {
+    find_duplicates(root.as_ref(), cancel, None)
+}
+
+/// Compare only files included in a preview of the same local folder.
+pub fn find_review_duplicates(
+    root: impl AsRef<Path>,
+    cancel: &AtomicBool,
+    identity: (u64, u64),
+    files: &[PathBuf],
+) -> DuplicateReport {
+    let paths = ReviewPaths {
+        identity,
+        directories: files
+            .iter()
+            .flat_map(|file| file.ancestors().skip(1))
+            .collect(),
+        files: files.iter().map(PathBuf::as_path).collect(),
+    };
+    find_duplicates(root.as_ref(), cancel, Some(paths))
+}
+
+struct ReviewPaths<'a> {
+    identity: (u64, u64),
+    directories: BTreeSet<&'a Path>,
+    files: BTreeSet<&'a Path>,
+}
+
+fn find_duplicates(
+    root: &Path,
+    cancel: &AtomicBool,
+    review: Option<ReviewPaths<'_>>,
+) -> DuplicateReport {
     let mut report = DuplicateReport::default();
     if !cancel.load(Ordering::Relaxed) {
         #[cfg(unix)]
-        platform::scan(root.as_ref(), cancel, &mut report);
+        platform::scan(root, cancel, review, &mut report);
         #[cfg(not(unix))]
         {
-            let _ = root;
+            let _ = (root, review);
             report.skipped.unavailable = 1;
             report.errors.push(ScanError {
                 path: PathBuf::new(),
@@ -129,6 +162,7 @@ mod platform {
     struct Scanner<'a> {
         root: OwnedFd,
         root_stat: Stat,
+        review: Option<ReviewPaths<'a>>,
         scope: ScanScope<'a>,
         read_limit: &'static str,
         entry_limit: &'static str,
@@ -137,7 +171,12 @@ mod platform {
         read_limit_reached: bool,
     }
 
-    pub fn scan(root: &Path, cancel: &AtomicBool, report: &mut DuplicateReport) {
+    pub fn scan(
+        root: &Path,
+        cancel: &AtomicBool,
+        review: Option<ReviewPaths<'_>>,
+        report: &mut DuplicateReport,
+    ) {
         let root = match open_root(root) {
             Ok(root) => root,
             Err(error) => {
@@ -147,6 +186,7 @@ mod platform {
         };
         if let Err(error) = scan_directory(
             root,
+            review,
             ScanScope {
                 cancelled: &|| cancel.load(Ordering::Relaxed),
                 directory_check: None,
@@ -168,6 +208,7 @@ mod platform {
         let cancelled = scope.cancelled;
         scan_directory(
             root,
+            None,
             scope,
             256 * 1024 * 1024,
             "content read limit (256 MiB)",
@@ -180,6 +221,7 @@ mod platform {
 
     fn scan_directory(
         root: OwnedFd,
+        review: Option<ReviewPaths<'_>>,
         scope: ScanScope<'_>,
         bytes_left: u64,
         read_limit: &'static str,
@@ -188,9 +230,15 @@ mod platform {
     ) -> io::Result<()> {
         let root_stat = fs::fstat(&root)?;
         scope.check_directory(Path::new(""), &root_stat)?;
+        if review.as_ref().is_some_and(|paths| {
+            paths.identity != (root_stat.st_dev as u64, root_stat.st_ino as u64)
+        }) {
+            return Err(changed());
+        }
         let mut scanner = Scanner {
             root,
             root_stat,
+            review,
             scope,
             report,
             bytes_left,
@@ -302,6 +350,12 @@ mod platform {
                 }
                 self.report.entries_scanned += 1;
                 let path = parent.join(&name);
+                if self.review.as_ref().is_some_and(|paths| {
+                    !paths.files.contains(path.as_path())
+                        && !paths.directories.contains(path.as_path())
+                }) {
+                    continue;
+                }
                 let result = self.visit(&dir, &name, &path, depth, sizes);
                 if let Err(error) = result {
                     record_error(self.report, &path, error);
@@ -322,7 +376,22 @@ mod platform {
                 self.report.skipped.other_volumes += 1;
                 return Ok(());
             }
-            match FileType::from_raw_mode(stat.st_mode) {
+            let kind = FileType::from_raw_mode(stat.st_mode);
+            if let Some(review) = &self.review {
+                let allowed = if kind == FileType::Directory {
+                    review.directories.contains(path)
+                } else {
+                    review.files.contains(path)
+                };
+                if !allowed {
+                    return Err(changed());
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if self.review.is_some() && crate::cleaning_plan::has_protected_flags(&stat) {
+                return Err(changed());
+            }
+            match kind {
                 FileType::Directory if depth == self.scope.max_depth => {
                     self.report.skipped.depth_limit += 1
                 }

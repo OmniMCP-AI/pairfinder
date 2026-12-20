@@ -16,6 +16,10 @@ public struct DiskUsageSummary: Decodable {
     public let status: Status
     public let totals: DiskUsageTotals
     fileprivate let localRoot: LocalRoot?
+
+    public var localIdentity: (device: UInt64, inode: UInt64)? {
+        localRoot.map { ($0.device, $0.inode) }
+    }
 }
 
 fileprivate struct LocalRoot: Codable, Equatable {
