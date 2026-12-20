@@ -868,6 +868,32 @@ and the accessibility check.
 | 2 | 1.040 s | 1.196 s | 1.204 s | 1.527 s |
 | 3 | 1.260 s | 1.402 s | 1.415 s | 1.901 s |
 
+On 2026-12-21, the native adapter switched to using the file type reported by
+directory enumeration when available. It still looks up symlink targets to
+identify browsable folders. On the same M4 Mac mini and internal APFS SSD, the
+optimized adapter completed the 100,000-file benchmark in 0.344, 0.084 and
+0.082 seconds. The prior adapter recorded 0.713, 0.408 and 0.407 seconds in a
+separate run. Each run used three processes and a freshly populated,
+cache-warm fixture. First output arrived at 0.262, 0.004 and 0.005 seconds with
+the updated adapter and at 0.272, 0.007 and 0.008 seconds with the prior adapter.
+
+The optimized app with single-folder launch routing fixed used three cold
+processes and the same freshly populated, cache-warm APFS fixture. The probe
+timed a background Launch Services folder-open request through accessibility
+with window restoration disabled and a disposable home directory. Each trial
+opened one browser. The probe moved its scrollbar and confirmed that the first
+visible filename changed. A subsequent warm one-folder request added one
+browser, and a warm two-folder request added one comparison window.
+
+| Trial | First accessible window | First visible file | Scroll confirmed | All 100,000 rows |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 0.926 s | 1.026 s | 1.064 s | 1.646 s |
+| 2 | 0.715 s | 0.856 s | 0.915 s | 1.560 s |
+| 3 | 0.615 s | 0.785 s | 0.816 s | 1.073 s |
+
+All three trials met the 1.5-second launch target. Two met the one-second
+end-to-end scroll target.
+
 ### Stalled SMB check
 
 On the same Mac, the left pane browsed a real read-only SMB2 share mounted

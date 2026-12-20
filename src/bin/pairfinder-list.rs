@@ -54,24 +54,28 @@ fn list_native(path: &OsStr) -> io::Result<()> {
     let mut count = 0usize;
     let mut metadata_failures = 0usize;
     let mut first_failure = None;
-    let listing = pairfinder_core::visit_directory(path, |entry| {
-        let directory = entry.metadata.and_then(|metadata| match metadata.kind {
-            pairfinder_core::EntryKind::Directory => Ok(true),
-            pairfinder_core::EntryKind::Symlink => {
-                std::fs::metadata(&entry.path).map(|target| target.is_dir())
+    let listing = std::fs::read_dir(path)?.try_for_each(|entry| {
+        let entry = entry?;
+        let path = entry.path();
+        // Use the type reported by directory enumeration when available. Only
+        // symlinks need a separate lookup to decide whether they can be opened as folders.
+        let directory = entry.file_type().and_then(|kind| {
+            if kind.is_symlink() {
+                std::fs::metadata(&path).map(|target| target.is_dir())
+            } else {
+                Ok(kind.is_dir())
             }
-            _ => Ok(false),
         });
         let directory = match directory {
             Ok(directory) => directory,
             Err(error) => {
                 metadata_failures += 1;
-                first_failure.get_or_insert_with(|| (entry.path.clone(), error));
+                first_failure.get_or_insert_with(|| (path.clone(), error));
                 false
             }
         };
         out.write_all(if directory { b"d" } else { b"f" })?;
-        out.write_all(entry.path.as_os_str().as_bytes())?;
+        out.write_all(path.as_os_str().as_bytes())?;
         out.write_all(&[0])?;
         count += 1;
         if count == 1 || count % 128 == 0 {
