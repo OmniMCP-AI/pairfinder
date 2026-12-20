@@ -301,6 +301,7 @@ private struct ShellView: View {
     @State private var textDiffRequest: TextDiffRequest?
     @State private var textDiffWorker = ListingWorker()
     @StateObject private var imageOverlay = ImageOverlayModel()
+    @State private var photoVariantReview: PhotoVariantReviewRequest?
     @State private var openWithItem: Item?
     @State private var zipItem: Item?
     @State private var videoItem: Item?
@@ -476,6 +477,9 @@ private struct ShellView: View {
                 right.reload()
                 space.sample()
             }
+        }
+        .sheet(item: $photoVariantReview) { request in
+            PhotoVariantReviewSheet(request: request)
         }
         .sheet(item: $duplicateRequest) { request in
             ExactDuplicatesSheet(request: request)
@@ -859,6 +863,11 @@ private struct ShellView: View {
                         menu.addAction("Convert Text to RTF…") { conversionItem = item }
                     }
                 }
+            }
+        }
+        if selected.count > 1, !selected.contains(where: \.directory), model.smbHost == nil {
+            menu.addAction("Review Photo Variants…") {
+                photoVariantReview = PhotoVariantReviewRequest(files: selected.map(\.fileURL))
             }
         }
         menu.addAction("Finder Tags…") {

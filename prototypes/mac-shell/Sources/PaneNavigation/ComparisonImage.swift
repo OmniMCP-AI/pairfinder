@@ -8,11 +8,14 @@ public struct ComparisonImage: Sendable {
     public let image: CGImage
     public let width: Int
     public let height: Int
+    public let contentType: UTType
 
     /// Compare only the decoded previews. Smaller distances mean more similar visual features.
     public func visualDistance(to other: Self) throws -> Float {
-        let left = try featurePrint()
-        let right = try other.featurePrint()
+        try Self.visualDistance(featurePrint(), other.featurePrint())
+    }
+
+    static func visualDistance(_ left: VNFeaturePrintObservation, _ right: VNFeaturePrintObservation) throws -> Float {
         var distance: Float = 0
         try left.computeDistance(&distance, to: right)
         guard distance.isFinite, distance >= 0 else {
@@ -21,7 +24,7 @@ public struct ComparisonImage: Sendable {
         return distance
     }
 
-    private func featurePrint() throws -> VNFeaturePrintObservation {
+    func featurePrint() throws -> VNFeaturePrintObservation {
         let request = VNGenerateImageFeaturePrintRequest()
         request.revision = VNGenerateImageFeaturePrintRequestRevision1
         request.imageCropAndScaleOption = .scaleFit
@@ -33,6 +36,11 @@ public struct ComparisonImage: Sendable {
     }
 
     public static func load(_ url: URL) throws -> Self {
+        try load(url, thumbnailLimit: 1_600)
+    }
+
+    static func load(_ url: URL, thumbnailLimit: Int) throws -> Self {
+        try Task.checkCancellation()
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else {
             throw ImageLoadError.reason("Select a regular image file.")
@@ -45,6 +53,7 @@ public struct ComparisonImage: Sendable {
         defer { try? handle.close() }
         var bytes = Data()
         while bytes.count <= limit {
+            try Task.checkCancellation()
             let next = try handle.read(upToCount: min(64 * 1024, limit + 1 - bytes.count))
             guard let next, !next.isEmpty else { break }
             bytes.append(next)
@@ -55,7 +64,7 @@ public struct ComparisonImage: Sendable {
         let settings = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(bytes as CFData, settings),
               let kind = CGImageSourceGetType(source),
-              UTType(kind as String)?.conforms(to: .image) == true,
+              let contentType = UTType(kind as String), contentType.conforms(to: .image),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, settings) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
@@ -65,15 +74,19 @@ public struct ComparisonImage: Sendable {
         guard width <= 80_000_000 / height else {
             throw ImageLoadError.reason("Choose an image smaller than 80 megapixels.")
         }
+        try Task.checkCancellation()
         let options = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: 1_600,
+            kCGImageSourceThumbnailMaxPixelSize: thumbnailLimit,
             kCGImageSourceCreateThumbnailWithTransform: true,
         ] as CFDictionary
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
             throw ImageLoadError.reason("The image could not be decoded. Try exporting it as PNG.")
         }
-        return Self(image: image, width: width, height: height)
+        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+        let rotated = (5...8).contains(orientation)
+        return Self(image: image, width: rotated ? height : width,
+                    height: rotated ? width : height, contentType: contentType)
     }
 }
 
