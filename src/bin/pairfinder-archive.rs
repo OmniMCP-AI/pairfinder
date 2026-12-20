@@ -1,0 +1,107 @@
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod local_destination;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn main() {
+    use pairfinder_core::{archive, CollisionPolicy};
+    use std::ffi::OsString;
+    use std::io::{self, Write};
+    use std::path::{Path, PathBuf};
+
+    const USAGE: &str = "Usage:
+  pairfinder-archive preview SOURCE_FOLDER ARCHIVE_FOLDER CATALOG_FOLDER NAME...
+  pairfinder-archive create SOURCE_FOLDER ARCHIVE_FOLDER CATALOG_FOLDER APPROVAL NAME...
+  pairfinder-archive search CATALOG_FOLDER QUERY
+  pairfinder-archive restore CATALOG_FOLDER VERSION ITEM DESTINATION_FOLDER NAME skip|keep-both
+
+Folder paths must be absolute and already exist. Select immediate children of SOURCE_FOLDER.
+Copy the approval string from the reviewed preview. Choose a local catalog folder that stays
+available when the archive is disconnected. Restore ITEM is a relative path from search results.";
+
+    fn writable(path: &OsString) -> io::Result<PathBuf> {
+        let canonical = Path::new(path).canonicalize()?;
+        local_destination::mutable_path(&canonical)
+    }
+
+    fn selection(names: &[OsString]) -> Vec<PathBuf> {
+        names.iter().map(PathBuf::from).collect()
+    }
+
+    fn string(value: &OsString) -> io::Result<&str> {
+        value
+            .to_str()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Expected UTF-8."))
+    }
+
+    fn run(args: &[OsString]) -> io::Result<serde_json::Value> {
+        Ok(match args {
+            [action, source, destination, catalog, names @ ..] if action == "preview" => {
+                writable(destination)?;
+                writable(catalog)?;
+                serde_json::to_value(archive::preview(
+                    Path::new(source),
+                    Path::new(destination),
+                    Path::new(catalog),
+                    &selection(names),
+                )?)?
+            }
+            [action, source, destination, catalog, approval, names @ ..] if action == "create" => {
+                writable(destination)?;
+                writable(catalog)?;
+                serde_json::to_value(archive::create(
+                    Path::new(source),
+                    Path::new(destination),
+                    Path::new(catalog),
+                    string(approval)?,
+                    &selection(names),
+                )?)?
+            }
+            [action, catalog, query] if action == "search" => {
+                serde_json::to_value(archive::search(Path::new(catalog), string(query)?)?)?
+            }
+            [action, catalog, id, item, destination, name, conflict] if action == "restore" => {
+                writable(destination)?;
+                let policy = match string(conflict)? {
+                    "skip" => CollisionPolicy::Skip,
+                    "keep-both" => CollisionPolicy::KeepBoth,
+                    _ => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "Choose skip or keep-both.",
+                        ))
+                    }
+                };
+                serde_json::to_value(archive::restore(
+                    Path::new(catalog),
+                    string(id)?,
+                    Path::new(item),
+                    Path::new(destination),
+                    Path::new(name),
+                    policy,
+                )?)?
+            }
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
+        })
+    }
+
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args == ["--help"] {
+        println!("{USAGE}");
+        return;
+    }
+    let result = run(&args).and_then(|report| {
+        let mut output = io::stdout().lock();
+        serde_json::to_writer(&mut output, &report)?;
+        writeln!(output)
+    });
+    if let Err(error) = result {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn main() {
+    eprintln!("Cold Storage requires macOS or Linux.");
+    std::process::exit(1);
+}

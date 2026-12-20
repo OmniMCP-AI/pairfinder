@@ -1,0 +1,294 @@
+#![cfg(any(target_os = "macos", target_os = "linux"))]
+
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use tempfile::TempDir;
+
+struct Fixture {
+    _root: TempDir,
+    source: PathBuf,
+    archive: PathBuf,
+    catalog: PathBuf,
+    restore: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let archive = root.path().join("archive");
+        let catalog = root.path().join("catalog");
+        let restore = root.path().join("restore");
+        for dir in [&source, &archive, &catalog, &restore] {
+            fs::create_dir(dir).unwrap();
+        }
+        fs::create_dir_all(source.join("Project/empty")).unwrap();
+        fs::write(source.join("Project/agreement.txt"), b"signed agreement\n").unwrap();
+        fs::write(source.join("draft.txt"), b"draft\n").unwrap();
+        fs::write(source.join("ignore.txt"), b"outside selection\n").unwrap();
+        Self {
+            _root: root,
+            source,
+            archive,
+            catalog,
+            restore,
+        }
+    }
+
+    fn plan(&self, action: &str) -> Command {
+        let mut command = cli(action);
+        command.args([&self.source, &self.archive, &self.catalog]);
+        command
+    }
+
+    fn preview(&self) -> Value {
+        json(
+            self.plan("preview")
+                .args(["Project", "draft.txt"])
+                .output()
+                .unwrap(),
+        )
+    }
+
+    fn archive(&self, preview: &Value) -> Value {
+        json(
+            self.plan("create")
+                .arg(preview["approval"].as_str().unwrap())
+                .args(["Project", "draft.txt"])
+                .output()
+                .unwrap(),
+        )
+    }
+}
+
+fn cli(action: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pairfinder-archive"));
+    command.arg(action);
+    command
+}
+
+fn json(output: Output) -> Value {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn previews_the_selected_tree_then_creates_a_new_verified_version() {
+    let f = Fixture::new();
+    let preview = f.preview();
+    assert_eq!(
+        preview["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["path"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "Project",
+            "Project/agreement.txt",
+            "Project/empty",
+            "draft.txt"
+        ]
+    );
+    assert_eq!(fs::read_dir(&f.archive).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&f.catalog).unwrap().count(), 0);
+
+    let first = f.archive(&preview);
+    let package = Path::new(first["package"].as_str().unwrap());
+    assert_eq!(
+        fs::read(package.join("files/Project/agreement.txt")).unwrap(),
+        b"signed agreement\n"
+    );
+    assert!(package.join("files/Project/empty").is_dir());
+    assert!(!package.join("files/ignore.txt").exists());
+    fs::write(f.source.join("draft.txt"), b"next draft\n").unwrap();
+
+    let second = f.archive(&f.preview());
+    assert_ne!(first["id"], second["id"]);
+    assert_eq!(
+        fs::read(package.join("files/draft.txt")).unwrap(),
+        b"draft\n"
+    );
+    assert_eq!(
+        fs::read(f.source.join("draft.txt")).unwrap(),
+        b"next draft\n"
+    );
+}
+
+fn failing(output: Output, message: &str) {
+    assert!(
+        !output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(message), "{stderr}");
+}
+
+fn restore(f: &Fixture, archive: &Value, path: &str, name: &str, policy: &str) -> Output {
+    cli("restore")
+        .arg(&f.catalog)
+        .arg(archive["id"].as_str().unwrap())
+        .arg(path)
+        .arg(&f.restore)
+        .args([name, policy])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn searches_offline_and_restores_files_and_subtrees_without_replacement() {
+    let f = Fixture::new();
+    let archive = f.archive(&f.preview());
+    let offline = f.archive.with_file_name("disconnected");
+    fs::rename(&f.archive, &offline).unwrap();
+
+    let search = json(
+        cli("search")
+            .arg(&f.catalog)
+            .arg("AGREEMENT")
+            .output()
+            .unwrap(),
+    );
+    let matches = search["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0]["id"], archive["id"]);
+    assert_eq!(matches[0]["path"], "Project/agreement.txt");
+    failing(
+        restore(&f, &archive, "Project", "Project", "skip"),
+        "Reconnect the archive",
+    );
+    assert_eq!(fs::read_dir(&f.restore).unwrap().count(), 0);
+
+    fs::rename(offline, &f.archive).unwrap();
+    fs::write(f.restore.join("agreement.txt"), b"newer local agreement").unwrap();
+    let conflict = json(restore(
+        &f,
+        &archive,
+        "Project/agreement.txt",
+        "agreement.txt",
+        "skip",
+    ));
+    assert_eq!(conflict["status"], "conflict");
+    let file = json(restore(
+        &f,
+        &archive,
+        "Project/agreement.txt",
+        "agreement.txt",
+        "keep-both",
+    ));
+    assert_eq!(file["status"], "restored");
+    assert!(file["path"]
+        .as_str()
+        .unwrap()
+        .ends_with("/agreement (2).txt"));
+    assert_eq!(
+        fs::read(f.restore.join("agreement.txt")).unwrap(),
+        b"newer local agreement"
+    );
+    assert_eq!(
+        fs::read(f.restore.join("agreement (2).txt")).unwrap(),
+        b"signed agreement\n"
+    );
+
+    let subtree = json(restore(&f, &archive, "Project", "Project", "skip"));
+    assert_eq!(subtree["status"], "restored");
+    assert_eq!(
+        fs::read(f.restore.join("Project/agreement.txt")).unwrap(),
+        b"signed agreement\n"
+    );
+    assert!(f.restore.join("Project/empty").is_dir());
+}
+
+#[test]
+fn missing_verification_data_and_corrupt_content_fail_closed() {
+    let f = Fixture::new();
+    let archive = f.archive(&f.preview());
+    let package = Path::new(archive["package"].as_str().unwrap());
+    let manifest = package.join("manifest.json");
+    let bytes = fs::read(&manifest).unwrap();
+    fs::remove_file(&manifest).unwrap();
+    failing(
+        restore(&f, &archive, "Project", "Project", "skip"),
+        "Archive verification data unavailable",
+    );
+
+    fs::write(manifest, bytes).unwrap();
+    fs::write(
+        package.join("files/Project/agreement.txt"),
+        b"broken agreement\n",
+    )
+    .unwrap();
+    failing(
+        restore(&f, &archive, "Project", "Project", "skip"),
+        "Content verification failed",
+    );
+    assert_eq!(fs::read_dir(&f.restore).unwrap().count(), 0);
+    assert_eq!(
+        fs::read(f.source.join("Project/agreement.txt")).unwrap(),
+        b"signed agreement\n"
+    );
+    assert_eq!(fs::read(f.source.join("draft.txt")).unwrap(), b"draft\n");
+}
+
+#[test]
+fn changed_content_or_destination_requires_a_new_preview() {
+    let f = Fixture::new();
+    let preview = f.preview();
+    let approval = preview["approval"].as_str().unwrap();
+    fs::write(f.source.join("draft.txt"), b"v2!!!\n").unwrap();
+    failing(
+        f.plan("create")
+            .arg(approval)
+            .args(["Project", "draft.txt"])
+            .output()
+            .unwrap(),
+        "Review a new preview",
+    );
+    assert_eq!(fs::read_dir(&f.archive).unwrap().count(), 0);
+
+    let approval = f.preview();
+    let approval = approval["approval"].as_str().unwrap();
+    fs::rename(&f.archive, f.archive.with_file_name("original disk")).unwrap();
+    fs::create_dir(&f.archive).unwrap();
+    failing(
+        f.plan("create")
+            .arg(approval)
+            .args(["Project", "draft.txt"])
+            .output()
+            .unwrap(),
+        "Review a new preview",
+    );
+    assert_eq!(fs::read_dir(&f.archive).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&f.catalog).unwrap().count(), 0);
+}
+
+#[test]
+fn rejects_overlapping_destinations_and_links() {
+    let f = Fixture::new();
+    let nested = f.source.join("Project/empty");
+    let alias = f.archive.join("alias");
+    std::os::unix::fs::symlink(nested, &alias).unwrap();
+    failing(
+        cli("preview")
+            .arg(&f.source)
+            .arg(alias)
+            .arg(&f.catalog)
+            .arg("Project")
+            .output()
+            .unwrap(),
+        "overlaps",
+    );
+    std::os::unix::fs::symlink(f.archive.join("elsewhere"), f.source.join("Project/link")).unwrap();
+    failing(
+        f.plan("preview").arg("Project").output().unwrap(),
+        "Links and special files",
+    );
+    assert_eq!(fs::read_dir(&f.catalog).unwrap().count(), 0);
+}
