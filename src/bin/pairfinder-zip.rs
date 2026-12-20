@@ -1,0 +1,294 @@
+use serde::Serialize;
+use std::env;
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use zip::read::ZipFileEntry;
+use zip::result::ZipError;
+use zip::unstable::read::{ZipIterable, ZipIterableFiles};
+use zip::{CompressionMethod, ZipReadOptions};
+
+const MAX_ENTRIES: usize = 5_000;
+const MAX_NAME_BYTES: usize = 512 * 1024;
+const MAX_READ_BYTES: usize = 32 * 1024 * 1024;
+const MAX_PREVIEW_BYTES: u64 = 128 * 1024;
+
+#[derive(Serialize)]
+struct Listing {
+    revision: String,
+    entries: Vec<Entry>,
+}
+
+#[derive(Serialize)]
+struct Entry {
+    id: usize,
+    name: String,
+    kind: &'static str,
+    size: u64,
+    modified: Option<String>,
+    preview_unavailable: Option<&'static str>,
+}
+
+// Bound both metadata scans and reads of a selected member, including repeated seeks.
+struct ArchiveReader {
+    file: BufReader<File>,
+    remaining: usize,
+}
+
+impl Read for ArchiveReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            return Err(io::Error::other("ZIP exceeds the 32 MiB read limit."));
+        }
+        let limit = buffer.len().min(self.remaining);
+        let count = self.file.read(&mut buffer[..limit])?;
+        self.remaining -= count;
+        Ok(count)
+    }
+}
+
+impl Seek for ArchiveReader {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.file.seek(position)
+    }
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> io::Result<()> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [command, path] if command == "list" => write_json(&list(Path::new(path))?),
+        [command, path, revision, id] if command == "preview" => {
+            let revision = revision.to_str().ok_or_else(invalid_member)?;
+            let id = id
+                .to_str()
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(invalid_member)?;
+            write_json(&preview(Path::new(path), revision, id)?)
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected: pairfinder-zip list archive | preview archive revision member-id",
+        )),
+    }
+}
+
+fn write_json(value: &impl Serialize) -> io::Result<()> {
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(&mut output, value).map_err(io::Error::other)?;
+    writeln!(output)
+}
+
+fn list(path: &Path) -> io::Result<Listing> {
+    let (mut archive, revision) = open_archive(path)?;
+    let mut entries = Vec::with_capacity(archive.len());
+    let mut name_bytes = 0;
+    let files = archive.files().map_err(zip_error)?;
+    for (id, entry) in files.enumerate() {
+        let entry = entry.map_err(zip_error)?;
+        let mut name = String::new();
+        for character in entry.name().map_err(zip_error)?.chars() {
+            if character.is_control()
+                || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            {
+                name.extend(character.escape_default());
+            } else {
+                name.push(character);
+            }
+        }
+        name_bytes += name.len();
+        if name_bytes > MAX_NAME_BYTES {
+            return Err(io::Error::other(
+                "ZIP member names exceed the 512 KiB listing limit.",
+            ));
+        }
+        entries.push(Entry {
+            id,
+            name,
+            kind: entry_kind(&entry),
+            size: entry.size(),
+            modified: entry.last_modified().map(|date| date.to_string()),
+            preview_unavailable: preview_issue(&entry),
+        });
+    }
+    check_revision(
+        path,
+        &files.reader_mut().file.get_ref().metadata()?,
+        &revision,
+    )?;
+    Ok(Listing { revision, entries })
+}
+
+fn preview(path: &Path, expected_revision: &str, id: usize) -> io::Result<String> {
+    let (mut archive, revision) = open_archive(path)?;
+    if revision != expected_revision {
+        return Err(changed_archive());
+    }
+    if id >= archive.len() {
+        return Err(invalid_member());
+    }
+    let files = archive.files().map_err(zip_error)?;
+    for _ in 0..id {
+        next_entry(files)?;
+    }
+    let entry = next_entry(files)?;
+    if let Some(reason) = preview_issue(&entry) {
+        return Err(io::Error::other(reason));
+    }
+
+    let size = entry.size();
+    let reader = files.reader_mut();
+    let mut bytes = Vec::new();
+    entry
+        .with_reader(reader, ZipReadOptions::default())
+        .map_err(zip_error)?
+        .take(size + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| io::Error::other(format!("Unable to preview ZIP member: {error}")))?;
+    if bytes.len() as u64 != size {
+        return Err(io::Error::other(
+            "Corrupt ZIP member: its size differs from the listing.",
+        ));
+    }
+    check_revision(path, &reader.file.get_ref().metadata()?, &revision)?;
+    let text = String::from_utf8(bytes).map_err(|_| unsupported_text())?;
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(unsupported_text());
+    }
+    Ok(text)
+}
+
+fn next_entry(files: &mut ZipIterableFiles<ArchiveReader>) -> io::Result<ZipFileEntry<'static>> {
+    files.next().ok_or_else(invalid_member)?.map_err(zip_error)
+}
+
+fn preview_issue(entry: &ZipFileEntry<'_>) -> Option<&'static str> {
+    if entry_kind(entry) != "file" {
+        Some("Only regular ZIP members can be previewed.")
+    } else if entry.encrypted() {
+        Some("Encrypted ZIP members cannot be previewed.")
+    } else if !matches!(
+        entry.compression(),
+        CompressionMethod::Stored | CompressionMethod::Deflated
+    ) {
+        Some("This ZIP member uses an unsupported compression method.")
+    } else if entry.size() > MAX_PREVIEW_BYTES || entry.compressed_size() > 2 * MAX_PREVIEW_BYTES {
+        Some("Text preview is limited to ZIP members up to 128 KiB.")
+    } else {
+        None
+    }
+}
+
+fn invalid_member() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "Invalid ZIP member selection.")
+}
+
+fn unsupported_text() -> io::Error {
+    io::Error::other("This ZIP member is not UTF-8 plain text.")
+}
+
+fn changed_archive() -> io::Error {
+    io::Error::other("ZIP file changed. Reopen it to refresh the listing.")
+}
+
+fn entry_kind(entry: &ZipFileEntry<'_>) -> &'static str {
+    if entry.is_dir() {
+        "folder"
+    } else if entry.is_symlink() {
+        "link"
+    } else if entry
+        .unix_mode()
+        .is_some_and(|mode| !matches!(mode & 0o170000, 0 | 0o100000))
+    {
+        "special"
+    } else {
+        "file"
+    }
+}
+
+fn open_archive(path: &Path) -> io::Result<(ZipIterable<ArchiveReader>, String)> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() {
+        return Err(io::Error::other("Select a regular ZIP file."));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let revision = file_revision(&metadata);
+    check_revision(path, &file.metadata()?, &revision)?;
+    let reader = ArchiveReader {
+        file: BufReader::new(file),
+        remaining: MAX_READ_BYTES,
+    };
+    let archive = ZipIterable::try_new(reader, Default::default())
+        .map_err(zip_error)?
+        .enforce_header_consistency(true);
+    if archive.len() > MAX_ENTRIES {
+        return Err(io::Error::other(
+            "ZIP exceeds the 5,000-member listing limit.",
+        ));
+    }
+    Ok((archive, revision))
+}
+
+fn check_revision(path: &Path, metadata: &Metadata, revision: &str) -> io::Result<()> {
+    let current = fs::symlink_metadata(path)?;
+    if !metadata.is_file()
+        || !current.is_file()
+        || file_revision(metadata) != revision
+        || file_revision(&current) != revision
+    {
+        return Err(changed_archive());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn file_revision(metadata: &Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    format!(
+        "{}:{}:{}:{}:{}:{}:{}",
+        metadata.dev(),
+        metadata.ino(),
+        metadata.len(),
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+        metadata.ctime(),
+        metadata.ctime_nsec()
+    )
+}
+
+#[cfg(not(unix))]
+fn file_revision(metadata: &Metadata) -> String {
+    format!(
+        "{}:{:?}:{:?}",
+        metadata.len(),
+        metadata.modified(),
+        metadata.created()
+    )
+}
+
+fn zip_error(error: ZipError) -> io::Error {
+    io::Error::other(match error {
+        ZipError::Io(error) => format!("Unable to read ZIP: {error}"),
+        ZipError::UnsupportedArchive(message) => format!("Unsupported ZIP: {message}"),
+        _ => format!("Invalid or corrupt ZIP: {error}"),
+    })
+}
