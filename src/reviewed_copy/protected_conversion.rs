@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const SANDBOX: &str = "/usr/bin/sandbox-exec";
 const MAX_OUTPUT: u64 = 32 * 1024 * 1024;
 const SAMPLE_CHARACTERS: usize = 360;
+const GZIP_HEADER: &[u8] = b"\x1f\x8b\x08";
 // PairFinder opens the output descriptor. The staged input gets a literal
 // read permission, and previews use a private input descriptor. Allow macOS libraries
 // and fonts while overriding system.sb's filesystem, XPC and network permissions.
@@ -58,27 +59,39 @@ impl TextFormat {
 enum Recipe {
     Text(TextFormat, u8),
     Gzip(u8),
+    Gunzip,
 }
 
 impl Recipe {
     fn utility(self) -> &'static str {
         match self {
             Self::Text(..) => "/usr/bin/textutil",
-            Self::Gzip(_) => "/usr/bin/gzip",
+            Self::Gzip(_) | Self::Gunzip => "/usr/bin/gzip",
         }
     }
 
     fn input_limit(self) -> u64 {
         match self {
             Self::Text(..) => 2 * 1024 * 1024,
-            Self::Gzip(_) => 16 * 1024 * 1024,
+            Self::Gzip(_) | Self::Gunzip => 16 * 1024 * 1024,
         }
     }
 
-    fn extensions(self) -> (Option<&'static str>, &'static str) {
+    fn extensions(self) -> (Option<&'static str>, Option<&'static str>) {
         match self {
-            Self::Text(format, _) => (Some("txt"), format.extension()),
-            Self::Gzip(_) => (None, "gz"),
+            Self::Text(format, _) => (Some("txt"), Some(format.extension())),
+            Self::Gzip(_) => (None, Some("gz")),
+            Self::Gunzip => (Some("gz"), None),
+        }
+    }
+
+    fn verify_input(self, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Text(..) => as_text(bytes).map(|_| ()),
+            Self::Gunzip if !bytes.starts_with(GZIP_HEADER) => {
+                Err(io::Error::other("Choose a Gzip file."))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -86,7 +99,9 @@ impl Recipe {
         let (expected, format): (&[u8], &str) = match self {
             Self::Text(TextFormat::Rtf, _) => (b"{\\rtf", "RTF"),
             Self::Text(TextFormat::Html, _) => (b"<!DOCTYPE html", "HTML"),
-            Self::Gzip(_) => (b"\x1f\x8b\x08", "Gzip"),
+            Self::Gzip(_) => (GZIP_HEADER, "Gzip"),
+            // Gzip checks the member checksums. Extracted bytes can have any format.
+            Self::Gunzip => return output.rewind(),
         };
         let mut header = [0; b"<!DOCTYPE html".len()];
         let header = &mut header[..expected.len()];
@@ -115,6 +130,8 @@ pub struct ProtectedConversion {
     html_points: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gzip_level: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expanded_bytes: Option<u64>,
     stage_id: u64,
 }
 
@@ -156,22 +173,33 @@ impl ProtectedConversion {
         Ok((plan, bytes.len() as u64, compressed))
     }
 
+    /// Preview the actual expanded size without publishing an output.
+    pub fn preview_gunzip(source: &Path, output: &Path) -> io::Result<(Self, u64, u64)> {
+        let recipe = Recipe::Gunzip;
+        let (mut plan, bytes) = Self::preview_input(source, output, recipe)?;
+        let expanded = preview_stdout(recipe, &bytes)?.metadata()?.len();
+        plan.expanded_bytes = Some(expanded);
+        Ok((plan, bytes.len() as u64, expanded))
+    }
+
     fn preview_input(source: &Path, output: &Path, recipe: Recipe) -> io::Result<(Self, Vec<u8>)> {
         require_utility(Path::new(recipe.utility()))?;
         require_utility(Path::new(SANDBOX))?;
         let (source_extension, output_extension) = recipe.extensions();
         let source_name = path_name(source, source_extension)?.to_owned();
-        let output_name = path_name(output, Some(output_extension))?.to_owned();
+        let output_name = path_name(output, output_extension)?.to_owned();
         let (source, from) = capture_parent(source.parent().unwrap())?;
         let (destination, to) = capture_parent(output.parent().unwrap())?;
         require_missing(&to, output_name.as_ref())?;
         require_writable(&to)?;
         let (input, file) = open_source(&from, source_name.as_ref(), recipe.input_limit())?;
         let bytes = read_source(input, &file, recipe.input_limit())?;
+        recipe.verify_input(&bytes)?;
         let (points, html_points, gzip_level) = match recipe {
             Recipe::Text(TextFormat::Rtf, points) => (Some(points), None, None),
             Recipe::Text(TextFormat::Html, points) => (None, Some(points), None),
             Recipe::Gzip(level) => (None, None, Some(level)),
+            Recipe::Gunzip => (None, None, None),
         };
         let stage_id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -187,6 +215,7 @@ impl ProtectedConversion {
                 points,
                 html_points,
                 gzip_level,
+                expanded_bytes: None,
                 stage_id,
             },
             bytes,
@@ -194,19 +223,25 @@ impl ProtectedConversion {
     }
 
     fn recipe(&self) -> io::Result<Recipe> {
-        match (self.points, self.html_points, self.gzip_level) {
-            (Some(points), None, None) => {
+        match (
+            self.points,
+            self.html_points,
+            self.gzip_level,
+            self.expanded_bytes,
+        ) {
+            (Some(points), None, None, None) => {
                 validate_points(points)?;
                 Ok(Recipe::Text(TextFormat::Rtf, points))
             }
-            (None, Some(points), None) => {
+            (None, Some(points), None, None) => {
                 validate_points(points)?;
                 Ok(Recipe::Text(TextFormat::Html, points))
             }
-            (None, None, Some(level)) => {
+            (None, None, Some(level), None) => {
                 validate_gzip_level(level)?;
                 Ok(Recipe::Gzip(level))
             }
+            (None, None, None, Some(0..=MAX_OUTPUT)) => Ok(Recipe::Gunzip),
             _ => Err(io::Error::other(
                 "Expected exactly one approved conversion.",
             )),
@@ -216,7 +251,7 @@ impl ProtectedConversion {
     pub fn paths(&self) -> io::Result<(PathBuf, PathBuf)> {
         let (source_extension, output_extension) = self.recipe()?.extensions();
         validate_name(&self.source_name, source_extension)?;
-        validate_name(&self.output_name, Some(output_extension))?;
+        validate_name(&self.output_name, output_extension)?;
         Ok((
             self.source.root_path().join(&self.source_name),
             self.destination.root_path().join(&self.output_name),
@@ -270,9 +305,7 @@ impl ProtectedConversion {
             ));
         }
         let bytes = read_source(input, &observed, recipe.input_limit())?;
-        if let Recipe::Text(..) = recipe {
-            as_text(&bytes)?;
-        }
+        recipe.verify_input(&bytes)?;
         check_cancelled(&cancelled)?;
 
         let stage = Stage::create(&to, self.stage_name().into())?;
@@ -297,13 +330,21 @@ impl ProtectedConversion {
             &argv,
             argv.last().unwrap(),
             Stdio::null(),
-            output.try_clone()?,
+            &output,
             &cancelled,
         )?;
         stage.recheck()?;
         recipe.verify_output(&mut output)?;
         output.sync_all()?;
         let staged_state = FileState::from(fs::fstat(&output)?);
+        if self
+            .expanded_bytes
+            .is_some_and(|expected| staged_state.size != expected as i64)
+        {
+            return Err(io::Error::other(
+                "Expanded size changed after preview. Review it again.",
+            ));
+        }
         if FileState::from(fs::statat(
             &stage.dir.directory,
             "data",
@@ -393,6 +434,10 @@ fn conversion_argv(recipe: Recipe) -> Vec<String> {
             "-c".to_owned(),
             format!("-{level}"),
         ],
+        Recipe::Gunzip => [recipe.utility(), "-d", "-c"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
     }
 }
 
@@ -412,14 +457,7 @@ fn preview_stdout(recipe: Recipe, bytes: &[u8]) -> io::Result<File> {
     if let Recipe::Text(..) = recipe {
         argv.push("-stdin".to_owned());
     }
-    execute(
-        recipe,
-        &argv,
-        "/dev/null",
-        input.into(),
-        output.try_clone()?,
-        || false,
-    )?;
+    execute(recipe, &argv, "/dev/null", input.into(), &output, || false)?;
     recipe.verify_output(&mut output)?;
     Ok(output)
 }
@@ -626,7 +664,7 @@ fn execute(
     argv: &[String],
     allowed_input_path: &str,
     stdin: Stdio,
-    output: File,
+    output: &File,
     cancelled: impl Fn() -> bool,
 ) -> io::Result<()> {
     check_cancelled(&cancelled)?;
@@ -645,11 +683,15 @@ fn execute(
         .env("LANG", "C")
         .current_dir("/")
         .stdin(stdin)
-        .stdout(output)
+        .stdout(output.try_clone()?)
         .stderr(Stdio::null());
     // Limit the only output channel before entering the sandbox.
     unsafe {
         command.pre_exec(|| {
+            // Let the converter report EFBIG if it reaches the output limit.
+            if libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
             let limit = libc::rlimit {
                 rlim_cur: MAX_OUTPUT,
                 rlim_max: MAX_OUTPUT,
@@ -670,9 +712,14 @@ fn execute(
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
+                if matches!(recipe, Recipe::Gunzip) && output.metadata()?.len() == MAX_OUTPUT {
+                    return Err(io::Error::other(
+                        "Gzip extraction exceeds the 32 MiB output limit.",
+                    ));
+                }
                 return Err(io::Error::other(format!(
                     "Confined conversion failed ({status})."
-                )))
+                )));
             }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             Ok(None) => {

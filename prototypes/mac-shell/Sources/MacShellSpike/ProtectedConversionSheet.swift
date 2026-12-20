@@ -7,23 +7,42 @@ enum ProtectedConversionRecipe {
     case textToRTF
     case textToHTML
     case gzip
+    case gunzip
 
-    var title: String { self == .gzip ? "Compress to Gzip" : "Convert Text to \(format)" }
+    var title: String {
+        switch self {
+        case .gzip: return "Compress to Gzip"
+        case .gunzip: return "Extract Gzip"
+        default: return "Convert Text to \(format)"
+        }
+    }
     var format: String {
         switch self {
         case .textToRTF: return "RTF"
         case .textToHTML: return "HTML"
-        case .gzip: return "Gzip"
+        case .gzip, .gunzip: return "Gzip"
         }
     }
-    var outputExtension: String { self == .gzip ? "gz" : format.lowercased() }
-    var settingLabel: String { self == .gzip ? "Level (1–9)" : "Font size (pt)" }
-    var defaultSetting: String { self == .gzip ? "6" : "12" }
+    var outputExtension: String? {
+        switch self {
+        case .gzip: return "gz"
+        case .gunzip: return nil
+        default: return format.lowercased()
+        }
+    }
+    var setting: (label: String, defaultValue: String)? {
+        switch self {
+        case .gzip: return ("Level (1–9)", "6")
+        case .gunzip: return nil
+        default: return ("Font size (pt)", "12")
+        }
+    }
     var previewCommand: String {
         switch self {
         case .textToRTF: return "preview"
         case .textToHTML: return "preview-html"
         case .gzip: return "preview-gzip"
+        case .gunzip: return "preview-gunzip"
         }
     }
 }
@@ -39,6 +58,7 @@ private struct ConversionPreview: Decodable {
         case text(String, Font)
         case html(String)
         case gzip(original: UInt64, compressed: UInt64)
+        case gunzip(compressed: UInt64, expanded: UInt64)
     }
 
     let argv: [String]
@@ -47,7 +67,7 @@ private struct ConversionPreview: Decodable {
     let content: Content
 
     private enum CodingKeys: String, CodingKey {
-        case argv, destination, evidence, sampleRtf, sampleHtml, originalBytes, compressedBytes
+        case argv, destination, evidence, sampleRtf, sampleHtml, originalBytes, compressedBytes, expandedBytes
     }
 
     init(from decoder: Decoder) throws {
@@ -65,6 +85,8 @@ private struct ConversionPreview: Decodable {
             content = .text(rendered.string, font.map { .custom($0.fontName, size: $0.pointSize) } ?? .body)
         } else if let html = try values.decodeIfPresent(String.self, forKey: .sampleHtml) {
             content = .html(html)
+        } else if let expanded = try values.decodeIfPresent(UInt64.self, forKey: .expandedBytes) {
+            content = .gunzip(compressed: try values.decode(UInt64.self, forKey: .compressedBytes), expanded: expanded)
         } else {
             content = .gzip(
                 original: try values.decode(UInt64.self, forKey: .originalBytes),
@@ -131,10 +153,14 @@ struct ProtectedConversionSheet: View {
         self.refresh = refresh
         _destinationFolder = State(initialValue: source.deletingLastPathComponent())
         let stem = source.deletingPathExtension().lastPathComponent
-        _outputName = State(initialValue: recipe == .gzip
-            ? source.lastPathComponent + ".gz"
-            : stem + " Copy." + recipe.outputExtension)
-        _setting = State(initialValue: recipe.defaultSetting)
+        let name: String
+        switch recipe.outputExtension {
+        case "gz": name = source.lastPathComponent + ".gz"
+        case let suffix?: name = stem + " Copy." + suffix
+        case nil: name = stem
+        }
+        _outputName = State(initialValue: name)
+        _setting = State(initialValue: recipe.setting?.defaultValue ?? "")
     }
 
     private var finished: Bool {
@@ -146,10 +172,16 @@ struct ProtectedConversionSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(recipe.title).font(.headline)
             Text(verbatim: source.path).textSelection(.enabled)
-            Text(recipe == .gzip
-                 ? "PairFinder will save a compressed copy. The original stays in place."
-                 : "The \(recipe.format) copy will use Helvetica. The original stays in place.")
-                .foregroundStyle(.secondary)
+            switch recipe {
+            case .gzip:
+                Text("PairFinder will save a compressed copy. The original stays in place.")
+                    .foregroundStyle(.secondary)
+            case .gunzip:
+                Text("Extract a single file up to 32 MiB.").foregroundStyle(.secondary)
+            default:
+                Text("The \(recipe.format) copy will use Helvetica. The original stays in place.")
+                    .foregroundStyle(.secondary)
+            }
             settings.disabled(progress != nil || finished)
             if let preview { previewContent(preview) }
             if let outcome { Text(outcome.summary).textSelection(.enabled) }
@@ -169,7 +201,7 @@ struct ProtectedConversionSheet: View {
                 if !finished {
                     Button("Preview", action: review)
                         .disabled(progress != nil)
-                    Button("Approve and Save \(recipe.format)", action: apply)
+                    Button(recipe == .gunzip ? "Approve and Extract" : "Approve and Save \(recipe.format)", action: apply)
                         .keyboardShortcut(.defaultAction)
                         .disabled(preview == nil || reviewedArguments != previewArguments || progress != nil)
                 }
@@ -204,13 +236,16 @@ struct ProtectedConversionSheet: View {
     private var settings: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                TextField("\(recipe.format) filename", text: $outputName)
-                TextField(recipe.settingLabel, text: $setting)
-                    .frame(width: 125)
+                TextField(recipe == .gunzip ? "Extracted filename" : "\(recipe.format) filename", text: $outputName)
+                if let label = recipe.setting?.label {
+                    TextField(label, text: $setting)
+                        .frame(width: 125)
+                }
             }
             HStack {
                 Button("Choose Output Folder…") {
-                    chooseFolder("Choose the folder for the \(recipe.format) copy", startingAt: destinationFolder) {
+                    let message = recipe == .gunzip ? "Choose the extraction folder" : "Choose the folder for the \(recipe.format) copy"
+                    chooseFolder(message, startingAt: destinationFolder) {
                         destinationFolder = $0
                     }
                 }
@@ -244,6 +279,9 @@ struct ProtectedConversionSheet: View {
             case let .gzip(original, compressed):
                 LabeledContent("Original size", value: "\(original.formatted()) bytes")
                 LabeledContent("Compressed size", value: "\(compressed.formatted()) bytes")
+            case let .gunzip(compressed, expanded):
+                LabeledContent("Compressed size", value: "\(compressed.formatted()) bytes")
+                LabeledContent("Extracted size", value: "\(expanded.formatted()) bytes")
             }
             Text(verbatim: preview.destination)
                 .textSelection(.enabled)
@@ -265,10 +303,13 @@ struct ProtectedConversionSheet: View {
     }
 
     private var destination: URL? {
-        let suffix = "." + recipe.outputExtension
-        guard outputName.lowercased().hasSuffix(suffix),
-              outputName.count > suffix.count, !outputName.contains("/"), !outputName.utf8.contains(0)
+        guard !outputName.isEmpty, outputName != ".", outputName != "..",
+              !outputName.contains("/"), !outputName.utf8.contains(0)
         else { return nil }
+        if let ext = recipe.outputExtension {
+            let suffix = "." + ext
+            guard outputName.lowercased().hasSuffix(suffix), outputName.count > suffix.count else { return nil }
+        }
         return destinationFolder.appendingPathComponent(outputName)
     }
 
@@ -278,7 +319,8 @@ struct ProtectedConversionSheet: View {
 
     private var previewArguments: [Data]? {
         guard let destination, let sourcePath = rawPath(source), let outputPath = rawPath(destination) else { return nil }
-        return [Data(recipe.previewCommand.utf8), sourcePath, outputPath, Data(setting.utf8)]
+        let arguments = [Data(recipe.previewCommand.utf8), sourcePath, outputPath]
+        return recipe.setting == nil ? arguments : arguments + [Data(setting.utf8)]
     }
 
     private func protection(includeRecovery: Bool = true) throws -> [Data] {
@@ -300,7 +342,8 @@ struct ProtectedConversionSheet: View {
         guard progress == nil else { return }
         invalidatePreview()
         guard destination != nil else {
-            error = "Enter a filename ending in .\(recipe.outputExtension) without slashes."
+            error = recipe.outputExtension.map { "Enter a filename ending in .\($0) without slashes." }
+                ?? "Enter a valid filename without slashes."
             return
         }
         guard let requested = previewArguments else {
