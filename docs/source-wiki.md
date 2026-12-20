@@ -24,5 +24,21 @@ or excerpt and reads the current source contents.
 
 After a source changes, preview the topic again. Publishing to the same filename reports
 a conflict, including after handwritten edits. Publish the updated topic to a new note for
-comparison, or merge the changes into the old note by hand. Graphify evaluation and
-incremental merging are tracked in [issue #33](https://github.com/OmniMCP-AI/pairfinder/issues/33).
+comparison, or merge the changes into the old note by hand.
+
+## Graphify evaluation
+
+We used three synthetic Markdown sources on macOS: a customer handoff, a checklist
+with a Markdown link to the handoff, and unrelated photo-editing notes. An assistant
+extracted relationships with source line references. Graphify 0.8.14 turned that
+extraction into a 14-node graph with 13 extracted and two inferred relationships
+and exported 18 Obsidian notes. The explicit checklist link retained its extracted
+label. Similar checklist and contract mentions retained their inferred labels.
+The photo-editing notes formed their own connected component.
+[Graphify 0.8.14 documentation](https://pypi.org/project/graphifyy/0.8.14/)
+
+In two direct exporter refreshes with updated inputs, the exporter replaced the
+handwritten additions in a generated note. PairFinder's create-only workflow
+keeps the existing note and lets users preview revised evidence or publish a
+separate version. Direct Graphify integration and automated conflict comparison
+remain open in [issue #33](https://github.com/OmniMCP-AI/pairfinder/issues/33).
