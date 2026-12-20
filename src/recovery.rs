@@ -319,8 +319,15 @@ impl Recovery {
     /// Move a regular file on the same volume. Errors after a rename may leave
     /// an item in recovery; inspect records before retrying.
     pub fn move_file(&self, source: impl AsRef<Path>) -> io::Result<String> {
+        self.move_file_checked(source.as_ref(), |_, _| Ok(()))
+    }
+
+    pub(crate) fn move_file_checked(
+        &self,
+        source: &Path,
+        check: impl Fn(&File, &File) -> io::Result<()>,
+    ) -> io::Result<String> {
         self.check_root()?;
-        let source = source.as_ref();
         let (parent, name) = split(source)?;
         let parent = open_dir(parent)?;
         let file = open_at(&parent, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)?;
@@ -328,6 +335,7 @@ impl Recovery {
         if !meta.is_file() {
             return Err(invalid("source is not a regular file"));
         }
+        check(&parent, &file)?;
         if meta.dev() != self.dir.metadata()?.dev() {
             return Err(invalid("recovery must be on the same volume"));
         }
@@ -378,6 +386,8 @@ impl Recovery {
         entry.sync_all()?;
         self.dir.sync_all()?;
         self.check_root()?;
+        let current = open_at(&parent, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)?;
+        check(&parent, &current)?;
         rename_exclusive(&parent, name, &entry, OsStr::new("item"))?;
         #[cfg(test)]
         if let Some(after_rename) = &self.after_rename {

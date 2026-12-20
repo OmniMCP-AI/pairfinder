@@ -147,6 +147,21 @@ Choose **Verify file contents** in trusted local folders to check matching regul
 files byte by byte. Add relative paths under **Exclusions** to leave them out of
 the scan. Verification uses a live filesystem view and rejects detected
 changes. Closing or cancelling the sheet cancels its comparison worker.
+
+Choose a copy direction and select eligible regular files, then choose
+**Review Copies…** to check their full destinations. The receiving parent
+folder must already exist. Each approved copy rechecks the reviewed file and
+folders and publishes only to an empty destination. Compare shows occupied
+destinations, and **Copy Results** keeps the outcome for each attempted item.
+Use **Undo…** on an unchanged copy to move it into an owner-only Recovery
+folder on the receiving volume.
+
+**Save Pair** stores the folders, direction, exclusions and comparison options.
+Opening an entry under **Saved Pairs** runs a new comparison and requires
+selection and approval again. **Copy Results** marks interrupted attempts for
+inspection. A stopped helper can leave a private `.pairfinder-copy-…` staging
+folder beside its reviewed destination.
+
 Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 
 Choose **Disk Usage** to scan the active pane's folder in a separate window.

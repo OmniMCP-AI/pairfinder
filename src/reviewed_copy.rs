@@ -1,0 +1,367 @@
+//! Apply a selected, newly created copy after rechecking its comparison evidence.
+
+use rustix::fd::{AsFd, OwnedFd};
+use rustix::fs::{self, Access, AtFlags, FileType, Mode, OFlags, RenameFlags, Stat};
+use rustix::io::Errno;
+use serde::{Deserialize, Serialize};
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyDirection {
+    LeftToRight,
+    RightToLeft,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Identity {
+    device: u64,
+    inode: u64,
+}
+
+impl From<Stat> for Identity {
+    fn from(stat: Stat) -> Self {
+        Self {
+            device: stat.st_dev as _,
+            inode: stat.st_ino as _,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct FileState {
+    identity: Identity,
+    size: i64,
+    mode: u32,
+    modified: i128,
+    changed: i128,
+}
+
+impl From<Stat> for FileState {
+    fn from(stat: Stat) -> Self {
+        Self {
+            identity: stat.into(),
+            size: stat.st_size,
+            mode: stat.st_mode as _,
+            modified: stat.st_mtime as i128 * 1_000_000_000 + stat.st_mtime_nsec as i128,
+            changed: stat.st_ctime as i128 * 1_000_000_000 + stat.st_ctime_nsec as i128,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DirectoryPath {
+    root: Vec<u8>,
+    root_identity: Identity,
+    parent_identity: Identity,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ReviewedCopy {
+    pub direction: CopyDirection,
+    relative: Vec<u8>,
+    source: DirectoryPath,
+    destination: DirectoryPath,
+    file: FileState,
+}
+
+pub(crate) struct ReviewRoot {
+    canonical: PathBuf,
+    identity: Identity,
+}
+
+fn open_directory(path: &Path) -> io::Result<OwnedFd> {
+    Ok(fs::open(path, directory_flags(), Mode::empty())?)
+}
+
+fn directory_flags() -> OFlags {
+    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+}
+
+fn identity(fd: impl AsFd) -> io::Result<Identity> {
+    Ok(fs::fstat(fd)?.into())
+}
+
+impl ReviewRoot {
+    pub(crate) fn new(path: &Path, fd: &OwnedFd) -> io::Result<Self> {
+        let canonical = path.canonicalize()?;
+        let opened = identity(fd)?;
+        if opened != identity(open_directory(&canonical)?)? {
+            return Err(io::Error::other("folder changed during comparison"));
+        }
+        Ok(Self {
+            canonical,
+            identity: opened,
+        })
+    }
+}
+
+fn require_missing(parent: &OwnedFd, name: &OsStr) -> io::Result<()> {
+    match fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => Ok(()),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "destination already exists",
+        )),
+        Err(error) => Err(error.into()),
+    }
+}
+
+impl ReviewedCopy {
+    pub(crate) fn capture(
+        direction: CopyDirection,
+        relative: &Path,
+        source: (&ReviewRoot, &OwnedFd),
+        destination: (&ReviewRoot, &OwnedFd),
+    ) -> io::Result<Self> {
+        let name = relative.file_name().unwrap();
+        let stat = fs::statat(source.1, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+            return Err(io::Error::other("selected copy requires a regular file"));
+        }
+        require_missing(destination.1, name)?;
+        fs::accessat(source.1, name, Access::READ_OK, AtFlags::EACCESS)?;
+        fs::accessat(
+            destination.1,
+            ".",
+            Access::WRITE_OK | Access::EXEC_OK,
+            AtFlags::EACCESS,
+        )?;
+        if source.0.canonical.starts_with(&destination.0.canonical)
+            || destination.0.canonical.starts_with(&source.0.canonical)
+            || source.0.identity == destination.0.identity
+        {
+            return Err(io::Error::other("compared folders overlap"));
+        }
+        let location = |(root, parent): (&ReviewRoot, &OwnedFd)| {
+            Ok::<_, io::Error>(DirectoryPath {
+                root: root.canonical.as_os_str().as_bytes().to_vec(),
+                root_identity: root.identity,
+                parent_identity: identity(parent)?,
+            })
+        };
+        Ok(Self {
+            direction,
+            relative: relative.as_os_str().as_bytes().to_vec(),
+            source: location(source)?,
+            destination: location(destination)?,
+            file: stat.into(),
+        })
+    }
+
+    fn relative_path(&self) -> io::Result<&Path> {
+        relative_path(&self.relative)
+    }
+
+    pub fn paths(&self) -> io::Result<(PathBuf, PathBuf)> {
+        let relative = self.relative_path()?;
+        Ok((
+            self.source.root_path().join(relative),
+            self.destination.root_path().join(relative),
+        ))
+    }
+
+    /// Copy without replacing any entry. The caller must authorize both paths.
+    /// Returns an inspection status if the copy was published but could not be confirmed.
+    pub fn apply(&self) -> io::Result<CopyConfirmation> {
+        let path = self.relative_path()?;
+        let name = path.file_name().unwrap();
+        let source = self.source.open_parent(path)?;
+        let destination = self.destination.open_parent(path)?;
+        require_missing(&destination, name)?;
+        self.check_source(&source, name)?;
+
+        let input = File::from(fs::openat(
+            &source,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        if FileState::from(fs::fstat(&input)?) != self.file {
+            return Err(io::Error::other("source changed before copying"));
+        }
+        let stage = Stage::new(&destination)?;
+        let staged = File::from(fs::openat(
+            &stage.directory,
+            "data",
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        crate::stage_file_data(&input, &staged)?;
+        crate::finish_staged_file(&staged, self.file.mode)?;
+        self.source.open_parent(path)?;
+        self.destination.open_parent(path)?;
+        self.check_source(&source, name)?;
+        let staged_state = FileState::from(fs::fstat(&staged)?);
+        if staged_state.size != self.file.size {
+            return Err(io::Error::other(
+                "staged copy size differs from the reviewed source",
+            ));
+        }
+        fs::renameat_with(
+            &stage.directory,
+            "data",
+            &destination,
+            name,
+            RenameFlags::NOREPLACE,
+        )?;
+        let confirmed = (|| {
+            File::from(destination.try_clone()?).sync_all()?;
+            let current = self.destination.open_parent(path)?;
+            let published = FileState::from(fs::statat(&current, name, AtFlags::SYMLINK_NOFOLLOW)?);
+            let mut expected = staged_state;
+            expected.changed = published.changed;
+            if published != expected {
+                return Err(io::Error::other("destination changed during publication"));
+            }
+            Ok(CompletedCopy {
+                relative: self.relative.clone(),
+                destination: self.destination.clone(),
+                file: published,
+            })
+        })();
+        Ok(match confirmed {
+            Ok(receipt) => CopyConfirmation::Copied(receipt),
+            Err(error) => CopyConfirmation::NeedsInspection(error),
+        })
+    }
+
+    fn check_source(&self, parent: &OwnedFd, name: &OsStr) -> io::Result<()> {
+        let stat = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+            || FileState::from(stat) != self.file
+        {
+            return Err(io::Error::other("source changed since comparison"));
+        }
+        Ok(())
+    }
+}
+
+pub enum CopyConfirmation {
+    Copied(CompletedCopy),
+    NeedsInspection(io::Error),
+}
+
+/// Receipt for a confirmed copy. Undo sends only the unchanged copy to Recovery.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CompletedCopy {
+    relative: Vec<u8>,
+    destination: DirectoryPath,
+    file: FileState,
+}
+
+impl CompletedCopy {
+    pub fn path(&self) -> io::Result<PathBuf> {
+        let relative = relative_path(&self.relative)?;
+        Ok(self.destination.root_path().join(relative))
+    }
+
+    /// The caller must reauthorize the copy and the chosen recovery location.
+    pub fn undo(&self, recovery: &crate::recovery::Recovery) -> io::Result<String> {
+        let relative = relative_path(&self.relative)?;
+        recovery.move_file_checked(&self.path()?, |parent, file| {
+            self.destination.open_parent(relative)?;
+            if identity(parent)? != self.destination.parent_identity {
+                return Err(io::Error::other("copy parent changed"));
+            }
+            if FileState::from(fs::fstat(file)?) != self.file {
+                return Err(io::Error::other("copied file changed since publication"));
+            }
+            Ok(())
+        })
+    }
+}
+
+fn relative_path(bytes: &[u8]) -> io::Result<&Path> {
+    let path = Path::new(OsStr::from_bytes(bytes));
+    if path.as_os_str().is_empty()
+        || path.as_os_str().as_bytes().contains(&0)
+        || !path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(io::Error::other("invalid relative path"));
+    }
+    Ok(path)
+}
+
+impl DirectoryPath {
+    fn root_path(&self) -> &Path {
+        Path::new(OsStr::from_bytes(&self.root))
+    }
+
+    fn open_parent(&self, relative: &Path) -> io::Result<OwnedFd> {
+        let root = self.root_path();
+        if !root.is_absolute() {
+            return Err(io::Error::other("expected an absolute folder path"));
+        }
+        let mut parent = open_directory(root)?;
+        if identity(&parent)? != self.root_identity {
+            return Err(io::Error::other(format!(
+                "folder changed since comparison: {}",
+                root.display()
+            )));
+        }
+        for part in relative.parent().unwrap().components() {
+            parent = fs::openat(&parent, part.as_os_str(), directory_flags(), Mode::empty())?;
+        }
+        if identity(&parent)? != self.parent_identity {
+            return Err(io::Error::other(format!(
+                "parent changed since comparison: {}",
+                root.join(relative).display()
+            )));
+        }
+        Ok(parent)
+    }
+}
+
+struct Stage<'a> {
+    parent: &'a OwnedFd,
+    name: OsString,
+    directory: OwnedFd,
+}
+
+impl<'a> Stage<'a> {
+    fn new(parent: &'a OwnedFd) -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let name = OsString::from(format!(
+            ".pairfinder-copy-{}-{stamp}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::mkdirat(parent, &name, Mode::RWXU)?;
+        let directory = match fs::openat(parent, &name, directory_flags(), Mode::empty()) {
+            Ok(directory) => directory,
+            Err(error) => {
+                let _ = fs::unlinkat(parent, &name, AtFlags::REMOVEDIR);
+                return Err(error.into());
+            }
+        };
+        Ok(Self {
+            parent,
+            name,
+            directory,
+        })
+    }
+}
+
+impl Drop for Stage<'_> {
+    fn drop(&mut self) {
+        let _ = fs::unlinkat(&self.directory, "data", AtFlags::empty());
+        let named = fs::statat(self.parent, &self.name, AtFlags::SYMLINK_NOFOLLOW)
+            .map(Identity::from)
+            .ok();
+        if named.is_some() && named == identity(&self.directory).ok() {
+            let _ = fs::unlinkat(self.parent, &self.name, AtFlags::REMOVEDIR);
+        }
+    }
+}
