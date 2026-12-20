@@ -286,8 +286,16 @@ together”. Content shown in Quick Look stays separate from purpose inference.
 Use **Refine with Ollama…** to request either draft grouping in your own words.
 Review the text and confirm local-only mode before sending it to Ollama at
 `127.0.0.1:11434`. PairFinder sends the displayed text and classification
-instructions. The response can update draft grouping in the preview while keeping
-edits and exclusions. **Review Changes…** still opens the approval flow.
+instructions. Check the suggested grouping and choose **Use Grouping in Preview**
+to update the draft while keeping edits and exclusions. **Review Changes…**
+still opens the file approval flow.
+
+A headless check used the same Swift model client against llama.cpp 1.2.0 on
+loopback with Qwen2.5-0.5B-Instruct Q4_K_M. It recognized both grouping choices
+and rejected a deletion-only prompt. It misclassified a mixed grouping-and-apply
+request and a custom destination, so the app displays the interpreted grouping
+before changing the preview. This check used synthetic prompts and did not
+launch the app or Ollama.
 
 After the same grouping correction in two reviews of a folder, Spring Cleaning
 offers to remember it. **Remember** uses the choice as the default in future

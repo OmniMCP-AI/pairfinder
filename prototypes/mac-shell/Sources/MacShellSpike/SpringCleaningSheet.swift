@@ -27,6 +27,7 @@ struct SpringCleaningSheet: View {
     @State private var refinement = ""
     @State private var refinementError: String?
     @State private var refinementConsent: RefinementConsent?
+    @State private var suggestedGrouping: DraftGrouping?
     @State private var refinementTask: Task<Void, Never>?
     @State private var draftsWithCustomersOverride: Bool?
     @State private var correctionVisit = UUID()
@@ -127,6 +128,15 @@ struct SpringCleaningSheet: View {
                     }
                 }
                 if let refinementError { Text(refinementError).foregroundStyle(.secondary) }
+                if let suggestedGrouping {
+                    HStack {
+                        Text(suggestedGrouping == .customer
+                             ? "Ollama suggested keeping drafts under each customer."
+                             : "Ollama suggested putting drafts in one shared area.")
+                        Button("Use Grouping in Preview") { previewGrouping(suggestedGrouping) }
+                        Button("Dismiss") { self.suggestedGrouping = nil }
+                    }
+                }
                 groupingPreference
                 workflowSuggestion
                 if let reason = report.plan?.unavailable { Text(reason).foregroundStyle(.secondary) }
@@ -540,7 +550,7 @@ struct SpringCleaningSheet: View {
                 let withCustomers = try await LocalQuestionModel.draftsWithCustomers(refinement: prompt, model: model)
                 guard id == reviewID, !Task.isCancelled else { return }
                 refinementTask = nil
-                previewGrouping(withCustomers ? .customer : .together)
+                suggestedGrouping = withCustomers ? .customer : .together
             } catch {
                 guard id == reviewID, !Task.isCancelled else { return }
                 refinementTask = nil
@@ -562,11 +572,13 @@ struct SpringCleaningSheet: View {
 
     private func cancelModelRefinement() {
         refinementConsent = nil
+        suggestedGrouping = nil
         refinementTask?.cancel()
         refinementTask = nil
     }
 
     private func previewGrouping(_ grouping: DraftGrouping) {
+        suggestedGrouping = nil
         refinement = ""
         refinementError = nil
         guard grouping.draftsWithCustomers != draftsWithCustomers else { return }
