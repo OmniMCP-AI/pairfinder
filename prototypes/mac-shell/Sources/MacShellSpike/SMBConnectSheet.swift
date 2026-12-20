@@ -4,7 +4,8 @@ import SwiftUI
 
 struct SMBConnectSheet: View {
     let target: String
-    let open: (String, String?) -> Bool
+    let reconnecting: SMBShareAddress?
+    let open: (String, SMBShareAddress?) -> Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
@@ -16,11 +17,15 @@ struct SMBConnectSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Connect to SMB Share").font(.headline)
-            TextField("smb://server/share", text: $address)
-                .accessibilityLabel("SMB share address")
-                .disabled(attempt != nil)
-                .onSubmit(connect)
+            Text(reconnecting == nil ? "Connect to SMB Share" : "Reconnect to SMB Share").font(.headline)
+            if let reconnecting {
+                Text(reconnecting.url.absoluteString).textSelection(.enabled)
+            } else {
+                TextField("smb://server/share", text: $address)
+                    .accessibilityLabel("SMB share address")
+                    .disabled(attempt != nil)
+                    .onSubmit(connect)
+            }
             Text("macOS handles sign-in. The \(target) pane can browse and preview files and copy them to the other pane.")
                 .foregroundStyle(.secondary)
             if let connectingHost {
@@ -32,15 +37,15 @@ struct SMBConnectSheet: View {
             HStack {
                 Spacer()
                 if canBrowseVolumes {
-                    Button("Browse Volumes") { openInPane("/Volumes", host: nil) }
+                    Button("Browse Volumes") { openInPane("/Volumes", address: nil) }
                 }
                 Button("Cancel") {
                     cancel()
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
-                Button("Connect", action: connect)
-                    .disabled(attempt != nil || address.isEmpty)
+                Button(reconnecting == nil ? "Connect" : "Reconnect", action: connect)
+                    .disabled(attempt != nil || (reconnecting == nil && address.isEmpty))
                     .keyboardShortcut(.defaultAction)
             }
         }
@@ -52,7 +57,7 @@ struct SMBConnectSheet: View {
     private func connect() {
         guard attempt == nil else { return }
         canBrowseVolumes = false
-        guard let share = SMBShareAddress(address) else {
+        guard let share = reconnecting ?? SMBShareAddress(address) else {
             message = "Enter a direct share address like smb://server/share. Type your sign-in details in the macOS prompt."
             return
         }
@@ -65,12 +70,12 @@ struct SMBConnectSheet: View {
         var request: AsyncRequestID?
         let status = NetFSMountURLAsync(share.url as CFURL, nil, nil, nil, nil, nil, &request, .main) { status, _, paths in
             guard attempt == token else { return }
-            finish(SMBMountOutcome(status: status, paths: paths as? [String] ?? []), host: share.host)
+            finish(SMBMountOutcome(status: status, paths: paths as? [String] ?? []), address: share)
         }
         if status == 0 {
             mountID = request
         } else {
-            finish(SMBMountOutcome(status: status, paths: []), host: share.host)
+            finish(SMBMountOutcome(status: status, paths: []), address: share)
         }
     }
 
@@ -81,12 +86,13 @@ struct SMBConnectSheet: View {
         mountID = nil
     }
 
-    private func finish(_ outcome: SMBMountOutcome, host: String) {
+    private func finish(_ outcome: SMBMountOutcome, address: SMBShareAddress) {
         attempt = nil
         mountID = nil
         connectingHost = nil
+        let host = address.host
         switch outcome {
-        case .mounted(let path): openInPane(path, host: host)
+        case .mounted(let path): openInPane(path, address: address)
         case .cancelled: message = "Connection to \(host) was cancelled."
         case .permissionDenied: message = "Access to the share on \(host) was denied. Check your sign-in and share permissions."
         case .unreachable: message = "Couldn’t reach \(host). Check the server address and your network connection."
@@ -97,8 +103,8 @@ struct SMBConnectSheet: View {
         }
     }
 
-    private func openInPane(_ path: String, host: String?) {
-        if open(path, host) {
+    private func openInPane(_ path: String, address: SMBShareAddress?) {
+        if open(path, address) {
             dismiss()
         } else {
             canBrowseVolumes = false
