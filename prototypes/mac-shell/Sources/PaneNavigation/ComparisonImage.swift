@@ -1,0 +1,64 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+public struct ComparisonImage: Sendable {
+    public let image: CGImage
+    public let width: Int
+    public let height: Int
+
+    public static func load(_ url: URL) throws -> Self {
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true else {
+            throw ImageLoadError.reason("Select a regular image file.")
+        }
+        let limit = 32 * 1024 * 1024
+        guard let size = values.fileSize, size <= limit else {
+            throw ImageLoadError.reason("Choose an image smaller than 32 MiB.")
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var bytes = Data()
+        while bytes.count <= limit {
+            let next = try handle.read(upToCount: min(64 * 1024, limit + 1 - bytes.count))
+            guard let next, !next.isEmpty else { break }
+            bytes.append(next)
+        }
+        guard bytes.count <= limit else {
+            throw ImageLoadError.reason("Choose an image smaller than 32 MiB.")
+        }
+        let settings = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(bytes as CFData, settings),
+              let kind = CGImageSourceGetType(source),
+              UTType(kind as String)?.conforms(to: .image) == true,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, settings) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0 else {
+            throw ImageLoadError.reason("Choose a supported image, such as PNG or JPEG.")
+        }
+        guard width <= 80_000_000 / height else {
+            throw ImageLoadError.reason("Choose an image smaller than 80 megapixels.")
+        }
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1_600,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ] as CFDictionary
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
+            throw ImageLoadError.reason("The image could not be decoded. Try exporting it as PNG.")
+        }
+        return Self(image: image, width: width, height: height)
+    }
+}
+
+private enum ImageLoadError: LocalizedError {
+    case reason(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .reason(let message): return message
+        }
+    }
+}
