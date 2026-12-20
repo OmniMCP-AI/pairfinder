@@ -139,6 +139,21 @@ must already be trusted and authentication must work without a prompt. Use
 closing the sheet also stop the SSH session. Copies in either direction require
 further work. Set `PAIRFINDER_SFTP` to use a custom adapter path.
 
+Choose **SMB…**, enter an address like `smb://server/share`, then choose
+**Connect**. Enter account details in the macOS sign-in prompt if it appears.
+Use **Cancel** to stop a pending connection. PairFinder opens the mounted share
+in the pane selected when you opened the dialog. For a share already mounted
+through macOS, you can also open it using **Volumes**.
+
+The mounted path is browsed on demand. Press Space on a selected file to
+preview it. Open a local folder in the other pane and choose **Copy to Other
+Pane…** to copy a regular file there. PairFinder shows when a copy is running
+and reports the outcome. Use Finder to eject a mounted share.
+If a share becomes unavailable, use **Refresh** after reconnecting or navigate
+back to another folder. The SMB fixture checks addresses and mount outcomes
+without connecting to a server. Authentication, permission changes, disconnects
+during copy, and previews on a real share still require a macOS test with a NAS.
+
 Choose **Recovery** in the toolbar, then select an existing private folder on
 the same volume as the file with no extended ACL. **Move File to Recovery…**
 confirms the active pane's selected regular file and shows the recovery ID after
