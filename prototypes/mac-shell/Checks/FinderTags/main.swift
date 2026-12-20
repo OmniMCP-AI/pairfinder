@@ -40,10 +40,11 @@ struct FinderTagChecks {
         try seedTags(["Review\n4", "Future format\n9", "Idea"], on: file)
         put(Data([0x2a]), in: unrelated, on: file)
 
-        let tags = try FinderTags.read(from: file)
+        let inspection = try FinderTags.inspect(file)
+        let tags = inspection.tags
         precondition(tags.first == FinderTag(name: "Review", color: .blue))
         precondition(tags.last == FinderTag(name: "Idea", color: FinderTagColor.none))
-        let addition = try FinderTags.edit(.add(.red), name: "Priority", on: file)!
+        let addition = try FinderTags.edit(.add(.red), name: "Priority", on: inspection)!
         let updated = try storedTags(on: file)
         precondition(updated == ["Review\n4", "Future format\n9", "Idea", "Priority\n6"])
         var value: UInt8 = 0
@@ -51,7 +52,7 @@ struct FinderTagChecks {
         let nativeNames = try file.resourceValues(forKeys: [.tagNamesKey]).tagNames
         precondition(nativeNames?.contains("Priority") == true)
         try seedTags(["Review\n4", "Future format\n9", "Idea", "Priority\n6", "Added in Finder\n2"], on: file)
-        let refreshed = try FinderTags.read(from: file)
+        let refreshed = try FinderTags.refresh(inspection).tags
         precondition(refreshed.last == FinderTag(name: "Added in Finder", color: .green))
         try FinderTags.undo(addition)
         let afterUndo = try storedTags(on: file)
@@ -90,8 +91,11 @@ struct FinderTagChecks {
         let replacement = root.appendingPathComponent("replacement.txt")
         try Data().write(to: replacement)
         let previous = try FinderTags.edit(.add(.yellow), name: "Original", on: replacement)!
+        let replacementInspection = try FinderTags.inspect(replacement)
         try manager.moveItem(at: replacement, to: root.appendingPathComponent("original.txt"))
         try Data().write(to: replacement)
+        expectError("different item") { try FinderTags.edit(.add(.red), name: "Review", on: replacementInspection) }
+        expectError("different item") { try FinderTags.refresh(replacementInspection) }
         expectError("different item") { try FinderTags.undo(previous) }
         let newTags = try FinderTags.read(from: replacement)
         precondition(newTags.isEmpty)
@@ -115,6 +119,19 @@ struct FinderTagChecks {
         expectError("denied") { try FinderTags.edit(.add(.none), name: "Review", on: locked) }
         let lockedTags = try FinderTags.read(from: locked)
         precondition(lockedTags.isEmpty)
+
+        let nativeFile = root.appendingPathComponent("native-tag-edit.txt")
+        try Data().write(to: nativeFile)
+        try seedTags(["Local\n4"], on: nativeFile)
+        let nativeInspection = try FinderTags.inspect(nativeFile)
+        let nativeRemoval = try FinderTags.edit(.remove, name: "Local", on: nativeInspection)!
+        try (nativeFile as NSURL).setResourceValue(["Added externally"], forKey: .tagNamesKey)
+        let nativeRefresh = try FinderTags.refresh(nativeInspection)
+        precondition(nativeRefresh.tags == [FinderTag(name: "Added externally", color: FinderTagColor.none)])
+        try FinderTags.undo(nativeRemoval)
+        let nativeRestored = try FinderTags.refresh(nativeInspection).tags
+        precondition(nativeRestored == [FinderTag(name: "Local", color: .blue),
+                                         FinderTag(name: "Added externally", color: FinderTagColor.none)])
         print("Finder tag fixtures passed")
     }
 }
