@@ -1,0 +1,37 @@
+import Foundation
+import Darwin
+import PaneNavigation
+
+let share = SMBShareAddress("  smb://nas.example.test/Project%20Files  ")
+precondition(share?.host == "nas.example.test")
+precondition(share?.url.absoluteString == "smb://nas.example.test/Project%20Files")
+precondition(SMBShareAddress("smb://192.0.2.1/Share") != nil)
+precondition(SMBShareAddress("SMB://[2001:db8::1]/Share/") != nil)
+
+for invalid in [
+    "https://nas.example.test/Share",
+    "smb://nas.example.test",
+    "smb:///Share",
+    "smb://user:password@nas.example.test/Share",
+    "smb://user@nas.example.test/Share",
+    "smb://user%40nas.example.test/Share",
+    "smb://nas.example.test/Share?password=bad",
+    "smb://nas.example.test/Share#fragment",
+    "smb://nas.example.test/Share/Folder",
+    "smb://nas.example.test/Share%2FFolder",
+    "smb://nas.example.test/%2e%2e",
+    "smb://nas.example.test/Share%00",
+] {
+    precondition(SMBShareAddress(invalid) == nil)
+}
+
+precondition(SMBMountOutcome(status: 0, paths: ["/Volumes/Project Files-1"]) == .mounted("/Volumes/Project Files-1"))
+precondition(SMBMountOutcome(status: -128, paths: []) == .cancelled)
+precondition(SMBMountOutcome(status: EACCES, paths: []) == .permissionDenied)
+precondition(SMBMountOutcome(status: ENETUNREACH, paths: []) == .unreachable)
+precondition(SMBMountOutcome(status: EEXIST, paths: []) == .browseVolumes)
+precondition(SMBMountOutcome(status: 0, paths: []) == .browseVolumes)
+precondition(SMBMountOutcome(status: 0, paths: ["relative"]) == .browseVolumes)
+precondition(SMBMountOutcome(status: 0, paths: ["/Volumes/One", "/Volumes/Two"]) == .browseVolumes)
+
+print("SMB address and mount outcome checks passed")
