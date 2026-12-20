@@ -55,6 +55,7 @@ struct TextDiffSheet: View {
     let request: TextDiffRequest
     let worker: ListingWorker
     let saved: () -> Void
+    var allowsMerge = true
 
     @Environment(\.dismiss) private var dismiss
     @State private var report: TextDiffReport?
@@ -94,7 +95,9 @@ struct TextDiffSheet: View {
             }
             Spacer(minLength: 0)
             HStack {
-                Button("Choose Base for Three-Way Merge…", action: chooseBase)
+                if allowsMerge {
+                    Button("Choose Base for Three-Way Merge…", action: chooseBase)
+                }
                 Spacer()
                 Button(report == nil && error == nil ? "Cancel" : "Close") {
                     worker.cancel()

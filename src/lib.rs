@@ -8,6 +8,8 @@ pub mod cleaning_plan;
 mod disk_scan;
 #[cfg(unix)]
 pub mod disk_usage;
+#[cfg(unix)]
+pub mod document_revisions;
 pub mod exact_duplicates;
 pub mod folder_purpose;
 #[cfg(unix)]

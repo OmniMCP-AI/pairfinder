@@ -125,6 +125,18 @@ for installed send-only services that accept file URLs or file paths. The
 service receives the selected files when you choose its command. Live
 handoffs from this menu still need macOS release acceptance.
 
+Choose **Document Revisions…** to review likely drafts, PDF exports and signed
+copies in the active local folder. PairFinder checks filenames and metadata for
+up to 1,000 immediate entries, using PDF, DOCX, RTF, Markdown and plain-text files.
+Expand a group to see the suggested order and which filename markers contributed.
+Similar names can belong to unrelated documents. If a signed copy is authoritative,
+keep it alongside the editable source.
+
+Choose **Preview with Previous…** to see two originals side by side in Quick Look.
+**Text Diff with Previous…** shows line changes for supported text files. These
+actions read the selected originals on demand. The review leaves files in place.
+Set `PAIRFINDER_REVISIONS` to use a custom revision review adapter path.
+
 Choose **Spring Cleaning → Review Folder…** to open a read-only review of the active folder.
 It checks filenames and metadata for up to 1,000 entries and six levels on the
 selected local volume. Set exclusions as relative paths, one per line, then

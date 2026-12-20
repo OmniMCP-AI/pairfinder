@@ -291,6 +291,7 @@ private struct ShellView: View {
     @AppStorage("PairFinder.sendToDestinations") private var storedSendToDestinations = Data()
     @State private var smbConnectRequest: SMBConnectRequest?
     @State private var duplicateRequest: ExactDuplicatesRequest?
+    @State private var revisionsRequest: DocumentRevisionsRequest?
     @State private var archiveRequest: ColdStorageRequest?
     @State private var textDiffRequest: TextDiffRequest?
     @State private var textDiffWorker = ListingWorker()
@@ -385,6 +386,10 @@ private struct ShellView: View {
                 duplicateRequest = ExactDuplicatesRequest(root: activeModel.navigation.rawPath)
             }
             .help("Find byte-identical files in the active folder and its subfolders")
+            Button("Document Revisions…") {
+                revisionsRequest = DocumentRevisionsRequest(root: activeModel.navigation.rawPath)
+            }
+            .help("Review probable revisions in the active local folder")
             Button("Recovery") {
                 recoveryRequest = RecoveryRequest(selectedItems: activeModel.selectedItems.map(\.path))
             }
@@ -468,6 +473,9 @@ private struct ShellView: View {
         }
         .sheet(item: $duplicateRequest) { request in
             ExactDuplicatesSheet(request: request)
+        }
+        .sheet(item: $revisionsRequest) { request in
+            DocumentRevisionsSheet(request: request)
         }
         .sheet(item: $archiveRequest) { request in
             ColdStorageSheet(request: request) {

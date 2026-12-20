@@ -57,12 +57,12 @@ struct CleaningReport: Decodable {
 }
 
 struct CleaningPreviewSource: Sendable {
-    fileprivate struct RootIdentity: Decodable, Sendable {
+    struct RootIdentity: Decodable, Sendable {
         let device: UInt64
         let inode: UInt64
     }
 
-    fileprivate struct Stamp: Decodable, Sendable {
+    struct Stamp: Decodable, Sendable {
         let inode: UInt64
         let modified: [Int64]
         let changed: [Int64]
@@ -89,6 +89,14 @@ struct CleaningPreviewSource: Sendable {
     fileprivate let components: [String]
     fileprivate let stamp: Stamp
     fileprivate let size: Int64
+
+    init(root: Data, rootIdentity: RootIdentity, components: [String], stamp: Stamp, size: Int64) {
+        self.root = root
+        self.rootIdentity = rootIdentity
+        self.components = components
+        self.stamp = stamp
+        self.size = size
+    }
 
     func inspect() throws -> URL {
         guard root.first == 47, !root.contains(0), let name = components.last,

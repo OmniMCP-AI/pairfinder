@@ -45,16 +45,35 @@ pub enum Status {
 }
 
 #[derive(Serialize)]
-struct RootIdentity {
+pub(crate) struct RootIdentity {
     device: u64,
     inode: u64,
 }
 
 #[derive(Serialize)]
-struct PreviewStamp {
+pub(crate) struct PreviewStamp {
     inode: u64,
     modified: (i64, i64),
     changed: (i64, i64),
+}
+
+impl RootIdentity {
+    pub(crate) fn from_stat(stat: &fs::Stat) -> Self {
+        Self {
+            device: stat.st_dev as _,
+            inode: stat.st_ino as _,
+        }
+    }
+}
+
+impl PreviewStamp {
+    pub(crate) fn from_stat(stat: &fs::Stat) -> Self {
+        Self {
+            inode: stat.st_ino as _,
+            modified: (stat.st_mtime as _, stat.st_mtime_nsec as _),
+            changed: (stat.st_ctime as _, stat.st_ctime_nsec as _),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -104,10 +123,7 @@ pub fn review_folder(root: &Path, options: ReviewOptions) -> io::Result<Review> 
     let fd = open_local_root(root)?;
     let stat = fs::fstat(&fd)?;
     let mut report = Review {
-        root_identity: Some(RootIdentity {
-            device: stat.st_dev as _,
-            inode: stat.st_ino as _,
-        }),
+        root_identity: Some(RootIdentity::from_stat(&stat)),
         root_stat: Some(stat),
         ..Review::default()
     };
@@ -190,11 +206,7 @@ fn scan(
                     } else if kind == FileType::RegularFile {
                         entry.status = Status::Uncertain;
                         entry.size = u64::try_from(stat.st_size).ok();
-                        entry.preview_stamp = Some(PreviewStamp {
-                            inode: stat.st_ino as _,
-                            modified: (stat.st_mtime as _, stat.st_mtime_nsec as _),
-                            changed: (stat.st_ctime as _, stat.st_ctime_nsec as _),
-                        });
+                        entry.preview_stamp = Some(PreviewStamp::from_stat(&stat));
                         entry.reason =
                             "The filename alone does not establish the role of this file.";
                     } else if entry.directory {
