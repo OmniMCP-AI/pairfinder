@@ -1,4 +1,7 @@
-use super::{same_remote_file, valid_leaf, Listing, Transfer, MAX_PATH, TIMELIMIT};
+use super::{
+    same_remote_file, valid_leaf, Listing, ProgressReporter, Transfer, TransferProgress, MAX_PATH,
+    TIMELIMIT,
+};
 use openssh_sftp_client::{
     error::SftpErrorKind,
     fs::Fs,
@@ -120,8 +123,9 @@ impl UploadActivity {
         sftp: &Sftp,
         upload: Upload,
         start: impl FnOnce(&Path) -> io::Result<()>,
+        report: impl Fn(TransferProgress) -> io::Result<()>,
     ) -> UploadReport {
-        self.result = Some(self.copy(sftp, upload, start).await);
+        self.result = Some(self.copy(sftp, upload, start, report).await);
         self.finish(sftp).await
     }
 
@@ -159,6 +163,7 @@ impl UploadActivity {
         sftp: &Sftp,
         upload: Upload,
         start: impl FnOnce(&Path) -> io::Result<()>,
+        report: impl Fn(TransferProgress) -> io::Result<()>,
     ) -> Result<Transfer, &'static str> {
         let directory = upload.destination.parent().ok_or(DIRECTORY_CHANGED)?;
         let mut remote = sftp.fs();
@@ -211,6 +216,7 @@ impl UploadActivity {
         request(handle.set_metadata(metadata.create())).await?;
 
         let expected = upload.snapshot.len();
+        let mut progress = ProgressReporter::new(expected, report);
         let mut bytes = 0;
         let mut buffer = [0; 32 * 1024];
         loop {
@@ -223,10 +229,12 @@ impl UploadActivity {
                 return Err(SOURCE_CHANGED);
             }
             request(handle.write_all(&buffer[..count])).await?;
+            progress.copied(bytes)?;
         }
         if bytes != expected {
             return Err(SOURCE_CHANGED);
         }
+        progress.finished_copy()?;
         if sftp.support_fsync() {
             request(handle.sync_all()).await?;
         }

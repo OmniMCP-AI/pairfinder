@@ -153,6 +153,114 @@ async fn openssh_uses_configured_identity_and_requires_a_known_host() {
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
+async fn reports_measured_progress_before_publishing_in_both_directions() {
+    use serde_json::{json, Value};
+    use std::{cell::RefCell, fs};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let local = fixture.path().join("local");
+    let remote = fixture.path().join("remote");
+    fs::create_dir(&local).unwrap();
+    fs::create_dir(&remote).unwrap();
+    let upload = local.join("upload");
+    let download = remote.join("download");
+    let upload_bytes = vec![0xA5; 196_613];
+    let download_bytes = vec![0xBD; 131_083];
+    fs::write(&upload, &upload_bytes).unwrap();
+    fs::write(&download, &download_bytes).unwrap();
+    let mut command = Command::new("/usr/libexec/sftp-server");
+    command.current_dir(&remote);
+    let mut transport = Transport::spawn(command).unwrap();
+    let pid = transport.group;
+    let replies = RefCell::new(Vec::<Value>::new());
+    let result = timeout(Duration::from_secs(3), async {
+        let sftp = transport.connect().await.unwrap();
+        let (tx, rx) = mpsc::channel(3);
+        let directory = fs::canonicalize(&remote).unwrap();
+        let directory = directory.as_os_str().as_bytes().to_vec();
+        for wire_request in [
+            json!({"download": {
+                "directory": directory,
+                "name": b"download",
+                "folder": local.as_os_str().as_bytes(),
+                "protected": [],
+                "progress": true
+            }}),
+            json!({"prepare_upload": {
+                "directory": directory,
+                "source": upload.as_os_str().as_bytes()
+            }}),
+            json!({"upload": true, "progress": true}),
+        ] {
+            assert!(tx
+                .try_send(serde_json::from_value(wire_request).unwrap())
+                .is_ok());
+        }
+        drop(tx);
+        browse(&sftp, rx, &mut UploadActivity::default(), |reply| {
+            let reply = serde_json::to_value(reply)?;
+            let mut replies = replies.borrow_mut();
+            if reply.get("transfer_progress").is_some() {
+                let destination = if replies
+                    .iter()
+                    .any(|reply| reply["transfer"] == "downloaded")
+                {
+                    remote.join("upload")
+                } else {
+                    local.join("download")
+                };
+                if destination.exists() {
+                    return Err(io::Error::other("destination was already published"));
+                }
+            }
+            replies.push(reply);
+            Ok(())
+        })
+        .await
+    })
+    .await;
+    transport.stop().await;
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    result
+        .expect("the SFTP transfer should finish promptly")
+        .unwrap();
+
+    let replies = replies.into_inner();
+    let downloaded = replies
+        .iter()
+        .position(|reply| reply["transfer"] == "downloaded")
+        .unwrap();
+    let uploaded = replies
+        .iter()
+        .position(|reply| reply["upload_result"]["transfer"] == "uploaded")
+        .unwrap();
+    for (messages, total) in [
+        (&replies[..downloaded], 131_083),
+        (&replies[downloaded + 1..uploaded], 196_613),
+    ] {
+        let progress: Vec<_> = messages
+            .iter()
+            .filter_map(|reply| reply.get("transfer_progress"))
+            .collect();
+        assert!(
+            progress.iter().any(|item| item["copied_bytes"]
+                .as_u64()
+                .is_some_and(|bytes| (1..total).contains(&bytes))),
+            "expected in-flight byte counts before the result: {messages:?}"
+        );
+        assert!(progress.iter().all(|item| item["total_bytes"] == total));
+        assert_eq!(progress.last().unwrap()["copied_bytes"], total);
+        assert!(progress
+            .windows(2)
+            .all(|pair| pair[0]["copied_bytes"].as_u64() < pair[1]["copied_bytes"].as_u64()));
+    }
+    assert_eq!(fs::read(local.join("download")).unwrap(), download_bytes);
+    assert_eq!(fs::read(remote.join("upload")).unwrap(), upload_bytes);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
 async fn confirmed_download_copies_the_literal_file_and_skips_a_collision() {
     let fixture = tempfile::tempdir().unwrap();
     let local = fixture.path().join("local");
@@ -168,19 +276,30 @@ async fn confirmed_download_copies_the_literal_file_and_skips_a_collision() {
     let results = timeout(Duration::from_secs(3), async {
         let sftp = transport.connect().await.unwrap();
         let listing = list(&sftp, b".").await.unwrap();
-        let request = DownloadRequest {
-            directory: listing.path.clone(),
-            name: name.to_vec(),
-            folder: local.as_os_str().as_bytes().to_vec(),
-            protected: vec![],
-        };
-        let status = confirmed_download(&sftp, Some(&listing), request).await;
+        let request = serde_json::from_value(serde_json::json!({
+            "directory": listing.path,
+            "name": name,
+            "folder": local.as_os_str().as_bytes(),
+            "protected": []
+        }))
+        .unwrap();
+        let status = confirmed_download(&sftp, Some(&listing), request, |reply| {
+            assert!(matches!(reply, Reply::Transfer(Transfer::Downloading)));
+            Ok(())
+        })
+        .await;
         assert_eq!(status, Ok(Transfer::Downloaded));
         assert_eq!(std::fs::read(&destination).unwrap(), payload);
         std::fs::remove_file(&destination).unwrap();
-        let status = download(&sftp, &listing, name, &local, &[], || {
-            std::fs::write(&destination, b"existing local file")
-        })
+        let status = download(
+            &sftp,
+            &listing,
+            name,
+            &local,
+            &[],
+            || std::fs::write(&destination, b"existing local file"),
+            |_| Ok(()),
+        )
         .await;
         assert_eq!(status, Ok(Transfer::Skipped));
     })
@@ -214,12 +333,22 @@ async fn rejects_a_remote_row_replaced_by_a_symlink_and_a_protected_folder() {
             &protected,
             &[&protected],
             || Ok(()),
+            |_| Ok(()),
         )
         .await;
         assert_eq!(status, Err("The local destination is protected."));
         std::fs::rename(&source, fixture.path().join("original")).unwrap();
         std::os::unix::fs::symlink("original", &source).unwrap();
-        let status = download(&sftp, &listing, b"source", &local, &[], || Ok(())).await;
+        let status = download(
+            &sftp,
+            &listing,
+            b"source",
+            &local,
+            &[],
+            || Ok(()),
+            |_| Ok(()),
+        )
+        .await;
         assert_eq!(
             status,
             Err("The SSH file changed or is no longer a regular file.")
@@ -253,11 +382,19 @@ async fn cancelling_the_stalled_download_removes_its_stage_and_preserves_source(
         let sftp = transport.connect().await.unwrap();
         let listing = list(&sftp, b".").await.unwrap();
         let (started, staged) = oneshot::channel();
-        let operation = download(&sftp, &listing, b"source", &local, &[], || {
-            assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
-            let _ = started.send(());
-            Ok(())
-        });
+        let operation = download(
+            &sftp,
+            &listing,
+            b"source",
+            &local,
+            &[],
+            || {
+                assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+                let _ = started.send(());
+                Ok(())
+            },
+            |_| Ok(()),
+        );
         // The session similarly drops the transfer future when SSH or the browser closes.
         tokio::select! {
             _ = staged => {}
@@ -299,7 +436,7 @@ async fn confirmed_upload_publishes_the_reviewed_file_and_preserves_the_local_so
         .unwrap();
         assert_eq!(std::fs::read_dir(&remote).unwrap().count(), 0);
         let report = UploadActivity::default()
-            .run(&sftp, prepared, |_| Ok(()))
+            .run(&sftp, prepared, |_| Ok(()), |_| Ok(()))
             .await;
         assert_eq!(
             report.transfer,
@@ -343,9 +480,12 @@ async fn upload_preserves_a_dangling_destination_link_created_during_the_transfe
         )
         .unwrap();
         UploadActivity::default()
-            .run(&sftp, prepared, |_| {
-                std::os::unix::fs::symlink("absent-target", &destination)
-            })
+            .run(
+                &sftp,
+                prepared,
+                |_| std::os::unix::fs::symlink("absent-target", &destination),
+                |_| Ok(()),
+            )
             .await
     })
     .await;
@@ -389,7 +529,7 @@ async fn upload_declines_a_local_source_replaced_after_review() {
         std::fs::write(&replacement, b"different data").unwrap();
         std::fs::rename(replacement, &source).unwrap();
         UploadActivity::default()
-            .run(&sftp, prepared, |_| Ok(()))
+            .run(&sftp, prepared, |_| Ok(()), |_| Ok(()))
             .await
     })
     .await;
@@ -437,7 +577,7 @@ async fn canceled_upload_reports_possible_stage_when_creation_was_unacknowledged
                 assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
                 let _ = started.send(stage.as_os_str().as_bytes().to_vec());
                 Ok(())
-            }) => panic!("upload completed while remote staging was stalled"),
+            }, |_| Ok(())) => panic!("upload completed while remote staging was stalled"),
         };
         (announced, activity.finish(&sftp).await)
     })

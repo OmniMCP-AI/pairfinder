@@ -8,7 +8,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStderr, Command};
 use tokio::signal::unix::{signal, SignalKind};
@@ -48,6 +48,7 @@ struct Listing {
 enum Reply<'a> {
     Listing(&'a Listing),
     Transfer(Transfer),
+    TransferProgress(TransferProgress),
     UploadPreview(UploadPreview<'a>),
     Uploading(&'a [u8]),
     UploadResult(UploadReport),
@@ -63,13 +64,66 @@ enum Transfer {
     Skipped,
 }
 
+#[derive(Serialize)]
+struct TransferProgress {
+    copied_bytes: u64,
+    total_bytes: u64,
+}
+
+struct ProgressReporter<F> {
+    total: u64,
+    next_update: Instant,
+    emit: F,
+}
+
+impl<F: Fn(TransferProgress) -> io::Result<()>> ProgressReporter<F> {
+    fn new(total: u64, emit: F) -> Self {
+        Self {
+            total,
+            next_update: Instant::now(),
+            emit,
+        }
+    }
+
+    fn copied(&mut self, bytes: u64) -> Result<(), &'static str> {
+        let now = Instant::now();
+        // Report the first chunk promptly, then limit pipe and UI updates.
+        // Reaching the advertised size only counts after EOF confirms it.
+        if bytes < self.total && now >= self.next_update {
+            self.report(bytes)?;
+            self.next_update = now + Duration::from_millis(200);
+        }
+        Ok(())
+    }
+
+    fn finished_copy(&self) -> Result<(), &'static str> {
+        self.report(self.total)
+    }
+
+    fn report(&self, copied_bytes: u64) -> Result<(), &'static str> {
+        (self.emit)(TransferProgress {
+            copied_bytes,
+            total_bytes: self.total,
+        })
+        .map_err(|_| "The SSH browser closed.")
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Request {
     Browse(Vec<u8>),
-    Download { download: DownloadRequest },
-    PrepareUpload { prepare_upload: PrepareUpload },
-    Upload { upload: bool },
+    Download {
+        download: DownloadRequest,
+    },
+    PrepareUpload {
+        prepare_upload: PrepareUpload,
+    },
+    Upload {
+        upload: bool,
+        #[serde(default)]
+        progress: bool,
+    },
 }
 
 #[derive(Deserialize)]
@@ -84,6 +138,8 @@ struct DownloadRequest {
     name: Vec<u8>,
     folder: Vec<u8>,
     protected: Vec<Vec<u8>>,
+    #[serde(default)]
+    progress: bool,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -331,7 +387,7 @@ async fn serve(
         biased;
         _ = &mut stop => Ok(()),
         message = &mut diagnostics => Err(message.unwrap_or(CONNECTION_ERROR)),
-        result = browse(&sftp, requests, &mut upload) => result,
+        result = browse(&sftp, requests, &mut upload, send) => result,
     };
     let result = if upload.in_progress() {
         let _ = send(Reply::UploadResult(upload.finish(&sftp).await));
@@ -348,6 +404,7 @@ async fn browse(
     sftp: &Sftp,
     mut requests: mpsc::Receiver<Request>,
     activity: &mut UploadActivity,
+    emit: impl Fn(Reply<'_>) -> io::Result<()>,
 ) -> Result<(), &'static str> {
     let mut current = None;
     let mut pending_upload = None;
@@ -364,7 +421,7 @@ async fn browse(
             }
             Request::Download { download } => {
                 pending_upload = None;
-                match confirmed_download(sftp, current.as_ref(), download).await {
+                match confirmed_download(sftp, current.as_ref(), download, &emit).await {
                     Ok(status) => Reply::Transfer(status),
                     Err(error) => Reply::Error(error),
                 }
@@ -381,7 +438,7 @@ async fn browse(
                     Err(error) => Reply::Error(error),
                 }
             }
-            Request::Upload { upload: false } => {
+            Request::Upload { upload: false, .. } => {
                 pending_upload = None;
                 Reply::UploadResult(UploadReport {
                     transfer: None,
@@ -389,18 +446,24 @@ async fn browse(
                     stage: None,
                 })
             }
-            Request::Upload { upload: true } => match pending_upload.take() {
+            Request::Upload {
+                upload: true,
+                progress,
+            } => match pending_upload.take() {
                 Some(upload) => Reply::UploadResult(
                     activity
-                        .run(sftp, upload, |stage| {
-                            send(Reply::Uploading(stage.as_os_str().as_bytes()))
-                        })
+                        .run(
+                            sftp,
+                            upload,
+                            |stage| emit(Reply::Uploading(stage.as_os_str().as_bytes())),
+                            |update| emit_progress(&emit, progress, update),
+                        )
                         .await,
                 ),
                 None => Reply::Error("Review the source and destination before uploading."),
             },
         };
-        send(reply).map_err(|_| "The SSH browser closed.")?;
+        emit(reply).map_err(|_| "The SSH browser closed.")?;
         let Some(next) = requests.recv().await else {
             return Ok(());
         };
@@ -412,6 +475,7 @@ async fn confirmed_download(
     sftp: &Sftp,
     listing: Option<&Listing>,
     request: DownloadRequest,
+    emit: impl Fn(Reply<'_>) -> io::Result<()>,
 ) -> Result<Transfer, &'static str> {
     let listing = listing
         .filter(|listing| listing.path == request.directory)
@@ -430,10 +494,28 @@ async fn confirmed_download(
         .iter()
         .map(|bytes| Path::new(OsStr::from_bytes(bytes)))
         .collect();
-    download(sftp, listing, &request.name, folder, &protected, || {
-        send(Reply::Transfer(Transfer::Downloading))
-    })
+    download(
+        sftp,
+        listing,
+        &request.name,
+        folder,
+        &protected,
+        || emit(Reply::Transfer(Transfer::Downloading)),
+        |update| emit_progress(&emit, request.progress, update),
+    )
     .await
+}
+
+// Each request opts in so previous clients still receive the original reply sequence.
+fn emit_progress(
+    emit: impl Fn(Reply<'_>) -> io::Result<()>,
+    enabled: bool,
+    update: TransferProgress,
+) -> io::Result<()> {
+    if enabled {
+        emit(Reply::TransferProgress(update))?;
+    }
+    Ok(())
 }
 
 fn send(reply: Reply<'_>) -> io::Result<()> {

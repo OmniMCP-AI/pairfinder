@@ -673,6 +673,9 @@ it reports the possible remote staging path. If publication was in progress
 when the connection closed, check the reviewed destination before retrying.
 The final name is only created after transfer and verification.
 
+Uploads and downloads show copied bytes against the file size during transfer,
+then show verification until publication succeeds.
+
 Set `PAIRFINDER_SFTP` to use a custom adapter path.
 The upload and download round trip passed against an isolated loopback OpenSSH
 server with temporary keys and a pretrusted host identity. It checked that

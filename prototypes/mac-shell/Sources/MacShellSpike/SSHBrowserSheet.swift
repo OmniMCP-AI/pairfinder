@@ -23,12 +23,29 @@ private struct SSHListing: Decodable {
     let entries: [Entry]
 }
 
+private struct SSHTransferProgress: Decodable {
+    let copiedBytes: UInt64
+    let totalBytes: UInt64
+
+    private enum CodingKeys: String, CodingKey {
+        case copiedBytes = "copied_bytes"
+        case totalBytes = "total_bytes"
+    }
+
+    var summary: String {
+        let copied = ByteCountFormatter.string(fromByteCount: Int64(clamping: copiedBytes), countStyle: .file)
+        let total = ByteCountFormatter.string(fromByteCount: Int64(clamping: totalBytes), countStyle: .file)
+        return "\(copied) of \(total)"
+    }
+}
+
 private final class SSHBrowserModel: ObservableObject {
     struct DownloadRequest: Encodable {
         let directory: [UInt8]
         let name: [UInt8]
         let folder: [UInt8]
         let protected: [[UInt8]]
+        let progress = true
     }
 
     struct UploadPreview: Decodable {
@@ -51,6 +68,7 @@ private final class SSHBrowserModel: ObservableObject {
 
     private struct UploadDecision: Encodable {
         let upload: Bool
+        let progress = true
     }
 
     private struct ConfirmedDownload: Encodable {
@@ -70,11 +88,13 @@ private final class SSHBrowserModel: ObservableObject {
         let uploadPreview: UploadPreview?
         let uploading: [UInt8]?
         let uploadResult: UploadResult?
+        let transferProgress: SSHTransferProgress?
 
         private enum CodingKeys: String, CodingKey {
             case listing, error, transfer, uploading
             case uploadPreview = "upload_preview"
             case uploadResult = "upload_result"
+            case transferProgress = "transfer_progress"
         }
     }
 
@@ -86,6 +106,7 @@ private final class SSHBrowserModel: ObservableObject {
     @Published private(set) var notice: String?
     @Published private(set) var downloadStage: String?
     @Published private(set) var uploadStage: String?
+    @Published private(set) var transferProgress: SSHTransferProgress?
     @Published private(set) var uploadPreview: UploadPreview?
     @Published private(set) var completedUploads = 0
     var transferStage: String? { uploadStage ?? downloadStage }
@@ -169,6 +190,7 @@ private final class SSHBrowserModel: ObservableObject {
         loading = true
         error = nil
         notice = nil
+        transferProgress = nil
         do {
             var data = try JSONEncoder().encode(request)
             data.append(10)
@@ -225,6 +247,7 @@ private final class SSHBrowserModel: ObservableObject {
             downloadStage = nil
             uploadStage = nil
             uploadStagePath = nil
+            transferProgress = nil
             initialDirectory = nil
             uploadPreview = nil
             try? input?.close()
@@ -264,6 +287,12 @@ private final class SSHBrowserModel: ObservableObject {
                     uploadStagePath = stage
                     continue
                 }
+                if let progress = reply.transferProgress {
+                    if transferStage != nil, progress.copiedBytes <= progress.totalBytes {
+                        transferProgress = progress
+                    }
+                    continue
+                }
                 if let result = reply.uploadResult {
                     receiveUpload(result)
                     continue
@@ -283,6 +312,7 @@ private final class SSHBrowserModel: ObservableObject {
                 }
                 downloadStage = nil
                 uploadStage = nil
+                transferProgress = nil
                 loading = false
             } catch {
                 disconnect()
@@ -309,6 +339,7 @@ private final class SSHBrowserModel: ObservableObject {
         }
         uploadStage = nil
         uploadStagePath = nil
+        transferProgress = nil
         loading = false
     }
 }
@@ -364,7 +395,7 @@ struct SSHBrowserSheet: View {
                     ProgressView(browser.uploadStage != nil ? "Canceling upload…" :
                         (browser.downloadStage != nil ? "Canceling download…" : "Disconnecting…"))
                 } else if browser.loading {
-                    ProgressView(browser.transferStage ?? (browser.listing == nil ? "Connecting to \(host)…" : "Reading directory…"))
+                    progressLabel(host: host)
                 }
             } else if let destination = sendRequest?.destination {
                 Button("Connect to \(destination.alias)") {
@@ -504,6 +535,24 @@ struct SSHBrowserSheet: View {
             Button("Cancel", role: .cancel) {}
         } message: { target in
             Text("SSH session on \(target.login)\n\(target.directory)")
+        }
+    }
+
+    @ViewBuilder
+    private func progressLabel(host: String) -> some View {
+        let label = browser.transferStage ?? (browser.listing == nil ? "Connecting to \(host)…" : "Reading directory…")
+        if let progress = browser.transferProgress {
+            if progress.copiedBytes == progress.totalBytes {
+                ProgressView(browser.uploadStage != nil ? "Verifying upload…" : "Verifying download…")
+            } else {
+                ProgressView(value: Double(progress.copiedBytes), total: Double(progress.totalBytes)) {
+                    Text(label)
+                } currentValueLabel: {
+                    Text(progress.summary)
+                }
+            }
+        } else {
+            ProgressView(label)
         }
     }
 
