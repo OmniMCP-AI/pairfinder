@@ -194,6 +194,7 @@ private struct ShellView: View {
     @StateObject private var imageOverlay = ImageOverlayModel()
     @State private var openWithItem: Item?
     @State private var zipItem: Item?
+    @State private var videoItem: Item?
     @State private var finderTagSelection: FinderTagSelection?
     @State private var finderTagUndo: FinderTagUndo?
     @State private var recoveryRequest: RecoveryRequest?
@@ -314,6 +315,9 @@ private struct ShellView: View {
         }
         .sheet(item: $zipItem) { item in
             ZIPBrowserSheet(path: item.path, name: item.name)
+        }
+        .sheet(item: $videoItem) { item in
+            VideoInspectionSheet(file: item.fileURL)
         }
         .sheet(item: $recoveryRequest) { request in
             RecoverySheet(selectedFiles: request.selectedFiles) {
@@ -508,6 +512,10 @@ private struct ShellView: View {
                     }
                     if !item.directory {
                         Button("Open With…") { openWithItem = item }
+                    }
+                    if selected.count == 1, !item.directory, String(data: item.path, encoding: .utf8) != nil,
+                       LocalVideoInspector.supports(filename: item.name) {
+                        Button("Inspect Video Details…") { videoItem = item }
                     }
                     Button("Finder Tags…") {
                         finderTagSelection = FinderTagSelection(targets: selected.map {

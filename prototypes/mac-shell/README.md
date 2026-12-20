@@ -65,6 +65,16 @@ Right-click a row to open it, choose a compatible macOS application for a file,
 reveal the item in Finder, or open the system share menu. The app chooser
 queries Launch Services and leaves the system default unchanged.
 
+Choose **Inspect Video Details…** from an MP4, M4V or MOV row. The sheet shows
+the chosen executable and why it was selected. Choose **Inspect** to read
+duration and resolution from the local clip. PairFinder searches `PATH`
+and standard package-manager paths for `ffprobe`. The macOS Spotlight command
+`mdls` can supply those properties for indexed files. Choose a preferred tool
+or **Unix tools only** to exclude Spotlight. If an explicit preference cannot
+be used, select an available alternative in the sheet. Inspection requires a
+downloaded file on a local volume and times out after five seconds.
+Installation is managed outside PairFinder.
+
 Choose **Browse ZIP Contents…** from a ZIP file's row menu to see member
 paths, sizes and modification times. Select a member and choose **Preview Text**
 to read an unencrypted UTF-8 text file up to 128 KiB using stored or Deflate
