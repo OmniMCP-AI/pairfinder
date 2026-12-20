@@ -1,0 +1,158 @@
+#![cfg(all(unix, feature = "cloud-browse"))]
+
+use serde_json::{json, Value};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::process::{Command, Output, Stdio};
+use tempfile::TempDir;
+
+const DIGEST: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+struct Fixture(TempDir);
+
+impl Fixture {
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let executable = folder.path().join("rclone");
+        fs::write(
+            &executable,
+            r#"#!/bin/sh
+case "$1:$2" in
+listremotes:--long)
+    printf 'Personal:           drive  Personal Drive\nTeam Work:          drive  Restricted Team Drive\nBackups:            s3     Other provider\n'
+    ;;
+lsjson:'Personal:')
+    printf '[{"Name":"Personal.txt","ID":"personal","IsDir":false,"Size":4}]'
+    ;;
+lsjson:'Team Work:Reports')
+    if [ "${MOCK_MODE:-}" = revoked ]; then
+        printf 'private diagnostics with credential details\n' >&2
+        exit 1
+    fi
+    printf '[{"Name":"Status.txt","ID":"team","IsDir":false,"Size":5,"MimeType":"text/plain","Hashes":{"sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}}]'
+    ;;
+cat:'Team Work:Reports')
+    case " $* " in
+    *" --max-depth 1 --files-from-raw - "*) ;;
+    *) exit 2 ;;
+    esac
+    IFS= read -r name
+    [ "$name" = Status.txt ] || exit 1
+    case "${MOCK_MODE:-}" in
+    interrupted) printf 'he'; exit 1 ;;
+    changed) printf 'wrong' ;;
+    waiting) printf '%s' "$$" > "$MOCK_PID_FILE"; exec /bin/sleep 20 ;;
+    *) printf 'hello' ;;
+    esac
+    ;;
+*) exit 2 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+        Self(folder)
+    }
+
+    fn command(&self, args: &[&str], mode: &str) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pairfinder-cloud"));
+        command
+            .args(args)
+            .env("PAIRFINDER_RCLONE", self.0.path().join("rclone"))
+            .env("MOCK_MODE", mode);
+        command
+    }
+
+    fn run(&self, args: &[&str], mode: &str) -> (Output, Value) {
+        let output = self.command(args, mode).output().unwrap();
+        let result = serde_json::from_slice(&output.stdout).unwrap();
+        (output, result)
+    }
+}
+
+#[test]
+fn browses_only_the_selected_drive_and_folder() {
+    let fixture = Fixture::new();
+    let (_, accounts) = fixture.run(&["accounts"], "");
+    assert_eq!(accounts, json!({"accounts": ["Personal", "Team Work"]}));
+    let (_, personal) = fixture.run(&["list", "Personal", ""], "");
+    assert_eq!(personal["entries"][0]["name"], "Personal.txt");
+    let (_, team) = fixture.run(&["list", "Team Work", "Reports"], "");
+    assert_eq!(team["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(team["entries"][0]["name"], "Status.txt");
+    let (_, invalid) = fixture.run(&["list", "Team Work", "Reports/../Private"], "");
+    assert!(invalid["error"].is_string());
+    let (_, unsupported) = fixture.run(&["list", "Backups", ""], "");
+    assert!(unsupported["error"]
+        .as_str()
+        .unwrap()
+        .contains("configured"));
+    let (output, revoked) = fixture.run(&["list", "Team Work", "Reports"], "revoked");
+    assert!(revoked["error"].as_str().unwrap().contains("access"));
+    assert!(revoked["entries"].is_null());
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn previews_and_verifies_a_reviewed_file_without_overwriting() {
+    let fixture = Fixture::new();
+    let destination = fixture.0.path().join("destination");
+    fs::create_dir(&destination).unwrap();
+    let target = destination.join("Status.txt");
+    let args = ["Team Work", "Reports", "Status.txt", "team", DIGEST];
+    let (_, preview) = fixture.run(&[&["preview"][..], &args].concat(), "");
+    assert_eq!(preview["preview"], "hello");
+    let download = [&["download"][..], &args, &[destination.to_str().unwrap()]].concat();
+    for mode in ["interrupted", "changed", "revoked"] {
+        let (_, failed) = fixture.run(&download, mode);
+        assert!(failed["error"].is_string(), "{mode}: {failed}");
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+    }
+    let (_, completed) = fixture.run(&download, "");
+    assert_eq!(
+        completed["downloaded"],
+        target.canonicalize().unwrap().to_str().unwrap()
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"hello");
+    fs::write(&target, b"preserve").unwrap();
+    let (_, refused) = fixture.run(&download, "");
+    assert!(refused["error"].is_string());
+    assert_eq!(fs::read(&target).unwrap(), b"preserve");
+}
+
+#[test]
+fn cancelling_a_download_stops_the_bridge_and_removes_its_stage() {
+    let fixture = Fixture::new();
+    let pid_file = fixture.0.path().join("bridge.pid");
+    let destination = fixture.0.path().join("destination");
+    fs::create_dir(&destination).unwrap();
+    let child = fixture
+        .command(
+            &[
+                "download",
+                "Team Work",
+                "Reports",
+                "Status.txt",
+                "team",
+                DIGEST,
+                destination.to_str().unwrap(),
+            ],
+            "waiting",
+        )
+        .env("MOCK_PID_FILE", &pid_file)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let bridge = (0..200).find_map(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        fs::read_to_string(&pid_file).ok()?.parse::<i32>().ok()
+    });
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let output = child.wait_with_output().unwrap();
+    let bridge = bridge.expect("the fixture entered the transfer");
+    assert_eq!(unsafe { libc::kill(bridge, 0) }, -1, "bridge still exists");
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+    let (_, team) = fixture.run(&["list", "Personal", ""], "");
+    assert_eq!(team["entries"][0]["name"], "Personal.txt");
+}

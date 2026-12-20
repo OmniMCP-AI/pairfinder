@@ -436,6 +436,36 @@ server with temporary keys and a pretrusted host identity. It checked that
 confirming a preview was required before writing the destination, then
 verified matching bytes in both directions.
 
+Choose **Google Drive…** to browse an existing rclone remote. Set up each
+account separately in rclone with the Google Drive read-only scope. Use
+names that identify the account and location, such as `Personal Drive`
+and `Work Team Drive`. For a restricted team folder, configure a Shared Drive
+remote with the team account and set its root folder ID to the authorized
+folder. See the [rclone Google Drive setup guide](https://rclone.org/drive/).
+PairFinder discovers configured Drive remote names through `rclone listremotes
+--long`. rclone handles sign-in and token refresh. PairFinder browses the chosen
+folder one level at a time and never synchronizes a drive.
+
+Pick a remote, optionally enter a relative folder path, and choose **Browse**.
+**Up** stops at that path. Switching remotes clears the previous folder and
+preview and cancels its request. Folder listings are limited to 5,000 entries
+and 2 MiB of metadata. Shortcuts, Google Docs exports, ambiguous duplicate
+names, and unsupported path components are omitted.
+
+**Preview Text** shows up to 32 KiB of a UTF-8 text file. **Download…** lets you
+review the selected file and local destination before copying a single file up
+to 512 MiB. Both require a SHA-256 from Google Drive. The download checks the
+source identity, byte count, and SHA-256, then creates the reviewed destination
+without replacing an existing item. Downloads require a destination filesystem
+that supports hard links. **Cancel Request** discards an unpublished download.
+An abrupt process kill can leave a private `.pairfinder-cloud-*` staging
+directory in the selected download folder.
+
+Use a current rclone in `PATH`, `/opt/homebrew/bin`, or `/usr/local/bin`. Set
+`PAIRFINDER_RCLONE` to an absolute executable path for another installation.
+`PAIRFINDER_CLOUD` can point to a custom PairFinder adapter. Tests use a local
+fixture for account switching, revoked access, and interrupted downloads.
+
 Choose **SMB…**, enter an address like `smb://server/share`, then choose
 **Connect**. Enter account details in the macOS sign-in prompt if it appears.
 Use **Cancel** to stop a pending connection. PairFinder opens the mounted share

@@ -10,6 +10,8 @@ fn main() {
 }
 
 #[cfg(unix)]
+mod download_stage;
+#[cfg(unix)]
 mod local_destination;
 
 #[cfg(unix)]
