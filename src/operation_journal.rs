@@ -1,17 +1,21 @@
-//! Recovery records for explicit local creates and same-volume regular-file moves.
+//! Recovery records for local creates, copies and same-volume regular-file moves.
 //!
 //! Callers authorize canonical paths and keep their parent directories under
 //! their control throughout a request. Directory handles pin the parents, but
 //! exclusive rename never overwrites a destination. It can still move a
 //! different entry if an outside writer replaces the name after the final
-//! check. Undo of a creation uses a private Recovery folder on the same
+//! check. Undo of a creation or copy uses a private Recovery folder on the same
 //! volume, so even a concurrent change moved in that window stays in Recovery.
 //! Ambiguous records retain their paths for inspection.
 
 use crate::recovery::{open_dir, private_directory_metadata, AmbiguousOutcome, Recovery};
-use crate::{candidate_path, CollisionPolicy, CreateOutcome, MoveOutcome};
+use crate::reviewed_copy::Stage;
+use crate::{
+    candidate_path, finish_staged_file, open_copy_input, stage_file_data, CollisionPolicy,
+    CopyOutcome, CreateOutcome, MoveOutcome,
+};
 use rustix::fs::{
-    flock, fstat, mkdirat, openat, renameat, renameat_with, statat, unlinkat, AtFlags, Dir,
+    flock, fstat, fsync, mkdirat, openat, renameat, renameat_with, statat, unlinkat, AtFlags, Dir,
     FileType, FlockOperation, Mode, OFlags, RenameFlags, Stat,
 };
 use rustix::io::Errno;
@@ -25,6 +29,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OperationStatus {
+    Copying,
     Creating,
     Moving,
     Ready,
@@ -39,6 +44,7 @@ pub struct HistoryItem {
     pub source: Option<PathBuf>,
     pub destination: Option<PathBuf>,
     pub recovery_root: Option<PathBuf>,
+    pub requires_recovery: bool,
     pub status: OperationStatus,
     pub error: Option<String>,
 }
@@ -73,7 +79,7 @@ pub(crate) struct FileState {
 impl FileState {
     pub(crate) fn of(stat: &Stat) -> io::Result<Self> {
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
-            return Err(io::Error::other("journaled moves require a regular file"));
+            return Err(io::Error::other("operation requires a regular file"));
         }
         Ok(Self::metadata(stat))
     }
@@ -133,6 +139,8 @@ impl CreationKind {
 struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     creation: Option<CreationKind>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    copy: bool,
     source: Option<Vec<u8>>,
     destination: Vec<u8>,
     source_directory: Option<Identity>,
@@ -144,6 +152,10 @@ struct Record {
 }
 
 impl Record {
+    fn requires_recovery(&self) -> bool {
+        self.copy || self.creation.is_some()
+    }
+
     fn paths(&self) -> (Option<PathBuf>, PathBuf) {
         let source = self.source.clone().map(std::ffi::OsString::from_vec);
         let destination = std::ffi::OsString::from_vec(self.destination.clone());
@@ -217,6 +229,11 @@ impl OperationJournal {
 
     fn save(&self, id: &str, record: &Record, replace: bool) -> io::Result<()> {
         self.save_named(&Self::record_name(id)?, record, replace)
+    }
+
+    fn discard(&self, id: &str) -> io::Result<()> {
+        unlinkat(&self.dir, Self::record_name(id)?, AtFlags::empty())?;
+        self.dir.sync_all()
     }
 
     pub(crate) fn save_named(
@@ -295,6 +312,7 @@ impl OperationJournal {
                         id: id.to_owned(),
                         source,
                         destination: Some(destination),
+                        requires_recovery: record.requires_recovery(),
                         recovery_root: record
                             .recovery_root
                             .map(|root| std::ffi::OsString::from_vec(root).into()),
@@ -307,6 +325,7 @@ impl OperationJournal {
                     source: None,
                     destination: None,
                     recovery_root: None,
+                    requires_recovery: false,
                     status: OperationStatus::Damaged,
                     error: Some(error.to_string()),
                 },
@@ -352,6 +371,7 @@ impl OperationJournal {
             let id = operation_id()?;
             let record = Record {
                 creation: None,
+                copy: false,
                 source: Some(source.as_os_str().as_bytes().to_vec()),
                 destination: candidate.as_os_str().as_bytes().to_vec(),
                 source_directory: Some(Identity::of(&fstat(&source_dir)?)),
@@ -363,6 +383,112 @@ impl OperationJournal {
             self.save(&id, &record, false)?;
             self.apply(&id, record, &source_dir, &destination_dir)?;
             return Ok(MoveOutcome::Moved(candidate));
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "no available destination name",
+        ))
+    }
+
+    /// Copy a regular file without replacing entries and record its destination for Undo.
+    pub fn copy_file(
+        &self,
+        source: &Path,
+        destination: &Path,
+        policy: CollisionPolicy,
+    ) -> io::Result<CopyOutcome> {
+        self.protect(source)?;
+        self.protect(destination)?;
+        let input = open_copy_input(source)?;
+        let before = FileState::of(&fstat(&input)?)?;
+        let (parent, name) = split_open(destination)?;
+        if policy == CollisionPolicy::Skip {
+            match statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(_) => return Ok(CopyOutcome::Skipped(destination.to_path_buf())),
+                Err(Errno::NOENT) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let parent_path = destination.parent().unwrap();
+        let parent_identity = Identity::of(&fstat(&parent)?);
+        let stage = Stage::new(&parent)?;
+        let staged = stage.create_data()?;
+        stage_file_data(&input, &staged)?;
+        let after = FileState::of(&fstat(&input)?)?;
+        if before != after {
+            return Err(io::Error::other("source changed while copying"));
+        }
+        finish_staged_file(&staged, before.mode)?;
+        let staged_state = FileState::of(&fstat(&staged)?)?;
+
+        for number in 1..=10_000 {
+            let candidate = candidate_path(destination, number)?;
+            self.protect(&candidate)?;
+            let name = candidate.file_name().unwrap();
+            match statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(_) if policy == CollisionPolicy::Skip => {
+                    return Ok(CopyOutcome::Skipped(candidate));
+                }
+                Ok(_) => continue,
+                Err(Errno::NOENT) => {}
+                Err(error) => return Err(error.into()),
+            }
+            let id = operation_id()?;
+            let mut record = Record {
+                creation: None,
+                copy: true,
+                source: Some(source.as_os_str().as_bytes().to_vec()),
+                destination: candidate.as_os_str().as_bytes().to_vec(),
+                source_directory: None,
+                destination_directory: parent_identity.clone(),
+                file: Some(staged_state.clone()),
+                recovery_root: None,
+                status: OperationStatus::Copying,
+            };
+            self.save(&id, &record, false)?;
+            if let Err(error) = check_directory(parent_path, &parent_identity) {
+                self.discard(&id)?;
+                return Err(error);
+            }
+            if let Err(error) = renameat_with(
+                &stage.directory,
+                "data",
+                &parent,
+                name,
+                RenameFlags::NOREPLACE,
+            ) {
+                self.discard(&id)?;
+                if error == Errno::EXIST {
+                    if policy == CollisionPolicy::Skip {
+                        return Ok(CopyOutcome::Skipped(candidate));
+                    }
+                    continue;
+                }
+                return Err(error.into());
+            }
+            let confirmed = (|| -> io::Result<()> {
+                #[cfg(test)]
+                if self.interrupt_after_change {
+                    return Err(io::Error::other("simulated interruption after copy"));
+                }
+                let published = file_state(&parent, name)?;
+                let mut expected = staged_state;
+                expected.changed = published.changed;
+                if published != expected {
+                    return Err(io::Error::other("copied file changed during publication"));
+                }
+                fsync(&stage.directory)?;
+                parent.sync_all()?;
+                check_directory(parent_path, &parent_identity)?;
+                if file_state(&parent, name)? != published {
+                    return Err(io::Error::other("copied file changed after publication"));
+                }
+                record.file = Some(published);
+                record.status = OperationStatus::Ready;
+                self.save(&id, &record, true)
+            })();
+            confirmed.map_err(|error| uncertain(&id, &candidate, error))?;
+            return Ok(CopyOutcome::Copied(candidate));
         }
         Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -414,6 +540,7 @@ impl OperationJournal {
             let id = operation_id()?;
             let mut record = Record {
                 creation: Some(kind),
+                copy: false,
                 source: None,
                 destination: candidate.as_os_str().as_bytes().to_vec(),
                 source_directory: None,
@@ -427,8 +554,7 @@ impl OperationJournal {
             let created_file = match kind.create(&parent, name) {
                 Ok(file) => file,
                 Err(error) => {
-                    unlinkat(&self.dir, Self::record_name(&id)?, AtFlags::empty())?;
-                    self.dir.sync_all()?;
+                    self.discard(&id)?;
                     if error == Errno::EXIST {
                         if policy == CollisionPolicy::Skip {
                             return Ok(CreateOutcome::Skipped(candidate));
@@ -464,7 +590,7 @@ impl OperationJournal {
                 record.status = OperationStatus::Ready;
                 self.save(&id, &record, true)
             })();
-            confirmed.map_err(|error| creation_uncertain(&id, &candidate, error))?;
+            confirmed.map_err(|error| uncertain(&id, &candidate, error))?;
             return Ok(CreateOutcome::Created(candidate));
         }
         Err(io::Error::new(
@@ -482,7 +608,7 @@ impl OperationJournal {
         self.undo_record(id, None, authorize)
     }
 
-    /// Undo a completed creation by moving the unchanged empty item into Recovery.
+    /// Undo a completed creation or copy by moving the unchanged item into Recovery.
     /// A move or rename can also be undone with this method.
     pub fn undo_with_recovery(
         &self,
@@ -507,14 +633,17 @@ impl OperationJournal {
         let (source, destination) = record.paths();
         self.protect(&destination)?;
         authorize(&destination)?;
-        if let Some(kind) = record.creation {
-            if source.is_some() || record.source_directory.is_some() {
-                return Err(io::Error::other("invalid creation record"));
+        if record.requires_recovery() {
+            if record.source_directory.is_some()
+                || record.copy != source.is_some()
+                || (record.copy && record.creation.is_some())
+            {
+                return Err(io::Error::other("invalid copy or creation record"));
             }
             let recovery = recovery.ok_or_else(|| {
-                io::Error::other("choose a same-volume Recovery folder to undo creation")
+                io::Error::other("choose a same-volume Recovery folder to undo this operation")
             })?;
-            return self.undo_creation(id, record, destination, kind, recovery);
+            return self.undo_to_recovery(id, record, destination, recovery);
         }
         let source = source.ok_or_else(|| io::Error::other("missing move source"))?;
         self.protect(&source)?;
@@ -546,12 +675,11 @@ impl OperationJournal {
         Ok(source)
     }
 
-    fn undo_creation(
+    fn undo_to_recovery(
         &self,
         id: &str,
         mut record: Record,
         destination: PathBuf,
-        kind: CreationKind,
         recovery: &Recovery,
     ) -> io::Result<PathBuf> {
         self.protect(recovery.root())?;
@@ -559,26 +687,37 @@ impl OperationJournal {
         let expected = record
             .file
             .as_ref()
-            .ok_or_else(|| io::Error::other("invalid creation record"))?;
+            .ok_or_else(|| io::Error::other("missing recorded file state"))?;
+        let changed = || {
+            io::Error::other(if record.copy {
+                "copied file changed since the operation"
+            } else {
+                "created item changed since the operation"
+            })
+        };
         require_directory_identity(&parent, &record.destination_directory)?;
         if &entry_state(&parent, name)? != expected {
-            return Err(io::Error::other("created item changed since the operation"));
+            return Err(changed());
         }
         record.status = OperationStatus::Undoing;
         record.recovery_root = Some(recovery.root().as_os_str().as_bytes().to_vec());
         self.save(id, &record, true)?;
         match recovery.move_item_checked(&destination, |parent, item| {
             require_directory_identity(parent, &record.destination_directory)?;
-            let state = FileState::metadata(&fstat(item)?);
+            let stat = fstat(item)?;
+            let state = FileState::metadata(&stat);
             if &state != expected {
-                return Err(io::Error::other("created item changed since the operation"));
+                return Err(changed());
             }
-            kind.check_empty(item, &state)
+            match record.creation {
+                Some(kind) => kind.check_empty(item, &state),
+                None => FileState::of(&stat).map(|_| ()),
+            }
         }) {
             Ok(_) => {
                 #[cfg(test)]
                 if self.interrupt_after_change {
-                    return Err(creation_uncertain(
+                    return Err(uncertain(
                         id,
                         &destination,
                         io::Error::other("simulated interruption after moving to Recovery"),
@@ -591,7 +730,7 @@ impl OperationJournal {
                     .get_ref()
                     .is_some_and(|cause| cause.is::<AmbiguousOutcome>()) =>
             {
-                return Err(creation_uncertain(id, &destination, error));
+                return Err(uncertain(id, &destination, error));
             }
             Err(error) => {
                 record.status = OperationStatus::Ready;
@@ -601,7 +740,7 @@ impl OperationJournal {
             }
         }
         self.save(id, &record, true)
-            .map_err(|error| creation_uncertain(id, &destination, error))?;
+            .map_err(|error| uncertain(id, &destination, error))?;
         Ok(destination)
     }
 
@@ -712,7 +851,7 @@ fn operation_id() -> io::Result<String> {
     Ok(format!("{:020}-{}", stamp.as_nanos(), std::process::id()))
 }
 
-fn creation_uncertain(id: &str, path: &Path, error: io::Error) -> io::Error {
+fn uncertain(id: &str, path: &Path, error: io::Error) -> io::Error {
     io::Error::other(format!(
         "operation {id} could not be confirmed; inspect {}: {error}",
         path.display()
@@ -758,6 +897,40 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn copy_interrupted_after_publication_requires_inspection_after_reopen() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().canonicalize()?;
+        let journal_path = root.join("history");
+        let source = root.join("draft");
+        let destination = root.join("report");
+        fs::write(&source, b"draft")?;
+        let mut journal = OperationJournal::open(&journal_path)?;
+        journal.interrupt_after_change = true;
+        let error = journal
+            .copy_file(&source, &destination, CollisionPolicy::Skip)
+            .unwrap_err();
+        assert!(error.to_string().contains("could not be confirmed"));
+        drop(journal);
+
+        let reopened = OperationJournal::open(&journal_path)?;
+        let items = reopened.items()?;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].status, OperationStatus::Copying);
+        assert_eq!(items[0].source.as_ref(), Some(&source));
+        assert_eq!(items[0].destination.as_ref(), Some(&destination));
+        let recovery_path = root.join("recovery");
+        fs::DirBuilder::new().mode(0o700).create(&recovery_path)?;
+        let recovery = Recovery::open(&recovery_path)?;
+        assert!(reopened
+            .undo_with_recovery(&items[0].id, &recovery, |_| Ok(()))
+            .is_err());
+        assert!(recovery.items()?.is_empty());
+        assert_eq!(fs::read(source)?, b"draft");
+        assert_eq!(fs::read(destination)?, b"draft");
+        Ok(())
+    }
 
     #[test]
     fn creation_interrupted_before_completion_requires_inspection_after_reopen() -> io::Result<()> {

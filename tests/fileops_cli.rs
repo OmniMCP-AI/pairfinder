@@ -1,6 +1,11 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
-use std::{fs, io, os::unix::fs::DirBuilderExt, path::Path, process::Command};
+use std::{
+    fs, io,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::Path,
+    process::Command,
+};
 
 #[test]
 fn move_reports_keep_both_and_discloses_no_undo() -> io::Result<()> {
@@ -109,6 +114,111 @@ fn undo_recovers_only_the_new_keep_both_file_after_restart() -> io::Result<()> {
     let path = tree.path().canonicalize()?.join("notes (2).txt");
     recovery.restore(&items[0].id, &path)?;
     assert_eq!(fs::read(path)?, b"");
+    Ok(())
+}
+
+#[test]
+fn undo_recovers_only_the_new_keep_both_copy_after_restart() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    let recovery = create_recovery(root)?;
+    let source = root.join("source.txt");
+    fs::write(&source, b"source contents")?;
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o751))?;
+    fs::write(root.join("report.txt"), b"original destination")?;
+
+    let skipped = journal_command(root, &["copy", "--skip", "source.txt", "report.txt"])?;
+    assert!(skipped.status.success());
+    let outcome: serde_json::Value = serde_json::from_slice(&skipped.stdout)?;
+    assert_eq!(outcome["status"], "skipped");
+    let history: serde_json::Value =
+        serde_json::from_slice(&journal_command(root, &["history"])?.stdout)?;
+    assert_eq!(history, serde_json::json!([]));
+
+    let copied = journal_command(root, &["copy", "--keep-both", "source.txt", "report.txt"])?;
+    assert!(
+        copied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&copied.stderr)
+    );
+    let outcome: serde_json::Value = serde_json::from_slice(&copied.stdout)?;
+    assert_eq!(outcome["status"], "copied");
+    let path = root.canonicalize()?.join("report (2).txt");
+    assert_eq!(outcome["path"].as_str(), path.to_str());
+    assert_eq!(fs::read(&path)?, b"source contents");
+    assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o751);
+    let history: serde_json::Value =
+        serde_json::from_slice(&journal_command(root, &["history"])?.stdout)?;
+    assert_eq!(history[0]["status"], "ready");
+    assert_eq!(history[0]["requires_recovery"], true);
+    assert_eq!(
+        history[0]["source"].as_str(),
+        root.canonicalize()?.join("source.txt").to_str()
+    );
+    assert_eq!(history[0]["destination"].as_str(), path.to_str());
+    let id = history[0]["id"].as_str().unwrap();
+
+    fs::write(&source, b"newer source contents")?;
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o640))?;
+    let source_before_undo = fs::metadata(&source)?;
+    assert!(!journal_command(root, &["undo", id])?.status.success());
+    let undone = journal_command(root, &["undo", id, "recovery"])?;
+    assert!(
+        undone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&undone.stderr)
+    );
+    assert!(!path.exists());
+    let source_after_undo = fs::metadata(&source)?;
+    assert_eq!(
+        source_after_undo.permissions(),
+        source_before_undo.permissions()
+    );
+    assert_eq!(
+        source_after_undo.modified()?,
+        source_before_undo.modified()?
+    );
+    assert_eq!(fs::read(source)?, b"newer source contents");
+    assert_eq!(fs::read(root.join("report.txt"))?, b"original destination");
+
+    let items = recovery.items()?;
+    assert_eq!(items.len(), 1);
+    recovery.restore(&items[0].id, &path)?;
+    assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o751);
+    assert_eq!(fs::read(path)?, b"source contents");
+    Ok(())
+}
+
+#[test]
+fn undo_preserves_an_edit_or_replacement_of_a_copy() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    let recovery = create_recovery(root)?;
+    fs::write(root.join("source"), b"draft")?;
+    assert!(
+        journal_command(root, &["copy", "--skip", "source", "copy"])?
+            .status
+            .success()
+    );
+    let id = completed_operation_id(root)?;
+    let path = root.join("copy");
+
+    // The edit keeps the same inode and size.
+    fs::write(&path, b"edits")?;
+    let undone = journal_command(root, &["undo", &id, "recovery"])?;
+    assert!(!undone.status.success());
+    assert!(String::from_utf8_lossy(&undone.stderr).contains("copied file changed"));
+    assert_eq!(fs::read(&path)?, b"edits");
+
+    fs::rename(&path, root.join("edited"))?;
+    fs::write(&path, b"draft")?;
+    assert!(!journal_command(root, &["undo", &id, "recovery"])?
+        .status
+        .success());
+    assert_eq!(fs::read(path)?, b"draft");
+    assert_eq!(fs::read(root.join("edited"))?, b"edits");
+    assert_eq!(fs::read(root.join("source"))?, b"draft");
+    assert!(recovery.items()?.is_empty());
     Ok(())
 }
 
@@ -262,11 +372,27 @@ fn unrecorded_operations_protect_a_journal_without_creating_it() -> io::Result<(
     let copied = run(&["copy", "--skip", "draft", "state/history"])?;
     assert!(!copied.status.success());
     assert!(String::from_utf8_lossy(&copied.stderr).contains("protected journal location"));
+    let copied = run(&["copy", "--skip", "draft", "copy"])?;
+    assert!(copied.status.success());
+    assert!(String::from_utf8_lossy(&copied.stderr).contains("no undo"));
+    assert_eq!(fs::read(tree.path().join("copy"))?, b"draft");
     let renamed = run(&["rename", "--skip", "draft", "report"])?;
     assert!(renamed.status.success());
     assert!(String::from_utf8_lossy(&renamed.stderr).contains("no undo"));
     assert_eq!(fs::read(tree.path().join("report"))?, b"draft");
     assert!(!tree.path().join("state/history").exists());
+
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(tree.path().join("state/history"))?;
+    fs::write(
+        tree.path().join("state/history/record.json"),
+        b"journal entry",
+    )?;
+    let copied = run(&["copy", "--skip", "state/history/record.json", "record"])?;
+    assert!(!copied.status.success());
+    assert!(String::from_utf8_lossy(&copied.stderr).contains("protected journal location"));
+    assert!(!tree.path().join("record").exists());
     Ok(())
 }
 
