@@ -1,6 +1,9 @@
 use super::{check, check_directory, open_directory, path_denied, AuthorizedRead, Grant};
 use crate::{disk_scan::ScanScope, disk_usage, exact_duplicates};
-use rustix::fs::Stat;
+use rustix::{
+    fd::OwnedFd,
+    fs::{openat, Mode, OFlags, Stat},
+};
 use serde::Serialize;
 use std::{
     cell::{Cell, RefCell},
@@ -59,10 +62,18 @@ impl AuthorizedRead {
     fn scan<T>(
         &self,
         cancelled: &dyn Fn() -> bool,
-        operation: impl FnOnce(cap_std::fs::Dir, ScanScope<'_>) -> io::Result<T>,
+        operation: impl FnOnce(OwnedFd, ScanScope<'_>) -> io::Result<T>,
     ) -> io::Result<T> {
         check(&self.grant, cancelled)?;
         let directory = open_directory(&self.grant, &self.relative)?;
+        // The capability descriptor can be O_PATH on Linux. Open a readable
+        // description of that same pinned directory for the scanner.
+        let directory = openat(
+            &directory,
+            ".",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
         let stopped = || {
             cancelled()
                 || self.grant.check_active().is_err()
@@ -120,7 +131,7 @@ impl AuthorizedRead {
             ));
         }
         self.scan(cancelled, |directory, scope| {
-            let report = exact_duplicates::scan_pinned(directory.into_std_file().into(), scope)?;
+            let report = exact_duplicates::scan_pinned(directory, scope)?;
             let mut details = DetailBudget::new(limit);
             let groups = report
                 .groups
