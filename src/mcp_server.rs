@@ -2,6 +2,8 @@ use crate::mcp::{
     Access, AuthorizedRead, ListResult, PreviewMetadata, ReadAccess, SearchResult,
     SpringCleaningV1Grant,
 };
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use crate::mcp::{SpringCleaningMove, SpringCleaningMoveAccess};
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig},
@@ -34,10 +36,20 @@ pub struct PreviewRequest {
 #[serde(deny_unknown_fields)]
 struct SpringCleaningRequest {}
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SpringCleaningMoveRequest {
+    /// Root-relative components of one file from the Spring Cleaning v1 review.
+    source: Vec<String>,
+}
+
 #[derive(Clone)]
 pub struct Server {
     access: Reader,
     spring_cleaning_v1: Option<SpringCleaningV1Grant>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    spring_cleaning_moves_v1: Option<Arc<SpringCleaningMoveAccess>>,
     slots: Arc<tokio::sync::Semaphore>,
 }
 
@@ -95,6 +107,8 @@ impl Server {
         Self {
             access: Reader::Granted(access),
             spring_cleaning_v1: None,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            spring_cleaning_moves_v1: None,
             slots: Arc::new(tokio::sync::Semaphore::new(capacity.min(4))),
         }
     }
@@ -103,6 +117,8 @@ impl Server {
         Self {
             access: Reader::Trusted(access),
             spring_cleaning_v1: None,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            spring_cleaning_moves_v1: None,
             slots: Arc::new(tokio::sync::Semaphore::new(capacity.min(4))),
         }
     }
@@ -110,7 +126,31 @@ impl Server {
     /// Enable the reviewed skill on the server instance for the approved connection.
     pub fn with_spring_cleaning_v1(mut self, grant: SpringCleaningV1Grant) -> Self {
         self.spring_cleaning_v1 = Some(grant);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            self.spring_cleaning_moves_v1 = None;
+        }
         self
+    }
+
+    /// Let this client request one recipe move at a time. Only the trusted local
+    /// decision callback can authorize it. It must show the exact changes and
+    /// observe the supplied stop signal while waiting for a user decision.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn with_spring_cleaning_v1_moves(
+        self,
+        grant: SpringCleaningV1Grant,
+        journal: std::path::PathBuf,
+        decide: impl Fn(&SpringCleaningMove<'_>, &dyn Fn() -> bool) -> io::Result<bool>
+            + Send
+            + Sync
+            + 'static,
+    ) -> io::Result<Self> {
+        let mut server = self.with_spring_cleaning_v1(grant.clone());
+        server.spring_cleaning_moves_v1 = Some(Arc::new(SpringCleaningMoveAccess::new(
+            grant, journal, decide,
+        )?));
+        Ok(server)
     }
 
     fn available_tools(&self) -> ToolRouter<Self> {
@@ -125,6 +165,14 @@ impl Server {
             .is_some_and(SpringCleaningV1Grant::is_active)
         {
             router.remove_route("spring_cleaning_review_v1");
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if !self
+            .spring_cleaning_moves_v1
+            .as_ref()
+            .is_some_and(|access| access.grant.is_active())
+        {
+            router.remove_route("spring_cleaning_propose_move_v1");
         }
         router
     }
@@ -235,70 +283,105 @@ impl Server {
         .await
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tool(
+        description = "Request a local approval to move one draft to its Spring Cleaning v1 destination. The local user sees the exact move and any folders it would create.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn spring_cleaning_propose_move_v1(
+        &self,
+        Parameters(args): Parameters<SpringCleaningMoveRequest>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        let Some(access) = self.spring_cleaning_moves_v1.clone() else {
+            return render(Err("Spring Cleaning v1 moves are not enabled".into()));
+        };
+        let result = self
+            .worker(&ctx, move |cancelled| {
+                let result = access
+                    .propose(&args.source, cancelled)
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&result).map_err(|e| e.to_string())
+            })
+            .await;
+        render(result)
+    }
+
     async fn read<T: Serialize>(
         &self,
         target: ReadTarget,
         ctx: RequestContext<RoleServer>,
         operation: impl FnOnce(&ReadRequest<'_>, &dyn Fn() -> bool) -> io::Result<T> + Send + 'static,
     ) -> CallToolResult {
-        if ctx.ct.is_cancelled() {
-            return render(Err("cancelled".into()));
-        }
-        let permit = match self.slots.clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) => return render(Err("server busy".into())),
-        };
         let access = self.access.clone();
+        let result = self
+            .worker(&ctx, move |cancelled| {
+                let request = match (&target, &access) {
+                    (ReadTarget::SpringCleaningV1(grant), _) => {
+                        ReadRequest::Granted(grant.authorize().map_err(|e| e.to_string())?)
+                    }
+                    (ReadTarget::Path(path), Reader::Granted(access)) => ReadRequest::Granted(
+                        access
+                            .authorize(Path::new(path))
+                            .map_err(|e| e.to_string())?,
+                    ),
+                    (ReadTarget::Path(path), Reader::Trusted(reader)) => {
+                        ReadRequest::Trusted(reader.as_ref(), Path::new(path))
+                    }
+                };
+                let result = operation(&request, cancelled).map_err(|e| e.to_string())?;
+                let payload = serde_json::to_string(&result).map_err(|e| e.to_string())?;
+                let grant = match request {
+                    ReadRequest::Granted(grant) => {
+                        grant.revalidate(cancelled).map_err(|e| e.to_string())?;
+                        Some(grant)
+                    }
+                    ReadRequest::Trusted(..) => None,
+                };
+                Ok::<_, String>((grant, payload))
+            })
+            .await;
+        render(result.and_then(|(grant, payload)| {
+            if ctx.ct.is_cancelled() {
+                return Err("cancelled".into());
+            }
+            if let Some(grant) = grant {
+                grant.check_active().map_err(|e| e.to_string())?;
+            }
+            Ok(payload)
+        }))
+    }
+
+    async fn worker<T: Send + 'static>(
+        &self,
+        ctx: &RequestContext<RoleServer>,
+        run: impl FnOnce(&dyn Fn() -> bool) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        if ctx.ct.is_cancelled() {
+            return Err("cancelled".into());
+        }
+        let permit = self
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| "server busy")?;
         let token = ctx.ct.clone();
         let worker = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let cancelled = || token.is_cancelled();
-            if cancelled() {
+            if token.is_cancelled() {
                 return Err("cancelled".into());
             }
-            let request = match (&target, &access) {
-                (ReadTarget::SpringCleaningV1(grant), _) => {
-                    ReadRequest::Granted(grant.authorize().map_err(|e| e.to_string())?)
-                }
-                (ReadTarget::Path(path), Reader::Granted(access)) => ReadRequest::Granted(
-                    access
-                        .authorize(Path::new(path))
-                        .map_err(|e| e.to_string())?,
-                ),
-                (ReadTarget::Path(path), Reader::Trusted(reader)) => {
-                    ReadRequest::Trusted(reader.as_ref(), Path::new(path))
-                }
-            };
-            let result = operation(&request, &cancelled).map_err(|e| e.to_string())?;
-            let payload = serde_json::to_string(&result).map_err(|e| e.to_string())?;
-            let grant = match request {
-                ReadRequest::Granted(grant) => {
-                    grant.revalidate(&cancelled).map_err(|e| e.to_string())?;
-                    Some(grant)
-                }
-                ReadRequest::Trusted(..) => None,
-            };
-            Ok::<_, String>((grant, payload))
+            run(&|| token.is_cancelled())
         });
-        let result = tokio::select! {
+        tokio::select! {
             biased;
-            _ = ctx.ct.cancelled() => return render(Err("cancelled".into())),
-            result = worker => result,
-        };
-        render(
-            result
-                .map_err(|e| e.to_string())
-                .and_then(|r| r)
-                .and_then(|(grant, payload)| {
-                    if ctx.ct.is_cancelled() {
-                        return Err("cancelled".into());
-                    }
-                    if let Some(grant) = grant {
-                        grant.check_active().map_err(|e| e.to_string())?;
-                    }
-                    Ok(payload)
-                }),
-        )
+            _ = ctx.ct.cancelled() => Err("cancelled".into()),
+            result = worker => result.map_err(|e| e.to_string())?,
+        }
     }
 }
 

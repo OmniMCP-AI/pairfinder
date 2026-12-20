@@ -154,6 +154,14 @@ async fn explicit_root_enables_a_stdio_client() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     assert!(denied, "grant was not revoked");
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while child.0.try_wait().unwrap().is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("host should exit even while the client still holds stdin");
     client.cancel().await.unwrap();
     drop(child);
     #[cfg(unix)]
@@ -187,6 +195,12 @@ async fn explicitly_granted_spring_cleaning_v1_can_be_reviewed_and_revoked_over_
     let name = "spring_cleaning_review_v1";
     let tools = client.list_all_tools().await.unwrap();
     let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+    let move_tool = "spring_cleaning_propose_move_v1";
+    assert!(!tools.iter().any(|tool| tool.name == move_tool));
+    assert!(client
+        .call_tool(CallToolRequestParams::new(move_tool))
+        .await
+        .is_err());
     let annotations = tool.annotations.as_ref().unwrap();
     assert_eq!(annotations.read_only_hint, Some(true));
     assert_eq!(annotations.destructive_hint, Some(false));
