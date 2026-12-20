@@ -72,7 +72,9 @@ struct SpringCleaningSheet: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .textSelection(.enabled)
-            Text("Scans local names and metadata up to 1,000 entries and 6 levels. Space previews the selected original.")
+            Text(request.reviewedImport
+                 ? "Scans local names and metadata up to 1,000 entries and 6 levels."
+                 : "Scans local names and metadata up to 1,000 entries and 6 levels. Space previews the selected original.")
                 .foregroundStyle(.secondary)
             HStack {
                 TextField("Exclude relative paths (one per line)", text: $exclusions, axis: .vertical)
@@ -141,18 +143,22 @@ struct SpringCleaningSheet: View {
                         .disabled(batchRunning || loading || adviceReport == nil)
                 }
                 Spacer()
-                Button(previewOpen ? "Hide Preview" : "Preview") {
-                    previewedEntry = previewOpen ? nil : selected
-                }
+                if !request.reviewedImport {
+                    Button(previewOpen ? "Hide Preview" : "Preview") {
+                        previewedEntry = previewOpen ? nil : selected
+                    }
                     .keyboardShortcut(.space, modifiers: [])
                     .disabled(selectedEntry == nil || input != nil)
-                Button("History…") { historyOpen = true }.disabled(batchRunning)
+                    Button("History…") { historyOpen = true }.disabled(batchRunning)
+                }
                 if batchRunning {
                     Button("Stop") { stopBatch() }
                 } else {
                     Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-                    Button("Review Changes…", action: reviewChanges)
-                        .disabled(approvalPipe == nil || !hasProposedChanges)
+                    if !request.reviewedImport {
+                        Button("Review Changes…", action: reviewChanges)
+                            .disabled(approvalPipe == nil || !hasProposedChanges)
+                    }
                 }
             }
         }
@@ -460,7 +466,8 @@ struct SpringCleaningSheet: View {
         } else { pipe = nil }
         output = Data()
         approvalPipe = pipe
-        worker.submit(executable: CleaningCommands.executable, arguments: arguments, input: pipe, onData: { data in
+        let executable = request.reviewedImport ? CleaningCommands.builtInExecutable : CleaningCommands.executable
+        worker.submit(executable: executable, arguments: arguments, input: pipe, onData: { data in
             guard id == reviewID else { return }
             output.append(data)
             if report == nil, !batchRunning, let end = output.firstIndex(of: 10) {

@@ -229,6 +229,8 @@ struct CleaningPlanSheet: View {
 }
 
 enum CleaningCommands {
+    static var builtInExecutable: String { AdapterLocator.executable("pairfinder-cleaning") }
+
     static var executable: String {
         AdapterLocator.executable("pairfinder-cleaning", override: "PAIRFINDER_CLEANING")
     }

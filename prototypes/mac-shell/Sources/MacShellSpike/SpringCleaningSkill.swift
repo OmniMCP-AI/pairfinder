@@ -5,10 +5,12 @@ struct SpringCleaningRequest: Identifiable {
     let id = UUID()
     let root: Data
     let skill: SpringCleaningSkill?
+    let reviewedImport: Bool
 
-    init(root: Data, skill: SpringCleaningSkill? = nil) {
+    init(root: Data, skill: SpringCleaningSkill? = nil, reviewedImport: Bool = false) {
         self.root = root
         self.skill = skill
+        self.reviewedImport = reviewedImport
     }
 
     var folder: String? { String(data: root, encoding: .utf8) }
@@ -196,7 +198,7 @@ enum SkillImport {
                     return .init(filename: filename, text: nil)
                 }
             }
-        return .review(ThirdPartySkillReview(document: text, licenses: licenses))
+        return .review(ThirdPartySkillReview(source: url.standardizedFileURL, document: text, licenses: licenses))
     }
 
     private static func readText(_ filename: String, in directory: Int32) throws -> (Data, String) {
@@ -230,12 +232,18 @@ struct ThirdPartySkillReview: Identifiable {
     }
 
     let id = UUID()
+    let source: URL
     let document: String
     let licenses: [License]
     let hasFrontMatter: Bool
     let declarations: [Declaration]
 
-    init(document: String, licenses: [License]) {
+    var compatibility: Result<SpringCleaningSkill, CompatibilityError> {
+        Self.compatibility(of: document)
+    }
+
+    init(source: URL, document: String, licenses: [License]) {
+        self.source = source
         self.document = document
         self.licenses = licenses
         let lines = document.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
@@ -265,6 +273,8 @@ struct ThirdPartySkillReview: Identifiable {
             ("Version", ["version"]),
             ("License", ["license"]),
             ("Compatibility", ["compatibility"]),
+            ("Workflow", ["pairfinder-workflow"]),
+            ("Draft grouping", ["pairfinder-grouping"]),
             ("Dependencies", ["dependencies", "requires"]),
             ("Allowed tools", ["allowed-tools", "required-tools", "tools"]),
             ("Capabilities", ["capabilities", "permissions"]),
@@ -279,6 +289,65 @@ struct ThirdPartySkillReview: Identifiable {
             }
             return Declaration(label: label, text: values.isEmpty ? nil : values.joined(separator: "\n"))
         }
+    }
+
+    enum CompatibilityError: LocalizedError {
+        case format, field(String), tool, scope, grouping, name
+
+        var errorDescription: String? {
+            switch self {
+            case .format:
+                return "Testing requires a PairFinder version 1 Spring Cleaning declaration with single-line fields."
+            case .field(let key):
+                return "PairFinder does not support this declaration for testing: \(key)."
+            case .tool: return "The only supported required tool is pairfinder-cleaning."
+            case .scope: return "Testing requires folder-metadata capability and preview-only effects."
+            case .grouping: return "Draft grouping must be customer or together."
+            case .name: return "Enter a skill name with up to 64 lowercase letters, digits and single hyphens."
+            }
+        }
+    }
+
+    // Parse the runnable subset independently from the display-only declarations.
+    fileprivate static func compatibility(of document: String) -> Result<SpringCleaningSkill, CompatibilityError> {
+        let keys = Set([
+            "name", "description", "source", "revision", "version", "license", "required-tools", "capabilities",
+            "effects", "pairfinder-format", "pairfinder-workflow", "pairfinder-grouping"
+        ])
+        let lines = document.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard lines.first == "---" || lines.first == "\u{feff}---",
+              let closing = lines.dropFirst().firstIndex(of: "---") else { return .failure(.format) }
+        var values: [String: String] = [:]
+        for line in lines[1..<closing] where !line.isEmpty {
+            guard let colon = line.firstIndex(of: ":") else { return .failure(.format) }
+            let key = String(line[..<colon])
+            guard keys.contains(key) else { return .failure(.field(key.trimmingCharacters(in: .whitespaces))) }
+            let scalar = line[line.index(after: colon)...]
+            guard values[key] == nil, scalar.first == " ",
+                  !scalar.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+            else { return .failure(.format) }
+            var value = scalar.trimmingCharacters(in: .whitespaces)
+            if value.hasPrefix("\""), value.hasSuffix("\""), value.count > 1 {
+                value = String(value.dropFirst().dropLast())
+            }
+            guard let first = value.first, !"'\"[]{}|>&*!#".contains(first),
+                  !value.contains("\""), !value.contains("\\") else { return .failure(.format) }
+            values[key] = value
+        }
+        guard values["pairfinder-format"] == "1", values["pairfinder-workflow"] == "spring-cleaning" else {
+            return .failure(.format)
+        }
+        guard values["required-tools"] == "pairfinder-cleaning" else { return .failure(.tool) }
+        guard values["capabilities"] == "folder-metadata", values["effects"] == "preview-only" else {
+            return .failure(.scope)
+        }
+        guard let grouping = values["pairfinder-grouping"], ["customer", "together"].contains(grouping) else {
+            return .failure(.grouping)
+        }
+        guard let name = values["name"], let skill = try? SpringCleaningSkill(
+            name: name, draftsWithCustomers: grouping == "customer"
+        ) else { return .failure(.name) }
+        return .success(skill)
     }
 
     private struct Field {
@@ -308,5 +377,100 @@ struct ThirdPartySkillReview: Identifiable {
             }
         }
         return fields
+    }
+}
+
+final class SkillSampleSelection {
+    static let names = ["Example signed.pdf", "Example draft.docx"]
+    let folder: URL
+
+    init() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pairfinder-skill-sample-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        do {
+            for name in Self.names {
+                try Data().write(to: folder.appendingPathComponent(name), options: .withoutOverwriting)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
+        self.folder = folder
+    }
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+
+    func request(for skill: SpringCleaningSkill) -> SpringCleaningRequest {
+        SpringCleaningRequest(root: Data(folder.path.utf8), skill: skill, reviewedImport: true)
+    }
+}
+
+struct ReviewedSkills: Codable {
+    struct Snapshot: Codable, Equatable {
+        let source: URL
+        let document: String
+        let revision: String?
+
+        var skill: SpringCleaningSkill? { try? ThirdPartySkillReview.compatibility(of: document).get() }
+
+        init(_ review: ThirdPartySkillReview) {
+            source = review.source
+            document = review.document
+            revision = review.declarations.first { $0.label == "Revision" }?.text
+        }
+    }
+
+    struct Entry: Codable, Equatable, Identifiable {
+        var current: Snapshot
+        var previous: Snapshot?
+        var enabled = true
+
+        var id: URL { current.source }
+    }
+
+    enum UpdateError: LocalizedError {
+        case changed, nameChanged
+
+        var errorDescription: String? {
+            switch self {
+            case .changed: return "The saved skill changed while you were reviewing it. Open it again to continue."
+            case .nameChanged: return "A reload must keep the enabled skill’s name."
+            }
+        }
+    }
+
+    private(set) var entries: [Entry] = []
+
+    subscript(source: URL) -> Entry? { entries.first { $0.id == source } }
+
+    mutating func enable(_ review: ThirdPartySkillReview, replacing expected: Entry?) throws {
+        let skill = try review.compatibility.get()
+        guard self[review.source] == expected else { throw UpdateError.changed }
+        let snapshot = Snapshot(review)
+        if let index = entries.firstIndex(where: { $0.id == review.source }) {
+            let current = entries[index].current
+            guard current.skill?.name == skill.name else { throw UpdateError.nameChanged }
+            if current != snapshot {
+                entries[index].previous = current
+                entries[index].current = snapshot
+            }
+            entries[index].enabled = true
+        } else {
+            entries.append(Entry(current: snapshot))
+        }
+    }
+
+    mutating func restore(at source: URL) {
+        guard let index = entries.firstIndex(where: { $0.id == source }),
+              let previous = entries[index].previous else { return }
+        entries[index].current = previous
+        entries[index].previous = nil
+    }
+
+    mutating func setEnabled(_ enabled: Bool, at source: URL) {
+        guard let index = entries.firstIndex(where: { $0.id == source }) else { return }
+        entries[index].enabled = enabled
     }
 }
