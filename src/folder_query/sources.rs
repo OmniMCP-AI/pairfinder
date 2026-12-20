@@ -13,7 +13,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-mod docx;
+pub(crate) mod docx;
 #[cfg(target_os = "macos")]
 mod pdf;
 
@@ -747,7 +747,12 @@ fn read_source(
     Ok(source)
 }
 
-fn read_snapshot(file: &File, stat: &Stat, limit: usize, kind: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn read_snapshot(
+    file: &File,
+    stat: &Stat,
+    limit: usize,
+    kind: &str,
+) -> Result<Vec<u8>, String> {
     let size = stat.st_size.max(0) as usize;
     if size > limit {
         return Err(format!("{kind} exceeds the {limit}-byte limit."));

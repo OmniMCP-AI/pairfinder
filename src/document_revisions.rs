@@ -1,14 +1,19 @@
 //! Suggest document families from filenames and metadata in one local folder.
 
+use crate::folder_query::sources::{docx, read_snapshot};
 use crate::spring_cleaning::{open_local_root, PreviewStamp, RootIdentity};
-use rustix::fs::{self, Access, AtFlags, Dir, FileType};
-use serde::Serialize;
+use crate::text_diff::{align, check_text_lines, DiffSide, SkippedInput, TextDiff};
+use rustix::fd::OwnedFd;
+use rustix::fs::{self, Access, AtFlags, Dir, FileType, Mode, OFlags, Stat};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
+    fs::File,
     io,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
 };
 
 const MAX_ENTRIES: usize = 1_000;
@@ -53,17 +58,7 @@ enum Role {
 
 /// Check only immediate entries. No document data is read during the review.
 pub fn review_folder(root: &Path) -> io::Result<Review> {
-    let root: PathBuf = root.components().collect();
-    let fd = open_local_root(&root).map_err(|error| {
-        if error.kind() == io::ErrorKind::Unsupported {
-            io::Error::new(
-                error.kind(),
-                "Document revisions require a local filesystem.",
-            )
-        } else {
-            error
-        }
-    })?;
+    let fd = open_review_root(root)?;
     let root_stat = fs::fstat(&fd)?;
     let mut directory = Dir::read_from(&fd)?;
     let mut report = Review {
@@ -146,6 +141,131 @@ pub fn review_folder(root: &Path) -> io::Result<Review> {
         .map(|(name_stem, versions)| group(name_stem, versions))
         .collect();
     Ok(report)
+}
+
+fn open_review_root(root: &Path) -> io::Result<OwnedFd> {
+    let root: PathBuf = root.components().collect();
+    open_local_root(&root).map_err(|error| {
+        if error.kind() == io::ErrorKind::Unsupported {
+            io::Error::new(
+                error.kind(),
+                "Document revisions require a local filesystem.",
+            )
+        } else {
+            error
+        }
+    })
+}
+
+#[derive(Deserialize)]
+pub struct WordPair {
+    root_identity: RootIdentity,
+    left: ReviewedWord,
+    right: ReviewedWord,
+}
+
+#[derive(Deserialize)]
+struct ReviewedWord {
+    name: String,
+    size: u64,
+    preview_stamp: PreviewStamp,
+}
+
+#[derive(Serialize)]
+pub struct WordDiff {
+    #[serde(flatten)]
+    diff: TextDiff,
+    left_issue: Option<String>,
+    right_issue: Option<String>,
+}
+
+/// Compare the extracted body text of two selected DOCX entries from a local review.
+/// The recorded metadata binds each read to the reviewed revision.
+pub fn compare_word(root: &Path, pair: &WordPair) -> io::Result<WordDiff> {
+    let root_changed = || io::Error::other("The original folder changed. Review it again.");
+    let folder = open_review_root(root)?;
+    let root_stat = fs::fstat(&folder)?;
+    if RootIdentity::from_stat(&root_stat) != pair.root_identity {
+        return Err(root_changed());
+    }
+
+    let cancel = AtomicBool::new(false);
+    let read = |entry: &ReviewedWord| {
+        let extracted = read_word(&folder, &root_stat, entry)?;
+        check_text_lines(&extracted.text, &cancel)?;
+        Ok::<_, String>(extracted)
+    };
+    let left = read(&pair.left);
+    let right = read(&pair.right);
+    if RootIdentity::from_stat(&fs::fstat(open_review_root(root)?)?) != pair.root_identity {
+        return Err(root_changed());
+    }
+
+    match (left, right) {
+        (Ok(left), Ok(right)) => Ok(WordDiff {
+            diff: align(&left.text, &right.text, &cancel),
+            left_issue: left.issue,
+            right_issue: right.issue,
+        }),
+        (left, right) => {
+            let inputs = [(DiffSide::Left, left.err()), (DiffSide::Right, right.err())]
+                .into_iter()
+                .filter_map(|(side, reason)| reason.map(|reason| SkippedInput { side, reason }))
+                .collect();
+            Ok(WordDiff {
+                diff: TextDiff::Skipped { inputs },
+                left_issue: None,
+                right_issue: None,
+            })
+        }
+    }
+}
+
+fn read_word(
+    folder: &OwnedFd,
+    root: &Stat,
+    entry: &ReviewedWord,
+) -> Result<docx::ExtractedDocx, String> {
+    let path = Path::new(&entry.name);
+    if path.file_name() != Some(path.as_os_str())
+        || entry.name.starts_with('.')
+        || !path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("docx"))
+    {
+        return Err("Select a Word document from the reviewed folder.".into());
+    }
+
+    let changed = "The original changed or is unavailable. Review the folder again.";
+    let check = |stat: &Stat| {
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+            || stat.st_dev != root.st_dev
+            || stat.st_size as u64 != entry.size
+            || PreviewStamp::from_stat(stat) != entry.preview_stamp
+        {
+            return Err(changed.into());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            const SF_DATALESS: u32 = 0x4000_0000;
+            if stat.st_flags & SF_DATALESS != 0 {
+                return Err("Download the original before comparing it.".into());
+            }
+        }
+        Ok::<_, String>(())
+    };
+    let stat = fs::statat(folder, path, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| changed)?;
+    check(&stat)?;
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(fs::openat(folder, path, flags, Mode::empty()).map_err(|_| changed)?);
+    check(&fs::fstat(&file).map_err(|_| changed)?)?;
+    if crate::is_finder_alias(&file).map_err(|_| "Could not inspect the Word document.")? {
+        return Err("Select an original Word document instead of a Finder alias.".into());
+    }
+    let bytes = read_snapshot(&file, &stat, docx::MAX_DOCX_BYTES, "Word document")?;
+    let extracted = docx::extract(&bytes)?;
+    check(&fs::statat(folder, path, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| changed)?)?;
+    Ok(extracted)
 }
 
 fn classify(stem: &str, pdf: bool) -> (String, Vec<String>, Option<u32>, Role) {
