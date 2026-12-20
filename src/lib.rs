@@ -15,6 +15,8 @@ pub mod folder_purpose;
 #[cfg(unix)]
 pub mod folder_query;
 pub mod free_space;
+#[cfg(target_os = "macos")]
+mod local_volume;
 #[cfg(feature = "experimental-mcp")]
 pub mod mcp;
 #[cfg(all(unix, feature = "experimental-mcp"))]
