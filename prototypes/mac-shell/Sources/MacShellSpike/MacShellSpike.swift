@@ -282,7 +282,7 @@ private struct DesktopComparisonScene: View {
     let right: Data
 
     var body: some View {
-        ComparisonSheet(leftPath: left, rightPath: right, imagePair: nil, recoveryFolder: nil,
+        ComparisonSheet(leftPath: left, rightPath: right, selectedPair: nil, recoveryFolder: nil,
                         refresh: { space.sample() }, imageOverlay: overlay, runOnAppear: true)
     }
 }
@@ -610,7 +610,7 @@ private struct ShellView: View {
             ComparisonSheet(
                 leftPath: left.navigation.rawPath,
                 rightPath: right.navigation.rawPath,
-                imagePair: selectedFiles.map { ($0.left.fileURL, $0.right.fileURL) },
+                selectedPair: selectedFiles.map { ($0.left.fileURL, $0.right.fileURL) },
                 recoveryFolder: recoveryFolder,
                 refresh: {
                     left.reload()

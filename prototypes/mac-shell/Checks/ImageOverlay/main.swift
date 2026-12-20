@@ -4,8 +4,11 @@ import ImageIO
 import PaneNavigation
 import UniformTypeIdentifiers
 
-func require(_ condition: @autoclosure () -> Bool) throws {
-    if !condition() { throw CocoaError(.fileReadCorruptFile) }
+func require(_ condition: @autoclosure () -> Bool, line: Int = #line) throws {
+    if !condition() {
+        throw CocoaError(.fileReadCorruptFile,
+                         userInfo: [NSLocalizedDescriptionKey: "Overlay check failed at line \(line)."])
+    }
 }
 
 func makeVariant(at url: URL, width: Int, unrelated: Bool = false) throws {
@@ -32,6 +35,57 @@ func makeVariant(at url: URL, width: Int, unrelated: Bool = false) throws {
     let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)!
     CGImageDestinationAddImage(destination, context.makeImage()!, nil)
     try require(CGImageDestinationFinalize(destination))
+}
+
+func makePDF(at url: URL, size: CGSize, pageCount: Int, password: String? = nil) throws {
+    var box = CGRect(origin: .zero, size: size)
+    let settings = password.map {
+        [kCGPDFContextOwnerPassword: "fixture-owner", kCGPDFContextUserPassword: $0,
+         kCGPDFContextEncryptionKeyLength: 128] as CFDictionary
+    }
+    guard let context = CGContext(url as CFURL, mediaBox: &box, settings) else {
+        throw CocoaError(.fileWriteUnknown)
+    }
+    for page in 1...pageCount {
+        context.beginPDFPage(nil)
+        context.setFillColor(gray: page == 1 ? 0.15 : 0.75, alpha: 1)
+        context.fill(CGRect(x: 12, y: 12, width: 48, height: 48))
+        context.endPDFPage()
+    }
+    context.closePDF()
+}
+
+func checkPDFOverlay(in folder: URL) throws {
+    let left = folder.appendingPathComponent("left.pdf")
+    let right = folder.appendingPathComponent("right.pdf")
+    try makePDF(at: left, size: CGSize(width: 612, height: 792), pageCount: 2)
+    try makePDF(at: right, size: CGSize(width: 360, height: 240), pageCount: 1)
+    let originalBytes = try [left, right].map { try Data(contentsOf: $0) }
+    let comparison = try PDFComparison(left: left, right: right)
+    try require(comparison.leftPageCount == 2 && comparison.rightPageCount == 1)
+    let first = try comparison.overlay(leftPage: 1, rightPage: 1)
+    let second = try comparison.overlay(leftPage: 2, rightPage: 1)
+    try require(first.leftSize == CGSize(width: 612, height: 792))
+    try require(first.rightSize == CGSize(width: 360, height: 240))
+    try require(first.left.width == 1_224 && first.left.height == 1_584)
+    try require(first.left.width == first.right.width && first.left.height == first.right.height)
+    guard let leftPixels = first.left.dataProvider?.data, let rightPixels = first.right.dataProvider?.data else {
+        throw CocoaError(.fileReadCorruptFile)
+    }
+    try require((leftPixels as Data).prefix(4).allSatisfy { $0 == 255 })
+    try require((rightPixels as Data).prefix(4).allSatisfy { $0 == 0 })
+    try require(first.left.dataProvider?.data != second.left.dataProvider?.data)
+    try require(first.right.dataProvider?.data == second.right.dataProvider?.data)
+    try require((try? comparison.overlay(leftPage: 1, rightPage: 2)) == nil)
+    let currentBytes = try [left, right].map { try Data(contentsOf: $0) }
+    try require(currentBytes == originalBytes)
+
+    let alias = folder.appendingPathComponent("linked.pdf")
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: left)
+    try require((try? PDFComparison(left: left, right: alias)) == nil)
+    let locked = folder.appendingPathComponent("locked.pdf")
+    try makePDF(at: locked, size: CGSize(width: 72, height: 72), pageCount: 1, password: "fixture-password")
+    try require((try? PDFComparison(left: left, right: locked)) == nil)
 }
 
 func run() throws {
@@ -79,7 +133,13 @@ func run() throws {
     try require(cropped.width != reference.width && cropDistance > sameImageDistance)
     let afterAnalysis = try originals.map { try Data(contentsOf: $0) }
     try require(beforeAnalysis == afterAnalysis)
+    try checkPDFOverlay(in: folder)
 }
 
-try run()
-print("Image overlay checks passed")
+do {
+    try run()
+    print("Image and PDF overlay checks passed")
+} catch {
+    FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+    exit(1)
+}

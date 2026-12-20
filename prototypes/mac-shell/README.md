@@ -921,11 +921,14 @@ frame. Large files can still be sampled via seeks. Unsupported files and
 missing comparisons appear in the review. Closing the sheet requests
 cancellation. The review leaves source clips untouched.
 
-PDF comparisons could reuse the overlay and alignment controls after evaluating
-page navigation, rendering limits and scanned pages. Word and spreadsheet files
-need a separate evaluation of local parsers that preserve document sections,
-cell references and revisions. Structured data needs a parser and a tree view
-for field and value changes. The current overlay compares raster previews.
+Select a PDF in each pane and choose **Compare → PDF Overlay…**. Choose each
+page independently so you can line up documents after a page was inserted.
+Pages with different dimensions render on the same canvas at a common scale.
+Adjust the right page's opacity and position to inspect differences in text,
+scans and graphics. The preview uses the PDF bytes read when you opened it.
+Reopen after an external edit. Choose unencrypted PDFs up to 16 MiB and 1,000
+pages each. Word, spreadsheet and structured comparisons still need parsers and
+views for document sections, cell references, and field or value changes.
 
 Space in a file pane toggles the preview beside the two panes. It follows the
 active pane's selection, shows file size and modification time, and uses the

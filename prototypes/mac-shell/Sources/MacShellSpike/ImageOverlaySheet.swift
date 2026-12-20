@@ -1,3 +1,4 @@
+import CoreGraphics
 import PaneNavigation
 import SwiftUI
 
@@ -85,24 +86,33 @@ struct ImageOverlaySheet: View {
 }
 
 struct AlignedImageOverlay: View {
-    let left: ComparisonImage
-    let right: ComparisonImage
+    let left: CGImage
+    let right: CGImage
     @State private var opacity = 0.5
     @State private var horizontalOffset = 0.0
     @State private var verticalOffset = 0.0
 
+    init(left: ComparisonImage, right: ComparisonImage) {
+        self.init(left: left.image, right: right.image)
+    }
+
+    init(left: CGImage, right: CGImage) {
+        self.left = left
+        self.right = right
+    }
+
     var body: some View {
         ZStack {
-            Image(decorative: left.image, scale: 1)
+            Image(decorative: left, scale: 1)
                 .resizable().scaledToFit()
-            Image(decorative: right.image, scale: 1)
+            Image(decorative: right, scale: 1)
                 .resizable().scaledToFit()
                 .opacity(opacity)
                 .offset(x: horizontalOffset, y: verticalOffset)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
-        .accessibilityLabel("Centered overlay of the selected images")
+        .accessibilityLabel("Centered comparison overlay")
         Slider(value: $opacity, in: 0...1) { Text("Right image opacity") }
             .accessibilityLabel("Right image opacity")
         Slider(value: $horizontalOffset, in: -120...120) { Text("Horizontal alignment") }

@@ -80,7 +80,7 @@ struct ComparisonSheet: View {
 
     let leftPath: Data
     let rightPath: Data
-    let imagePair: (URL, URL)?
+    let selectedPair: (URL, URL)?
     let recoveryFolder: Data?
     let refresh: () -> Void
     @ObservedObject var imageOverlay: ImageOverlayModel
@@ -113,6 +113,7 @@ struct ComparisonSheet: View {
     @State private var error: String?
     @State private var worker = ListingWorker()
     @State private var overlayOpen = false
+    @State private var pdfOverlayOpen = false
 
     private var currentLeft: Data { openedPair?.left ?? leftPath }
     private var currentRight: Data { openedPair?.right ?? rightPath }
@@ -136,6 +137,9 @@ struct ComparisonSheet: View {
         .frame(minWidth: 630, minHeight: 420)
         .interactiveDismissDisabled(applying)
         .sheet(isPresented: $overlayOpen) { ImageOverlaySheet(model: imageOverlay) }
+        .sheet(isPresented: $pdfOverlayOpen) {
+            if let (left, right) = selectedPair { PDFOverlaySheet(left: left, right: right) }
+        }
         .sheet(isPresented: $showHistory) {
             ManualChangeHistorySheet(recoveryRoot: recoveryFolder, onFileChange: refresh)
         }
@@ -273,12 +277,16 @@ struct ComparisonSheet: View {
                     Button("Manual Change History…") { showHistory = true }
                 }
 
-                if let (left, right) = imagePair, openedPair == nil {
-                    Button("Image Overlay…") {
-                        imageOverlay.load(left: left, right: right)
-                        overlayOpen = true
+                if let (left, right) = selectedPair, openedPair == nil {
+                    if left.pathExtension.lowercased() == "pdf", right.pathExtension.lowercased() == "pdf" {
+                        Button("PDF Overlay…") { pdfOverlayOpen = true }.disabled(saving)
+                    } else {
+                        Button("Image Overlay…") {
+                            imageOverlay.load(left: left, right: right)
+                            overlayOpen = true
+                        }
+                        .disabled(imageOverlay.loading || saving)
                     }
-                    .disabled(imageOverlay.loading || saving)
                 }
                 if let report, !selected.isEmpty {
                     Button("Review Copies…") {
