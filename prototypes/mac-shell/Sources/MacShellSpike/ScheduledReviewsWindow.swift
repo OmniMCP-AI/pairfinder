@@ -6,6 +6,7 @@ import SwiftUI
 final class ScheduledReviewsModel: ObservableObject {
     private(set) var review: ScheduledFolderReview
     @Published private(set) var pairReview = ScheduledPairReview()
+    @Published private(set) var wikiReview = ScheduledWikiReview()
     @Published private(set) var authorizing = false
     @Published private(set) var error: String?
     @Published private(set) var pairError: String?
@@ -14,6 +15,7 @@ final class ScheduledReviewsModel: ObservableObject {
     private static let pairKey = "PairFinder.scheduledComparisonPair"
     private let defaults = UserDefaults.standard
     private let pairWorker = ListingWorker()
+    private let wikiWorker = ListingWorker()
     private var defaultsObserver: NSObjectProtocol?
     private var timer: Timer?
     private var observers: [NSObjectProtocol] = []
@@ -60,6 +62,7 @@ final class ScheduledReviewsModel: ObservableObject {
         timer?.invalidate()
         inspection?.cancel()
         pairWorker.cancel()
+        wikiWorker.cancel()
         if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
         observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
     }
@@ -91,9 +94,13 @@ final class ScheduledReviewsModel: ObservableObject {
         if review.isStopped {
             pairWorker.cancel()
             pairReview.cancel()
+            wikiWorker.cancel()
+            wikiReview.cancel()
         } else {
             pairReview.resume(at: Date())
             inspectPair()
+            if !wikiReview.isPaused { wikiReview.resume(at: Date()) }
+            inspectWiki()
         }
     }
 
@@ -125,6 +132,38 @@ final class ScheduledReviewsModel: ObservableObject {
         defaults.removeObject(forKey: Self.pairKey)
         pairReview.revoke()
         pairError = nil
+    }
+
+    func authorizeWiki(_ scope: WikiSavedSourceScope, topic: String) {
+        guard wikiReview.scope == nil else { return }
+        wikiReview.authorize(scope, topic: topic, at: Date())
+        inspectWiki()
+    }
+
+    func toggleWikiPause() {
+        if wikiReview.isPaused {
+            wikiReview.resume(at: Date())
+            inspectWiki()
+        } else {
+            wikiWorker.cancel()
+            wikiReview.pause()
+        }
+    }
+
+    func revokeWiki() {
+        wikiWorker.cancel()
+        wikiReview.revoke()
+    }
+
+    private func inspectWiki() {
+        var next = wikiReview
+        guard let request = next.start(at: Date(), isStopped: review.isStopped) else { return }
+        wikiReview = next
+        wikiWorker.submit(executable: AdapterLocator.executable("pairfinder-wiki"),
+                          arguments: request.arguments, inheritEnvironment: false) { [weak self] result in
+            guard let self else { return }
+            self.wikiReview.finish(request, result: result, at: Date(), isStopped: self.review.isStopped)
+        }
     }
 
     private var savedPairs: [SavedComparisonPair] {
@@ -197,6 +236,7 @@ final class ScheduledReviewsModel: ObservableObject {
     private func inspect() {
         inspectFolder()
         inspectPair()
+        inspectWiki()
     }
 
     private func inspectFolder() {
@@ -259,6 +299,7 @@ struct ScheduledReviewsWindow: View {
             TabView {
                 folderReview.tabItem { Text("Folder Review") }
                 ScheduledPairReviewView(model: model).tabItem { Text("Saved Pair") }
+                wikiReview.tabItem { Text("Wiki Topic") }
             }
             HStack {
                 if model.review.isStopped {
@@ -270,6 +311,46 @@ struct ScheduledReviewsWindow: View {
         }
         .padding()
         .frame(minWidth: 610, minHeight: 430)
+    }
+
+    private var wikiReview: some View {
+        let review = model.wikiReview
+        return VStack(alignment: .leading, spacing: 12) {
+            if let scope = review.scope {
+                LabeledContent("Topic", value: review.topic)
+                LabeledContent("Starting note", value: scope.target.note.path).textSelection(.enabled)
+                HStack {
+                    if review.isPaused {
+                        Text("Schedule paused").foregroundStyle(.secondary)
+                    } else if review.isChecking {
+                        ProgressView("Checking saved sources…").controlSize(.small)
+                    } else if !model.review.isStopped, let next = review.nextRun {
+                        LabeledContent("Next check", value: next.formatted(date: .abbreviated, time: .shortened))
+                    }
+                    Spacer()
+                    Button(review.isPaused ? "Resume" : "Pause", action: model.toggleWikiPause)
+                    Button("Revoke Schedule", role: .destructive, action: model.revokeWiki)
+                }
+                if let checked = review.checkedAt {
+                    LabeledContent("Last checked", value: checked.formatted(date: .abbreviated, time: .shortened))
+                }
+                if let error = review.error {
+                    Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled)
+                }
+                if let preview = review.preview {
+                    ScrollView {
+                        Text(verbatim: preview)
+                            .font(.system(.body, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            } else {
+                Text("Review saved paths in Wiki Topic to schedule an hourly check.").foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding()
     }
 
     private var folderReview: some View {

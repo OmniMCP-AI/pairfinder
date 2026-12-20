@@ -5,9 +5,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -154,7 +155,13 @@ pub fn refresh_saved(topic: &str, note: &Path, expected_scope: &str) -> io::Resu
     }
     let paths = sources.keys().map(PathBuf::from).collect();
     let page = render_paths(topic, paths, Some(vault), read_recorded_text)?;
-    Ok(compare_baseline(&existing, &page).0)
+    let report = compare_baseline(&existing, &page).0;
+    if vault_for(note)? != vault || read_note(note)? != previous {
+        return Err(io::Error::other(
+            "The original note changed during refresh. Review it again.",
+        ));
+    }
+    Ok(report)
 }
 
 fn missing_baseline() -> io::Error {
@@ -263,16 +270,18 @@ fn write_new_note(
 }
 
 fn read_note(path: &Path) -> io::Result<String> {
-    let expected = fs::symlink_metadata(path)?;
-    if !expected.is_file() {
+    let name = path
+        .file_name()
+        .ok_or_else(|| invalid("Choose a Markdown note."))?;
+    let parent = open_resolved_directory(path.parent().ok_or_else(|| invalid("Choose a vault."))?)?;
+    let expected = at::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(expected.st_mode) != FileType::RegularFile {
         return Err(invalid("Refresh requires a regular Markdown note."));
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let opened = file.metadata()?;
-    if (expected.dev(), expected.ino()) != (opened.dev(), opened.ino()) {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = fs::File::from(at::openat(&parent, name, flags, Mode::empty())?);
+    let opened = at::fstat(&file)?;
+    if (expected.st_dev, expected.st_ino) != (opened.st_dev, opened.st_ino) {
         return Err(io::Error::other(
             "The original note changed before reading.",
         ));
@@ -482,21 +491,14 @@ fn render_paths(
 }
 
 fn read_recorded_text(source: &Path) -> io::Result<String> {
-    let mut components = source.components();
-    if components.next() != Some(Component::RootDir) {
-        return Err(invalid("Expected an absolute recorded source path."));
-    }
-    let Some(Component::Normal(name)) = components.next_back() else {
-        return Err(invalid("Expected a regular recorded source file."));
-    };
-    let directory = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut parent = at::open("/", directory, Mode::empty())?;
-    for component in components {
-        let Component::Normal(child) = component else {
-            return Err(invalid("Expected a resolved recorded source path."));
-        };
-        parent = at::openat(&parent, child, directory, Mode::empty())?;
-    }
+    let name = source
+        .file_name()
+        .ok_or_else(|| invalid("Expected a regular recorded source file."))?;
+    let parent = open_resolved_directory(
+        source
+            .parent()
+            .ok_or_else(|| invalid("Expected an absolute recorded source path."))?,
+    )?;
     let stat = at::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
         return Err(invalid(
@@ -517,6 +519,22 @@ fn read_recorded_text(source: &Path) -> io::Result<String> {
         return Err(io::Error::other("Source changed while reading."));
     }
     Ok(text)
+}
+
+fn open_resolved_directory(path: &Path) -> io::Result<OwnedFd> {
+    let mut components = path.components();
+    if components.next() != Some(Component::RootDir) {
+        return Err(invalid("Expected an absolute directory path."));
+    }
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut directory = at::open("/", flags, Mode::empty())?;
+    for component in components {
+        let Component::Normal(child) = component else {
+            return Err(invalid("Expected a resolved directory path."));
+        };
+        directory = at::openat(&directory, child, flags, Mode::empty())?;
+    }
+    Ok(directory)
 }
 
 fn append_evidence(

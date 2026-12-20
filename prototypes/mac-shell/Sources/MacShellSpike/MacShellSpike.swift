@@ -230,7 +230,7 @@ struct MacShellSpike: App {
             ScheduledReviewCommands(model: schedule)
             WikiTopicCommands()
         }
-        Window("Wiki Topic", id: "wiki-topic") { WikiTopicView() }
+        Window("Wiki Topic", id: "wiki-topic") { WikiTopicView(schedule: schedule) }
             .handlesExternalEvents(matching: [])
         WindowGroup("Compare Folders", id: "desktop-comparison", for: DesktopFolderRequest.self) { $request in
             if let request, let right = request.right {

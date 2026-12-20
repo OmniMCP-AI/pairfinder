@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct WikiRefreshTarget: Equatable {
@@ -5,7 +6,11 @@ struct WikiRefreshTarget: Equatable {
     let note: URL
 
     var scopeArguments: [Data] {
-        arguments(command: "refresh-scope")
+        resolvedVaultArguments(command: "refresh-scope")
+    }
+
+    func resolvedVaultArguments(command: String) -> [Data] {
+        arguments(command: command) + [Data("--resolved-vault".utf8)]
     }
 
     func arguments(command: String) -> [Data] {
@@ -34,7 +39,15 @@ struct WikiSavedSourceScope {
     }
 
     func previewArguments(topic: String) -> [Data] {
-        target.arguments(command: "refresh-saved") + [Data(fingerprint.utf8), Data(topic.utf8)]
+        target.resolvedVaultArguments(command: "refresh-saved") + [Data(fingerprint.utf8), Data(topic.utf8)]
+    }
+}
+
+func resolvedWikiVault(_ url: URL) -> URL? {
+    url.withUnsafeFileSystemRepresentation { bytes in
+        guard let bytes, let path = realpath(bytes, nil) else { return nil }
+        defer { free(path) }
+        return URL(fileURLWithFileSystemRepresentation: path, isDirectory: true, relativeTo: nil)
     }
 }
 

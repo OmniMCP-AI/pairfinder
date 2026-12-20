@@ -15,6 +15,9 @@ struct WikiTopicCommands: Commands {
 }
 
 struct WikiTopicView: View {
+    @Environment(\.openWindow) private var openWindow
+    @ObservedObject var schedule: ScheduledReviewsModel
+
     private enum Workflow: String, CaseIterable {
         case new = "New Topic"
         case revision = "Refresh Topic"
@@ -177,6 +180,16 @@ struct WikiTopicView: View {
                         .padding(10)
                         .frame(height: 110)
                         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+                    if schedule.wikiReview.scope == nil {
+                        Button("Schedule Hourly Check") {
+                            schedule.authorizeWiki(currentScope, topic: inputs.topic)
+                        }
+                        .disabled(!inputs.hasTopic)
+                        Text("Check these sources for changes hourly while PairFinder is open.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Button("Manage Scheduled Reviews…") { openWindow(id: "scheduled-reviews") }
+                    }
                 }
                 Text("Review the recorded paths before previewing. Read-only previews skip missing files and symbolic links. Use Refresh Topic to save a revision.")
                     .foregroundStyle(.secondary)
@@ -275,7 +288,11 @@ struct WikiTopicView: View {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.directoryURL = inputs.vault
-        guard panel.runModal() == .OK, let vault = panel.url else { return }
+        guard panel.runModal() == .OK, let selection = panel.url else { return }
+        guard let vault = resolvedWikiVault(selection) else {
+            error = "PairFinder could not resolve the selected vault path."
+            return
+        }
         if inputs.vault != vault {
             inputs.vault = vault
             inputs.priorNote = nil
