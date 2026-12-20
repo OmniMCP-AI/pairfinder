@@ -1,12 +1,16 @@
-//! Owned by the native Spring Cleaning review session. Files are only renamed
-//! within the checked local tree, using pinned parents and exclusive rename.
+//! Owned by the native Spring Cleaning review session. Changes stay within
+//! the checked local tree and use pinned parents and file descriptors.
 //! A syscall interrupted before its journal commit is shown for inspection.
 use crate::operation_journal::{FileState, Identity, OperationJournal};
 use crate::spring_cleaning::{is_excluded, open_local_root, Review, Status, DIR_FLAGS};
+#[cfg(target_os = "macos")]
+use rustix::fs::OFlags;
 use rustix::fs::{self, AtFlags, Mode, RenameFlags};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(target_os = "macos")]
+use std::ffi::CString;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
@@ -18,9 +22,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 type Relative = Vec<String>;
 pub const MAX_SELECTED: usize = 100;
 
+#[cfg(target_os = "macos")]
+#[path = "cleaning_tags.rs"]
+mod tags;
+
 #[derive(Serialize)]
 pub struct Plan {
     pub moves: Vec<ProposedMove>,
+    pub tags: Vec<ProposedTag>,
     pub unavailable: Option<String>,
     pub root_display: String,
     pub skipped: Vec<ExcludedMove>,
@@ -35,7 +44,7 @@ pub struct Plan {
 #[derive(Serialize)]
 pub struct ExcludedMove {
     source: Relative,
-    reason: &'static str,
+    reason: String,
 }
 
 #[derive(Serialize)]
@@ -46,6 +55,25 @@ pub struct ProposedMove {
     creates: Vec<Relative>,
     #[serde(skip)]
     checked: FileState,
+}
+
+#[derive(Serialize)]
+pub struct ProposedTag {
+    id: usize,
+    source: Relative,
+    name: &'static str,
+    existing: Vec<String>,
+    #[cfg(target_os = "macos")]
+    #[serde(skip)]
+    before: TagState,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Serialize, Deserialize)]
+struct TagState {
+    file: FileState,
+    birth: (i64, i64),
+    attribute: Option<Vec<u8>>,
 }
 
 /// An edited move awaiting approval of its exact destination in the live review.
@@ -110,6 +138,12 @@ enum Action {
         destination: Relative,
         before: FileState,
     },
+    #[cfg(target_os = "macos")]
+    Tag {
+        source: Relative,
+        name: String,
+        before: TagState,
+    },
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -135,6 +169,7 @@ impl Plan {
     pub fn for_review(root: &Path, review: &Review, journal: &Path) -> Self {
         let mut plan = Self {
             moves: Vec::new(),
+            tags: Vec::new(),
             unavailable: None,
             root_display: root.to_string_lossy().into_owned(),
             skipped: vec![],
@@ -170,7 +205,7 @@ impl Plan {
                 if let Some(reason) = reason {
                     plan.skipped.push(ExcludedMove {
                         source: entry.path.clone(),
-                        reason,
+                        reason: reason.into(),
                     });
                     continue;
                 }
@@ -188,13 +223,76 @@ impl Plan {
                     .map(<[String]>::to_vec)
                     .collect();
             }
+            #[cfg(target_os = "macos")]
+            plan.capture_tags(review);
             Ok(())
         })();
         if let Err(error) = result {
             plan.moves.clear();
+            plan.tags.clear();
             plan.unavailable = Some(error.to_string());
         }
         plan
+    }
+
+    #[cfg(target_os = "macos")]
+    fn capture_tags(&mut self, review: &Review) {
+        for entry in &review.entries {
+            if entry.status != Status::ArchiveCandidate {
+                continue;
+            }
+            match self.capture_tag(&entry.path, entry.checked.as_ref()) {
+                Ok(Some((before, existing))) => self.tags.push(ProposedTag {
+                    id: self.moves.len() + self.tags.len(),
+                    source: entry.path.clone(),
+                    name: tags::NAME,
+                    existing,
+                    before,
+                }),
+                Ok(None) => {}
+                Err(error) => self.skipped.push(ExcludedMove {
+                    source: entry.path.clone(),
+                    reason: format!("Cannot add the Review tag. {error}"),
+                }),
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn capture_tag(
+        &self,
+        source: &[String],
+        stat: Option<&fs::Stat>,
+    ) -> io::Result<Option<(TagState, Vec<String>)>> {
+        if self.root.to_str().is_none() {
+            return Err(failure("The full file path cannot be shown as UTF-8."));
+        }
+        if !valid(source) {
+            return Err(failure("This filename is protected or unsupported."));
+        }
+        let mut directory = File::from(open_local_root(&self.root)?);
+        for path in prefixes(source) {
+            if let Some(leaf) = path.last() {
+                directory = open_child(&directory, leaf)?;
+            }
+            same_identity(&directory, self.folders.get(path).ok_or_else(stale)?)?;
+        }
+        let (file, state, birth) = open_tag_file(&directory, name(source))?;
+        let checked = stat.ok_or_else(stale)?;
+        if state != FileState::of(checked)? || birth != file_birth(checked) {
+            return Err(stale());
+        }
+        let Some((attribute, existing)) = tags::review(&file)? else {
+            return Ok(None);
+        };
+        Ok(Some((
+            TagState {
+                file: state,
+                birth,
+                attribute,
+            },
+            existing,
+        )))
     }
 
     /// Prepare one filename edit, keeping the reviewed parents and file state.
@@ -247,7 +345,9 @@ impl Plan {
         if selected.is_empty()
             || selected.len() > MAX_SELECTED
             || selected.len() != unique.len()
-            || selected.iter().any(|id| *id >= self.moves.len())
+            || selected
+                .iter()
+                .any(|id| *id >= self.moves.len() + self.tags.len())
         {
             return Err(failure("Approval must select reviewed steps exactly once."));
         }
@@ -295,6 +395,33 @@ impl Plan {
                 source: step.source.clone(),
                 destination: step.destination.clone(),
                 before: step.checked.clone(),
+            }));
+        }
+        #[cfg(target_os = "macos")]
+        for tag in self.tags.iter().filter(|tag| selected.contains(&tag.id)) {
+            if self
+                .moves
+                .iter()
+                .any(|step| selected.contains(&step.id) && step.source == tag.source)
+            {
+                return Err(failure(
+                    "Choose a move or a tag for each file in this batch.",
+                ));
+            }
+            for path in prefixes(&tag.source) {
+                if batch.directory(path).is_none() {
+                    let state = self.folders.get(path).ok_or_else(stale)?.clone();
+                    batch.directories.push(Directory {
+                        path: path.to_vec(),
+                        state: Some(state),
+                        created: false,
+                    });
+                }
+            }
+            batch.steps.push(Step::pending(Action::Tag {
+                source: tag.source.clone(),
+                name: tag.name.into(),
+                before: tag.before.clone(),
             }));
         }
         Ok(batch)
@@ -458,6 +585,64 @@ fn open_child(dir: &File, name: &str) -> io::Result<File> {
 
 fn file_at(dir: &File, name: &str) -> io::Result<FileState> {
     FileState::of(&stat_at(dir, name)?.ok_or_else(stale)?)
+}
+
+#[cfg(target_os = "macos")]
+fn file_birth(stat: &fs::Stat) -> (i64, i64) {
+    (stat.st_birthtime, stat.st_birthtime_nsec as i64)
+}
+
+#[cfg(target_os = "macos")]
+fn checked_tag_state(stat: &fs::Stat) -> io::Result<FileState> {
+    let state = FileState::of(stat)?;
+    if stat.st_nlink != 1 {
+        return Err(failure("Multiple hard links refer to this file."));
+    }
+    const SF_RESTRICTED: u32 = 0x0008_0000;
+    const SF_DATALESS: u32 = 0x4000_0000;
+    if stat.st_flags
+        & (libc::UF_IMMUTABLE
+            | libc::SF_IMMUTABLE
+            | libc::UF_APPEND
+            | libc::SF_APPEND
+            | SF_RESTRICTED
+            | SF_DATALESS)
+        != 0
+    {
+        return Err(failure(
+            "The file is protected, locked or needs to be downloaded.",
+        ));
+    }
+    Ok(state)
+}
+
+#[cfg(target_os = "macos")]
+fn open_tag_file(dir: &File, leaf: &str) -> io::Result<(File, FileState, (i64, i64))> {
+    let stat = stat_at(dir, leaf)?.ok_or_else(stale)?;
+    let expected = checked_tag_state(&stat)?;
+    let leaf = CString::new(leaf)?;
+    let file = File::from(fs::openat(
+        dir,
+        leaf.as_c_str(),
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let current = fs::fstat(&file)?;
+    if checked_tag_state(&current)? != expected || file_birth(&current) != file_birth(&stat) {
+        return Err(stale());
+    }
+    if unsafe {
+        libc::faccessat(
+            dir.as_raw_fd(),
+            leaf.as_ptr(),
+            libc::W_OK,
+            libc::AT_EACCESS | libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((file, expected, file_birth(&stat)))
 }
 
 fn same_identity(dir: &File, state: &FileState) -> io::Result<()> {
@@ -681,7 +866,77 @@ impl Batch {
                 self.preflight(&source, &destination, &before, journal)?;
                 self.rename(index, &source, &destination, before, false, journal)?;
             }
+            #[cfg(target_os = "macos")]
+            Action::Tag { source, before, .. } => {
+                self.change_tag(index, &source.clone(), &before.clone(), false, journal)?;
+            }
         }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn tag_file(
+        &self,
+        source: &[String],
+        before: &TagState,
+        reverse: bool,
+        journal: &OperationJournal,
+    ) -> io::Result<File> {
+        journal.protect(&self.root().join(source.iter().collect::<PathBuf>()))?;
+        let directory = self.open(parent(source))?;
+        let (file, state, birth) = open_tag_file(&directory, name(source))?;
+        if state.identity != before.file.identity
+            || birth != before.birth
+            || (!reverse && state != before.file)
+        {
+            return Err(stale());
+        }
+        Ok(file)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn change_tag(
+        &mut self,
+        index: usize,
+        source: &[String],
+        before: &TagState,
+        reverse: bool,
+        journal: &OperationJournal,
+    ) -> io::Result<()> {
+        let file = self.tag_file(source, before, reverse, journal)?;
+        let current = tags::read_current(&file)?;
+        let next = if reverse {
+            let Some(current) = current.as_deref() else {
+                return Ok(());
+            };
+            let Some(next) = tags::remove_added(current, before.attribute.as_deref())? else {
+                return Ok(());
+            };
+            next
+        } else {
+            if current != before.attribute {
+                return Err(failure("Finder tags changed after review."));
+            }
+            Some(tags::added(current.as_deref())?.ok_or_else(stale)?)
+        };
+        let previous = std::mem::replace(
+            &mut self.steps[index].status,
+            if reverse {
+                Outcome::Undoing
+            } else {
+                Outcome::Applying
+            },
+        );
+        self.save(journal, true)?;
+        let result = self
+            .tag_file(source, before, reverse, journal)
+            .and_then(|_| tags::replace(&file, current.as_deref(), next.as_deref()));
+        if let Err(error) = result {
+            self.steps[index].status = previous;
+            return Err(error);
+        }
+        file.sync_all()?;
+        self.tag_file(source, before, true, journal)?;
         Ok(())
     }
 
@@ -783,6 +1038,8 @@ pub fn undo(path: &Path, id: &str) -> io::Result<Batch> {
                 destination,
                 ..
             } => !valid(source) || !valid(destination),
+            #[cfg(target_os = "macos")]
+            Action::Tag { source, name, .. } => !valid(source) || name != tags::NAME,
         })
     {
         return Err(failure("Invalid Spring Cleaning recovery record."));
@@ -797,7 +1054,13 @@ pub fn undo(path: &Path, id: &str) -> io::Result<Batch> {
             }
             continue;
         }
-        if batch.steps[index].status != Outcome::Completed {
+        let step = &batch.steps[index];
+        #[cfg(target_os = "macos")]
+        let retrying_tag =
+            step.status == Outcome::Undoing && matches!(step.action, Action::Tag { .. });
+        #[cfg(not(target_os = "macos"))]
+        let retrying_tag = false;
+        if step.status != Outcome::Completed && !retrying_tag {
             continue;
         }
         let result = undo_step(&mut batch, index, &journal);
@@ -845,6 +1108,10 @@ fn undo_step(batch: &mut Batch, index: usize, journal: &OperationJournal) -> io:
             }
             directory.sync_all()?;
             batch.refresh_dir(tracked, &directory)
+        }
+        #[cfg(target_os = "macos")]
+        Action::Tag { source, before, .. } => {
+            batch.change_tag(index, &source.clone(), &before.clone(), true, journal)
         }
     }
 }

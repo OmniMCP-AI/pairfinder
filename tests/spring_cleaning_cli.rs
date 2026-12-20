@@ -287,6 +287,156 @@ fn applies_only_selected_steps_and_undoes_from_a_new_process() {
     assert!(!root.join("Acme").exists());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn applies_a_reviewed_tag_with_a_move_and_undoes_both_after_restart() {
+    let (_fixture, root, journal) = approval_fixture();
+    let draft = root.join("Acme notes draft.pdf");
+    fs::write(&draft, b"draft").unwrap();
+    let mut review = NativeReview::open(&root, &journal);
+    let tag = &review.preview["plan"]["tags"][0];
+    assert_eq!(tag["source"], serde_json::json!(["Acme notes draft.pdf"]));
+    assert_eq!(tag["name"], "Review");
+    assert_eq!(tag["existing"], serde_json::json!([]));
+    assert!(!journal.exists());
+    assert!(finder_tags(&draft).is_none());
+
+    let movement = review
+        .moves()
+        .iter()
+        .find(|step| step["source"] == serde_json::json!(["Acme proposal.docx"]))
+        .unwrap();
+    review.approval(vec![tag["id"].clone(), movement["id"].clone()]);
+    let batch = review.result();
+    assert!(batch["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|step| step["status"] == "completed"));
+    assert!(finder_tags(&draft).unwrap().contains(&hex(b"Review\n0")));
+    assert!(root.join("Acme/Acme proposal.docx").exists());
+    assert!(fs::read(&draft).unwrap() == b"draft");
+
+    let history = cleaning_history(&journal, None);
+    assert_eq!(history[0], batch);
+    let reverted = cleaning_history(&journal, batch["id"].as_str());
+    assert!(reverted["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|step| step["status"] == "undone"));
+    assert!(finder_tags(&draft).is_none());
+    assert!(root.join("Acme proposal.docx").exists());
+}
+
+#[cfg(target_os = "macos")]
+fn finder_tags(path: &Path) -> Option<String> {
+    let output = Command::new("/usr/bin/xattr")
+        .args(["-px", "com.apple.metadata:_kMDItemUserTags"])
+        .arg(path)
+        .output()
+        .unwrap();
+    output.status.success().then(|| {
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .split_whitespace()
+            .collect::<String>()
+            .to_ascii_lowercase()
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(target_os = "macos")]
+fn set_finder_tags(path: &Path, records: &[&str]) {
+    let mut xml = String::from("<plist version=\"1.0\"><array>");
+    for record in records {
+        xml.push_str(&format!("<string>{record}</string>"));
+    }
+    xml.push_str("</array></plist>");
+    assert!(Command::new("/usr/bin/xattr")
+        .args([
+            "-wx",
+            "com.apple.metadata:_kMDItemUserTags",
+            &hex(xml.as_bytes())
+        ])
+        .arg(path)
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn undo_removes_the_approved_tag_and_keeps_later_finder_edits() {
+    let (_fixture, root, journal) = approval_fixture();
+    let draft = root.join("Acme notes draft.pdf");
+    let recolored = root.join("Acme proposal draft.docx");
+    fs::write(&draft, b"draft").unwrap();
+    fs::write(&recolored, b"draft").unwrap();
+    set_finder_tags(&draft, &["Priority\n6"]);
+
+    let mut review = NativeReview::open(&root, &journal);
+    let tags = review.preview["plan"]["tags"].as_array().unwrap();
+    assert_eq!(tags[0]["existing"], serde_json::json!(["Priority"]));
+    review.approval(tags.iter().map(|tag| tag["id"].clone()).collect());
+    let batch = review.result();
+    assert!(finder_tags(&draft).unwrap().contains(&hex(b"Review\n0")));
+    set_finder_tags(&draft, &["Priority\n6", "Review\n0", "Newer\n2"]);
+    set_finder_tags(&recolored, &["Review\n4"]);
+    let later = finder_tags(&recolored);
+
+    let reverted = cleaning_history(&journal, batch["id"].as_str());
+    let steps = reverted["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["status"], "undone");
+    let actual = finder_tags(&draft).unwrap();
+    assert!(!actual.contains(&hex(b"Review")));
+    assert!(actual.contains(&hex(b"Priority\n6")));
+    assert!(actual.contains(&hex(b"Newer\n2")));
+    assert_eq!(steps[1]["status"], "completed");
+    assert!(steps[1]["message"]
+        .as_str()
+        .unwrap()
+        .contains("edited again"));
+    assert_eq!(finder_tags(&recolored), later);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn refuses_changed_and_unsafe_tag_targets() {
+    let (fixture, root, journal) = approval_fixture();
+    let draft = root.join("Acme notes draft.pdf");
+    let excluded = root.join("Acme private draft.pdf");
+    let linked = root.join("Acme linked draft.pdf");
+    let outside = fixture.path().join("outside.pdf");
+    fs::write(&draft, b"draft").unwrap();
+    fs::write(&excluded, b"excluded").unwrap();
+    fs::write(&outside, b"outside").unwrap();
+    fs::hard_link(&outside, &linked).unwrap();
+    symlink(&outside, root.join("Acme symlink draft.pdf")).unwrap();
+
+    let mut review =
+        NativeReview::open_with_flags(&root, &journal, &["--exclude", "Acme private draft.pdf"]);
+    let tags = review.preview["plan"]["tags"].as_array().unwrap();
+    assert_eq!(tags.len(), 1);
+    assert_eq!(
+        tags[0]["source"],
+        serde_json::json!(["Acme notes draft.pdf"])
+    );
+    let id = tags[0]["id"].clone();
+    set_finder_tags(&draft, &["Newer\n6"]);
+    let newer = finder_tags(&draft);
+    review.approval(vec![id]);
+    let batch = review.result();
+    assert_eq!(batch["steps"][0]["status"], "skipped");
+    assert_eq!(finder_tags(&draft), newer);
+    assert!(finder_tags(&outside).is_none());
+    assert!(finder_tags(&excluded).is_none());
+}
+
 #[test]
 fn reviews_an_edited_filename_before_applying_and_undoes_the_exact_move() {
     let (_fixture, root, journal) = approval_fixture();

@@ -10,7 +10,15 @@ struct CleaningPlan: Decodable {
         let creates: [[String]]
     }
 
+    struct Tag: Decodable, Identifiable {
+        let id: Int
+        let source: [String]
+        let name: String
+        let existing: [String]
+    }
+
     let moves: [Move]
+    let tags: [Tag]?
     let unavailable: String?
     let rootDisplay: String
     let skipped: [ExcludedMove]
@@ -25,6 +33,7 @@ struct CleaningApproval: Identifiable {
     let id: UUID
     let root: String
     let moves: [CleaningPlan.Move]
+    let tags: [CleaningPlan.Tag]
 }
 
 struct CleaningSelection: Encodable {
@@ -112,15 +121,31 @@ struct CleaningPlanSheet: View {
                         )).disabled(awaitingRename)
                     }
                 } else {
-                    Section("Move files") {
-                        ForEach(review.moves) { move in
-                            Toggle(isOn: Binding(
-                                get: { selected.contains(move.id) },
-                                set: { enabled in
-                                    if enabled { selected.insert(move.id) }
-                                    else { selected.remove(move.id) }
+                    if !review.moves.isEmpty {
+                        Section("Move files") {
+                            ForEach(review.moves) { move in
+                                Toggle(isOn: selection(for: move.id, excluding: review.tags.filter {
+                                    samePath($0.source, move.source)
+                                }.map(\.id))) { paths(for: move) }
+                            }
+                        }
+                    }
+                    if !review.tags.isEmpty {
+                        Section("Add Finder Tags") {
+                            ForEach(review.tags) { tag in
+                                Toggle(isOn: selection(for: tag.id, excluding: review.moves.filter {
+                                    samePath($0.source, tag.source)
+                                }.map(\.id))) {
+                                    VStack(alignment: .leading) {
+                                        Text(verbatim: tag.source.joined(separator: "/"))
+                                        Text("Add “\(tag.name)”")
+                                        if !tag.existing.isEmpty {
+                                            Text("Current tags: \(tag.existing.joined(separator: ", "))")
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }.textSelection(.enabled)
                                 }
-                            )) { paths(for: move) }
+                            }
                         }
                     }
                 }
@@ -132,8 +157,13 @@ struct CleaningPlanSheet: View {
                     }
                 }
             }
-            if renamePreview == nil, filename == nil, review.moves.count > 100 {
-                Text("Select up to 100 moves per batch.").foregroundStyle(.secondary)
+            if renamePreview == nil, filename == nil {
+                if !review.tags.isEmpty && !review.moves.isEmpty {
+                    Text("Selecting a tag keeps that file in place for this batch.").foregroundStyle(.secondary)
+                }
+                if review.moves.count + review.tags.count > 100 {
+                    Text("Select up to 100 changes per batch.").foregroundStyle(.secondary)
+                }
             }
             Text("PairFinder skips changed paths and occupied destinations. Inspect or undo this batch in Spring Cleaning History.")
                 .foregroundStyle(.secondary)
@@ -156,10 +186,12 @@ struct CleaningPlanSheet: View {
                     }
                     .disabled(awaitingRename || filename.isEmpty || filename.utf8.elementsEqual((move.destination.last ?? "").utf8))
                 } else {
-                    Button("Rename Selected File…") { filename = moveToRename?.destination.last }
-                        .disabled(moveToRename == nil)
-                        .help("Select one move to edit its destination filename.")
-                    Button("Apply \(selected.count) Selected Moves") {
+                    if !review.moves.isEmpty {
+                        Button("Rename Selected File…") { filename = moveToRename?.destination.last }
+                            .disabled(moveToRename == nil)
+                            .help("Select one move to edit its destination filename.")
+                    }
+                    Button("Apply \(selected.count) Selected Changes") {
                         apply(CleaningSelection(selected: selected.sorted()))
                         dismiss()
                     }
@@ -169,6 +201,21 @@ struct CleaningPlanSheet: View {
         }
         .padding()
         .frame(width: 650, height: 510)
+    }
+
+    private func samePath(_ first: [String], _ second: [String]) -> Bool {
+        first.map { Data($0.utf8) } == second.map { Data($0.utf8) }
+    }
+
+    private func selection(for id: Int, excluding conflicts: [Int]) -> Binding<Bool> {
+        Binding(get: { selected.contains(id) }, set: { enabled in
+            if enabled {
+                selected.subtract(conflicts)
+                selected.insert(id)
+            } else {
+                selected.remove(id)
+            }
+        })
     }
 
     private func paths(for move: CleaningPlan.Move, absoluteDestination: Bool = false) -> some View {
@@ -206,9 +253,14 @@ struct CleaningBatch: Decodable, Identifiable {
                 let source: [String]
                 let destination: [String]
             }
+            struct Tag: Decodable {
+                let source: [String]
+                let name: String
+            }
 
             let create: Creation?
             let move: Move?
+            let tag: Tag?
         }
 
         enum Status: String, Decodable {
@@ -234,6 +286,9 @@ struct CleaningBatch: Decodable, Identifiable {
             if let create = action.create { return "Create \(create.path.joined(separator: "/"))" }
             if let move = action.move {
                 return "Move \(move.source.joined(separator: "/")) to \(move.destination.joined(separator: "/"))"
+            }
+            if let tag = action.tag {
+                return "Add Finder tag “\(tag.name)” to \(tag.source.joined(separator: "/"))"
             }
             return "Change"
         }
@@ -301,6 +356,7 @@ struct CleaningHistorySheet: View {
                 Button("Undo Completed Steps…") { undoConfirmation = true }
                     .disabled(busy || batch?.steps.contains(where: {
                         $0.status == .completed || $0.status == .applying
+                            || ($0.status == .undoing && $0.action.tag != nil)
                     }) != true)
             }
         }

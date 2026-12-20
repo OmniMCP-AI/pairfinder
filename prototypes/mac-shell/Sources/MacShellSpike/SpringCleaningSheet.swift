@@ -145,7 +145,7 @@ struct SpringCleaningSheet: View {
                 } else {
                     Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                     Button("Review Changes…", action: reviewChanges)
-                        .disabled(approvalPipe == nil || eligibleMoves.isEmpty)
+                        .disabled(approvalPipe == nil || !hasProposedChanges)
                 }
             }
         }
@@ -316,9 +316,15 @@ struct SpringCleaningSheet: View {
         report?.plan?.moves.filter { !keptInPlace.contains($0.source.map { Data($0.utf8) }) } ?? []
     }
 
+    private var eligibleTags: [CleaningPlan.Tag] {
+        report?.plan?.tags ?? []
+    }
+
+    private var hasProposedChanges: Bool { !eligibleMoves.isEmpty || !eligibleTags.isEmpty }
+
     private func reviewChanges() {
-        guard let plan = report?.plan, approvalPipe != nil, !eligibleMoves.isEmpty else { return }
-        approval = CleaningApproval(id: reviewID, root: plan.rootDisplay, moves: eligibleMoves)
+        guard let plan = report?.plan, approvalPipe != nil, hasProposedChanges else { return }
+        approval = CleaningApproval(id: reviewID, root: plan.rootDisplay, moves: eligibleMoves, tags: eligibleTags)
     }
 
     private func approvalSheetClosed() {
@@ -461,7 +467,7 @@ struct SpringCleaningSheet: View {
             approvalPipe = nil
             do {
                 _ = try result.get()
-                approvalExpired = !applying && !(report?.plan?.moves.isEmpty ?? true)
+                approvalExpired = !applying && hasProposedChanges
                 if applying {
                     report = nil
                     onChange()

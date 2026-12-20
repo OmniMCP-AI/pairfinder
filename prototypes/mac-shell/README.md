@@ -141,8 +141,10 @@ offers. Remembered grouping only affects proposals. Applying moves still
 requires approval.
 
 Choose **Review Changes…** to check the exact source, destination and required
-folders for the selected moves. **Apply Selected Moves** approves one batch of
-up to 100 regular-file moves. Changes to the review require fresh approval,
+folders for the selected moves. For eligible draft files, you can select
+**Add “Review”** to add an uncolored Finder tag. A tag starts unchecked.
+Selecting a tag keeps its file in place for this batch. **Apply Selected Changes**
+approves one batch of up to 100 moves and tag additions. Changes to the review require fresh approval,
 and the apply window expires after five minutes. PairFinder skips changed
 items, protected paths and occupied destinations. A batch can create a folder
 when the recovery journal and destination are on the same volume.
@@ -156,8 +158,8 @@ Open **Spring Cleaning → History…** to inspect completed, skipped, interrupt
 and unattempted steps. **Undo Completed Steps…** reverses the completed work
 after restart where recorded file and folder state still matches. Later edits
 and interrupted steps with uncertain outcomes stay in place for inspection.
-Tag edits are outside the current Spring Cleaning plan. Set `PAIRFINDER_CLEANING`
-to use a custom review adapter path.
+Undo of a Review tag keeps other tags added later and keeps the Review tag if
+you changed its color. Set `PAIRFINDER_CLEANING` to use a custom review adapter path.
 
 After reviewing or refining the draft grouping, choose **Export Skill…**.
 Enter a shareable name such as `customer-draft-review` for the folder containing

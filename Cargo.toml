@@ -34,3 +34,6 @@ tokio = { version = "1", optional = true, features = ["rt-multi-thread", "macros
 [[bin]]
 name = "pairfinder-sftp"
 required-features = ["ssh-browse"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFArray", "CFData", "CFError", "CFPropertyList", "CFString"] }

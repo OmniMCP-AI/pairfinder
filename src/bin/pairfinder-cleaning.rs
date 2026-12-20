@@ -94,7 +94,7 @@ fn run() -> io::Result<()> {
             plan,
         };
         print_json(&preview)?;
-        if !preview.plan.moves.is_empty() {
+        if !preview.plan.moves.is_empty() || !preview.plan.tags.is_empty() {
             return finish_review(preview.plan, &journal);
         }
         return Ok(());
