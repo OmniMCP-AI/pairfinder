@@ -813,6 +813,11 @@ publishing a new version. Each version stores the original relative tree,
 including empty folders, with a verification manifest. Originals stay in place.
 PairFinder keeps every archive version until the user manages it outside the app.
 
+In Spring Cleaning, select an archive candidate and choose **Review in Cold
+Storage…**. The archive review starts with that one file and its path relative
+to the reviewed folder. Choose the destination and approve the verified copy
+in Cold Storage. The source stays in its original location.
+
 Choose **Search Catalog** to find archived paths and versions with the archive
 disk disconnected. PairFinder keeps the catalog under Application Support at
 `PairFinder/ArchiveCatalog`. To restore a selected file or folder tree, reconnect
