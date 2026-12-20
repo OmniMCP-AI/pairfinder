@@ -155,7 +155,10 @@ and cap the files, bytes and depth inspected.
 PDF extraction uses macOS PDFKit and reads up to 4 MiB and 64 pages per PDF.
 PairFinder retains up to 512 KiB of extracted text per PDF and reports pages
 without extractable text, as well as pages omitted due to extraction limits.
-Scans need an embedded text layer to contribute evidence.
+To include scans, turn on **Recognize scanned PDF pages on this Mac**. PairFinder
+uses Apple Vision locally on up to eight pages without embedded text per
+question. OCR citations identify the page and recognized line. Check the source
+page when exact wording matters.
 
 Word questions use the main document's body paragraphs, including paragraphs
 in tables. PairFinder reads the package locally and reports unsupported or
@@ -838,6 +841,12 @@ again and compares SHA-256 digests of the copied regular-file data before
 publishing a new version. Each version stores the original relative tree,
 including empty folders, with a verification manifest. Originals stay in place.
 PairFinder keeps every archive version until the user manages it outside the app.
+
+After verifying a single-file archive on a separate volume, choose **Review
+Original Retirement…** to review the exact original, archive, and private
+Recovery folder. **Move Original to Recovery** rechecks the archive and the
+original before moving the file. Use the resulting Recovery ID to restore it.
+Recovery keeps the file on its original volume.
 
 In Spring Cleaning, select an archive candidate and choose **Review in Cold
 Storage…**. The archive review starts with that one file and its path relative
