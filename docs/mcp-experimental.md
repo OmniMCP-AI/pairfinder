@@ -129,9 +129,11 @@ Workers check cancellation and revocation between entries and discard a response
 if a directory used in it has observably moved or changed identity. An observed
 change to the granted root invalidates that grant. The server rechecks cancellation
 and the original grant after serializing the response. At most four blocking
-operations run concurrently. Cancellation or dropping the request handler
-signals its worker, which holds its slot until it exits. A filesystem operation
-already blocked in the kernel can delay that exit.
+operations run concurrently. Revoking a read grant stops waiting for its
+results immediately and signals the worker to stop. Request cancellation or
+dropping the handler also signals its worker. A filesystem operation already
+blocked in the kernel can delay worker exit. The worker holds its slot until
+then, and other grants retain their permissions.
 
 The filesystem checks observe a live tree. Changes between observations, transient
 moves restored before validation, and same-device mounts can evade these checks.

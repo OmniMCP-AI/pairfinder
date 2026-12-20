@@ -67,16 +67,16 @@ enum ReadTarget {
     SpringCleaningV1(SpringCleaningV1Grant),
 }
 
-enum ReadRequest<'a> {
+enum ReadRequest {
     Granted(AuthorizedRead),
-    Trusted(&'a dyn ReadAccess, &'a Path),
+    Trusted(Arc<dyn ReadAccess>, String),
 }
 
-impl ReadRequest<'_> {
+impl ReadRequest {
     fn list(&self, limit: usize, cancelled: &dyn Fn() -> bool) -> io::Result<ListResult> {
         match self {
             Self::Granted(grant) => grant.list(limit, cancelled),
-            Self::Trusted(reader, path) => reader.list(path, limit, cancelled),
+            Self::Trusted(reader, path) => reader.list(Path::new(path), limit, cancelled),
         }
     }
 
@@ -88,14 +88,14 @@ impl ReadRequest<'_> {
     ) -> io::Result<SearchResult> {
         match self {
             Self::Granted(grant) => grant.search(query, limit, cancelled),
-            Self::Trusted(reader, path) => reader.search(path, query, limit, cancelled),
+            Self::Trusted(reader, path) => reader.search(Path::new(path), query, limit, cancelled),
         }
     }
 
     fn preview_metadata(&self, cancelled: &dyn Fn() -> bool) -> io::Result<PreviewMetadata> {
         match self {
             Self::Granted(grant) => grant.preview_metadata(cancelled),
-            Self::Trusted(reader, path) => reader.preview_metadata(path, cancelled),
+            Self::Trusted(reader, path) => reader.preview_metadata(Path::new(path), cancelled),
         }
     }
 }
@@ -321,36 +321,46 @@ impl Server {
         &self,
         target: ReadTarget,
         ctx: RequestContext<RoleServer>,
-        operation: impl FnOnce(&ReadRequest<'_>, &dyn Fn() -> bool) -> io::Result<T> + Send + 'static,
+        operation: impl FnOnce(&ReadRequest, &dyn Fn() -> bool) -> io::Result<T> + Send + 'static,
     ) -> CallToolResult {
-        let access = self.access.clone();
-        let result = self
-            .worker(&ctx, move |cancelled| {
-                let request = match (&target, &access) {
-                    (ReadTarget::SpringCleaningV1(grant), _) => {
-                        ReadRequest::Granted(grant.authorize().map_err(|e| e.to_string())?)
-                    }
-                    (ReadTarget::Path(path), Reader::Granted(access)) => ReadRequest::Granted(
-                        access
-                            .authorize(Path::new(path))
-                            .map_err(|e| e.to_string())?,
-                    ),
-                    (ReadTarget::Path(path), Reader::Trusted(reader)) => {
-                        ReadRequest::Trusted(reader.as_ref(), Path::new(path))
-                    }
-                };
-                let result = operation(&request, cancelled).map_err(|e| e.to_string())?;
-                let payload = serde_json::to_string(&result).map_err(|e| e.to_string())?;
-                let grant = match request {
-                    ReadRequest::Granted(grant) => {
-                        grant.revalidate(cancelled).map_err(|e| e.to_string())?;
-                        Some(grant)
-                    }
-                    ReadRequest::Trusted(..) => None,
-                };
-                Ok::<_, String>((grant, payload))
-            })
-            .await;
+        let request = match (target, &self.access) {
+            (ReadTarget::SpringCleaningV1(grant), _) => grant.authorize().map(ReadRequest::Granted),
+            (ReadTarget::Path(path), Reader::Granted(access)) => {
+                access.authorize(Path::new(&path)).map(ReadRequest::Granted)
+            }
+            (ReadTarget::Path(path), Reader::Trusted(reader)) => {
+                Ok(ReadRequest::Trusted(reader.clone(), path))
+            }
+        };
+        let request = match request {
+            Ok(request) => request,
+            Err(error) => return render(Err(error.to_string())),
+        };
+        let revoked = match &request {
+            ReadRequest::Granted(grant) => Some(grant.revoked()),
+            ReadRequest::Trusted(..) => None,
+        };
+        let work = self.worker(&ctx, move |cancelled| {
+            let result = operation(&request, cancelled).map_err(|e| e.to_string())?;
+            let payload = serde_json::to_string(&result).map_err(|e| e.to_string())?;
+            let grant = match request {
+                ReadRequest::Granted(grant) => {
+                    grant.revalidate(cancelled).map_err(|e| e.to_string())?;
+                    Some(grant)
+                }
+                ReadRequest::Trusted(..) => None,
+            };
+            Ok((grant, payload))
+        });
+        let result = if let Some(revoked) = revoked {
+            tokio::select! {
+                biased;
+                _ = revoked => Err("grant revoked".into()),
+                result = work => result,
+            }
+        } else {
+            work.await
+        };
         render(result.and_then(|(grant, payload)| {
             if ctx.ct.is_cancelled() {
                 return Err("cancelled".into());
@@ -453,6 +463,78 @@ mod tests {
     use rmcp::{model::RequestId, ServiceExt};
     use std::time::{Duration, Instant};
     use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn revoking_a_read_releases_the_request_while_the_worker_is_still_blocked() {
+        let tree = tempfile::tempdir().unwrap();
+        let first = tree.path().join("first");
+        let second = tree.path().join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let access = Arc::new(Access::default());
+        access.grant(&first, false).unwrap();
+        access.grant(&second, false).unwrap();
+        let server = Server::with_capacity(access.clone(), 1);
+        let (server_io, client_io) = tokio::io::duplex(8192);
+        let serve = tokio::spawn(server.clone().serve(server_io));
+        let client = ().serve(client_io).await.unwrap();
+        let running = serve.await.unwrap().unwrap();
+        let ctx = RequestContext::new(RequestId::Number(1), running.peer().clone());
+        let parent_token = ctx.ct.clone();
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (released_tx, released_rx) = std::sync::mpsc::channel();
+        let (stopped_tx, stopped_rx) = oneshot::channel();
+        let request = tokio::spawn({
+            let server = server.clone();
+            let path = first.to_str().unwrap().to_owned();
+            async move {
+                server
+                    .read(ReadTarget::Path(path), ctx, move |_, cancelled| {
+                        entered_tx.send(()).unwrap();
+                        let _ = released_rx.recv_timeout(Duration::from_secs(5));
+                        let _ = stopped_tx.send(cancelled());
+                        Ok("stale response")
+                    })
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(2), entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        access.revoke(&first).unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(2), request)
+            .await
+            .expect("revocation should complete the request before the worker exits")
+            .unwrap();
+        assert_eq!(response.is_error, Some(true));
+        assert!(response.content[0]
+            .as_text()
+            .unwrap()
+            .text
+            .contains("grant revoked"));
+        assert!(!parent_token.is_cancelled());
+
+        let list = || {
+            let args = serde_json::json!({"path": second, "limit": 1});
+            rmcp::model::CallToolRequestParams::new("list")
+                .with_arguments(args.as_object().unwrap().clone())
+        };
+        let busy = client.call_tool(list()).await.unwrap();
+        assert_eq!(busy.is_error, Some(true));
+        assert!(busy.content[0].as_text().unwrap().text.contains("busy"));
+        released_tx.send(()).unwrap();
+        assert!(stopped_rx.await.unwrap());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while client.call_tool(list()).await.unwrap().is_error == Some(true) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        client.cancel().await.unwrap();
+        running.cancel().await.unwrap();
+    }
 
     #[tokio::test]
     async fn dropping_the_handler_stops_its_worker() {
