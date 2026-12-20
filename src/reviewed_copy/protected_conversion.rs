@@ -9,7 +9,7 @@ use rustix::fs::{self, Access, AtFlags, FileType, Mode, OFlags, RenameFlags};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, BufReader, Read, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const SANDBOX: &str = "/usr/bin/sandbox-exec";
 const MAX_OUTPUT: u64 = 32 * 1024 * 1024;
 const SAMPLE_CHARACTERS: usize = 360;
+const JSON_SAMPLE_BYTES: u64 = 4096;
 const GZIP_HEADER: &[u8] = b"\x1f\x8b\x08";
 // PairFinder opens the output descriptor. The staged input gets a literal
 // read permission, and previews use a private input descriptor. Allow macOS libraries
@@ -60,6 +61,7 @@ enum Recipe {
     Text(TextFormat, u8),
     Gzip(u8),
     Gunzip,
+    PlistJson,
 }
 
 impl Recipe {
@@ -67,12 +69,13 @@ impl Recipe {
         match self {
             Self::Text(..) => "/usr/bin/textutil",
             Self::Gzip(_) | Self::Gunzip => "/usr/bin/gzip",
+            Self::PlistJson => "/usr/bin/plutil",
         }
     }
 
     fn input_limit(self) -> u64 {
         match self {
-            Self::Text(..) => 2 * 1024 * 1024,
+            Self::Text(..) | Self::PlistJson => 2 * 1024 * 1024,
             Self::Gzip(_) | Self::Gunzip => 16 * 1024 * 1024,
         }
     }
@@ -82,6 +85,7 @@ impl Recipe {
             Self::Text(format, _) => (Some("txt"), Some(format.extension())),
             Self::Gzip(_) => (None, Some("gz")),
             Self::Gunzip => (Some("gz"), None),
+            Self::PlistJson => (Some("plist"), Some("json")),
         }
     }
 
@@ -102,6 +106,12 @@ impl Recipe {
             Self::Gzip(_) => (GZIP_HEADER, "Gzip"),
             // Gzip checks the member checksums. Extracted bytes can have any format.
             Self::Gunzip => return output.rewind(),
+            Self::PlistJson => {
+                output.rewind()?;
+                serde_json::from_reader::<_, serde::de::IgnoredAny>(BufReader::new(&mut *output))
+                    .map_err(|_| io::Error::other("The converted output is not valid JSON."))?;
+                return output.rewind();
+            }
         };
         let mut header = [0; b"<!DOCTYPE html".len()];
         let header = &mut header[..expected.len()];
@@ -132,6 +142,8 @@ pub struct ProtectedConversion {
     gzip_level: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expanded_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plist_json_bytes: Option<u64>,
     stage_id: u64,
 }
 
@@ -182,6 +194,28 @@ impl ProtectedConversion {
         Ok((plan, bytes.len() as u64, expanded))
     }
 
+    /// Convert a private input and preview the beginning of the resulting JSON.
+    pub fn preview_plist_json(source: &Path, output: &Path) -> io::Result<(Self, String, u64)> {
+        let recipe = Recipe::PlistJson;
+        let (mut plan, bytes) = Self::preview_input(source, output, recipe)?;
+        let converted = preview_stdout(recipe, &bytes)?;
+        let size = converted.metadata()?.len();
+        plan.plist_json_bytes = Some(size);
+        let mut preview = Vec::new();
+        converted
+            .take(JSON_SAMPLE_BYTES)
+            .read_to_end(&mut preview)?;
+        // The converter produced valid UTF-8. A bounded display can cut one character.
+        if let Err(incomplete) = std::str::from_utf8(&preview) {
+            preview.truncate(incomplete.valid_up_to());
+        }
+        let mut sample = String::from_utf8(preview).map_err(io::Error::other)?;
+        if size > JSON_SAMPLE_BYTES {
+            sample.push_str("\n…");
+        }
+        Ok((plan, sample, size))
+    }
+
     fn preview_input(source: &Path, output: &Path, recipe: Recipe) -> io::Result<(Self, Vec<u8>)> {
         require_utility(Path::new(recipe.utility()))?;
         require_utility(Path::new(SANDBOX))?;
@@ -199,7 +233,7 @@ impl ProtectedConversion {
             Recipe::Text(TextFormat::Rtf, points) => (Some(points), None, None),
             Recipe::Text(TextFormat::Html, points) => (None, Some(points), None),
             Recipe::Gzip(level) => (None, None, Some(level)),
-            Recipe::Gunzip => (None, None, None),
+            Recipe::Gunzip | Recipe::PlistJson => (None, None, None),
         };
         let stage_id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -216,6 +250,7 @@ impl ProtectedConversion {
                 html_points,
                 gzip_level,
                 expanded_bytes: None,
+                plist_json_bytes: None,
                 stage_id,
             },
             bytes,
@@ -228,20 +263,22 @@ impl ProtectedConversion {
             self.html_points,
             self.gzip_level,
             self.expanded_bytes,
+            self.plist_json_bytes,
         ) {
-            (Some(points), None, None, None) => {
+            (Some(points), None, None, None, None) => {
                 validate_points(points)?;
                 Ok(Recipe::Text(TextFormat::Rtf, points))
             }
-            (None, Some(points), None, None) => {
+            (None, Some(points), None, None, None) => {
                 validate_points(points)?;
                 Ok(Recipe::Text(TextFormat::Html, points))
             }
-            (None, None, Some(level), None) => {
+            (None, None, Some(level), None, None) => {
                 validate_gzip_level(level)?;
                 Ok(Recipe::Gzip(level))
             }
-            (None, None, None, Some(0..=MAX_OUTPUT)) => Ok(Recipe::Gunzip),
+            (None, None, None, Some(0..=MAX_OUTPUT), None) => Ok(Recipe::Gunzip),
+            (None, None, None, None, Some(1..=MAX_OUTPUT)) => Ok(Recipe::PlistJson),
             _ => Err(io::Error::other(
                 "Expected exactly one approved conversion.",
             )),
@@ -339,10 +376,11 @@ impl ProtectedConversion {
         let staged_state = FileState::from(fs::fstat(&output)?);
         if self
             .expanded_bytes
+            .or(self.plist_json_bytes)
             .is_some_and(|expected| staged_state.size != expected as i64)
         {
             return Err(io::Error::other(
-                "Expanded size changed after preview. Review it again.",
+                "Output size changed after preview. Review it again.",
             ));
         }
         if FileState::from(fs::statat(
@@ -438,6 +476,10 @@ fn conversion_argv(recipe: Recipe) -> Vec<String> {
             .into_iter()
             .map(str::to_owned)
             .collect(),
+        Recipe::PlistJson => [recipe.utility(), "-convert", "json", "-r", "-o", "-"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
     }
 }
 
@@ -454,8 +496,10 @@ fn preview_stdout(recipe: Recipe, bytes: &[u8]) -> io::Result<File> {
     input.rewind()?;
     let mut output = tempfile::tempfile()?;
     let mut argv = conversion_argv(recipe);
-    if let Recipe::Text(..) = recipe {
-        argv.push("-stdin".to_owned());
+    match recipe {
+        Recipe::Text(..) => argv.push("-stdin".to_owned()),
+        Recipe::PlistJson => argv.extend(["--".to_owned(), "-".to_owned()]),
+        _ => {}
     }
     execute(recipe, &argv, "/dev/null", input.into(), &output, || false)?;
     recipe.verify_output(&mut output)?;
@@ -715,6 +759,11 @@ fn execute(
                 if matches!(recipe, Recipe::Gunzip) && output.metadata()?.len() == MAX_OUTPUT {
                     return Err(io::Error::other(
                         "Gzip extraction exceeds the 32 MiB output limit.",
+                    ));
+                }
+                if matches!(recipe, Recipe::PlistJson) {
+                    return Err(io::Error::other(
+                        "Couldn’t convert this property list to JSON. Use a dictionary or array with JSON-compatible values.",
                     ));
                 }
                 return Err(io::Error::other(format!(

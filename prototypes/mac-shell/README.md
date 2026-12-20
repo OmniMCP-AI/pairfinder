@@ -640,8 +640,13 @@ folder and filename. The preview shows the compressed size, actual extracted
 size and literal `gzip` arguments. The 32 MiB extraction limit applies to all
 Gzip members combined. A `.tar.gz` file extracts to a single `.tar` file.
 
+For a local XML or binary `.plist` up to 2 MiB, choose **Convert Property List
+to JSON…**. Review the JSON sample, measured size and literal `plutil` arguments
+before saving. Property list dates and other values without a JSON representation
+cause the conversion to fail. [macOS `plutil` manual](https://keith.github.io/xcode-man-pages/plutil.1.html)
+
 Changes to the conversion settings require a new preview. Approval runs Apple's
-`/usr/bin/textutil` or `/usr/bin/gzip` on a private staged copy and publishes to
+`/usr/bin/textutil`, `/usr/bin/gzip` or `/usr/bin/plutil` on a private staged copy and publishes to
 an unoccupied path. The original stays in place. The utility can read the staged
 input and macOS libraries and fonts, and it writes to PairFinder's inherited
 output descriptor. The macOS sandbox denies direct network access and

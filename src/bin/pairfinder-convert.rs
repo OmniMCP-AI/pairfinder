@@ -52,39 +52,48 @@ mod macos {
         let mut arguments = std::env::args_os().skip(1);
         let invalid = || {
             io::Error::new(io::ErrorKind::InvalidInput,
-            "Use preview SOURCE DESTINATION POINTS, preview-html SOURCE DESTINATION POINTS, preview-gzip SOURCE DESTINATION LEVEL, preview-gunzip SOURCE DESTINATION or apply EVIDENCE, followed by optional --protect PATH pairs.")
+            "Use preview SOURCE DESTINATION POINTS, preview-html SOURCE DESTINATION POINTS, preview-gzip SOURCE DESTINATION LEVEL, preview-gunzip SOURCE DESTINATION, preview-plist-json SOURCE DESTINATION or apply EVIDENCE, followed by optional --protect PATH pairs.")
         };
         let subcommand = arguments.next().ok_or_else(invalid)?;
         let output = match subcommand.to_str() {
-            Some(operation @ ("preview" | "preview-html" | "preview-gzip" | "preview-gunzip")) => {
+            Some(
+                operation @ ("preview" | "preview-html" | "preview-gzip" | "preview-gunzip"
+                | "preview-plist-json"),
+            ) => {
                 let source = mutable_path(&PathBuf::from(arguments.next().ok_or_else(invalid)?))?;
                 let destination =
                     mutable_path(&PathBuf::from(arguments.next().ok_or_else(invalid)?))?;
-                let setting: Option<u8> = if operation == "preview-gunzip" {
-                    None
-                } else {
-                    let value = arguments
-                        .next()
-                        .and_then(|value| {
-                            let text = value.to_str()?;
-                            if !text.bytes().all(|byte| byte.is_ascii_digit()) {
-                                return None;
-                            }
-                            text.parse().ok()
-                        })
-                        .ok_or_else(|| match operation {
-                            "preview-gzip" => io::Error::other(
-                                "Enter a whole-number compression level from 1 to 9.",
-                            ),
-                            _ => io::Error::other(
-                                "Enter a whole-number font size from 8 to 48 points.",
-                            ),
-                        })?;
-                    Some(value)
-                };
+                let setting: Option<u8> =
+                    if matches!(operation, "preview-gunzip" | "preview-plist-json") {
+                        None
+                    } else {
+                        let value = arguments
+                            .next()
+                            .and_then(|value| {
+                                let text = value.to_str()?;
+                                if !text.bytes().all(|byte| byte.is_ascii_digit()) {
+                                    return None;
+                                }
+                                text.parse().ok()
+                            })
+                            .ok_or_else(|| match operation {
+                                "preview-gzip" => io::Error::other(
+                                    "Enter a whole-number compression level from 1 to 9.",
+                                ),
+                                _ => io::Error::other(
+                                    "Enter a whole-number font size from 8 to 48 points.",
+                                ),
+                            })?;
+                        Some(value)
+                    };
                 let protected = protected_paths(arguments)?;
                 authorize(&source, &destination, &protected)?;
                 let (conversion, content) = match (operation, setting) {
+                    ("preview-plist-json", None) => {
+                        let (conversion, sample, size) =
+                            ProtectedConversion::preview_plist_json(&source, &destination)?;
+                        (conversion, json!({"sampleJson": sample, "jsonBytes": size}))
+                    }
                     ("preview-gunzip", None) => {
                         let (conversion, compressed_bytes, expanded_bytes) =
                             ProtectedConversion::preview_gunzip(&source, &destination)?;
