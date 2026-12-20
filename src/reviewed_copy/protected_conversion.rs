@@ -20,9 +20,10 @@ const UTILITY: &str = "/usr/bin/textutil";
 const SANDBOX: &str = "/usr/bin/sandbox-exec";
 const MAX_INPUT: u64 = 2 * 1024 * 1024;
 const MAX_OUTPUT: u64 = 32 * 1024 * 1024;
-// The output is the only writable file descriptor and is opened by PairFinder.
-// The staged input gets a literal read permission. Allow macOS libraries and
-// fonts while overriding system.sb's filesystem, XPC and network permissions.
+const SAMPLE_CHARACTERS: usize = 360;
+// PairFinder opens the output descriptor. The staged input gets a literal
+// read permission, and previews use a private input descriptor. Allow macOS libraries
+// and fonts while overriding system.sb's filesystem, XPC and network permissions.
 const PROFILE: &str = r#"
 (version 1)
 (deny default)
@@ -67,7 +68,7 @@ impl ProtectedConversion {
         let (input, file) = open_source(&from, source_name.as_ref())?;
         let text = read_source(input, &file)?;
         let mut characters = text.chars();
-        let mut sample: String = characters.by_ref().take(360).collect();
+        let mut sample: String = characters.by_ref().take(SAMPLE_CHARACTERS).collect();
         if characters.next().is_some() {
             sample.push('…');
         }
@@ -102,8 +103,42 @@ impl ProtectedConversion {
     /// Literal argv of the one utility. The runner redirects stdout privately.
     pub fn argv(&self) -> io::Result<Vec<String>> {
         self.paths()?;
-        let input = self.stage_input()?;
-        Ok([
+        let mut argv = self.conversion_argv();
+        argv.extend(["--".to_owned(), self.stage_input()?]);
+        Ok(argv)
+    }
+
+    /// Render the bounded sample through the same converter using private descriptors.
+    pub fn preview_rtf(&self, sample: &str) -> io::Result<String> {
+        validate_points(self.points)?;
+        let sample: String = sample.chars().take(SAMPLE_CHARACTERS + 1).collect();
+        let mut input = tempfile::tempfile()?;
+        input.write_all(sample.as_bytes())?;
+        input.rewind()?;
+        let mut output = tempfile::tempfile()?;
+        let mut argv = self.conversion_argv();
+        argv.push("-stdin".to_owned());
+        // No input path is needed when the converter receives only the sample descriptor.
+        execute(
+            &argv,
+            "/dev/null",
+            input.into(),
+            output.try_clone()?,
+            || false,
+        )?;
+        output.rewind()?;
+        let mut rtf = String::new();
+        output.read_to_string(&mut rtf)?;
+        if !rtf.starts_with("{\\rtf") {
+            return Err(io::Error::other(
+                "Text conversion did not produce an RTF preview.",
+            ));
+        }
+        Ok(rtf)
+    }
+
+    fn conversion_argv(&self) -> Vec<String> {
+        [
             UTILITY,
             "-convert",
             "rtf",
@@ -117,12 +152,10 @@ impl ProtectedConversion {
             &self.points.to_string(),
             "-strip",
             "-stdout",
-            "--",
-            &input,
         ]
         .into_iter()
         .map(str::to_owned)
-        .collect())
+        .collect()
     }
 
     /// Apply an explicitly approved preview. The caller must reauthorize both paths.
@@ -173,7 +206,13 @@ impl ProtectedConversion {
         let mut output = create_file(&stage.dir.directory, OsStr::new("data"))?;
         self.destination.open_parent(output_name)?;
         stage.recheck()?;
-        execute(&argv, output.try_clone()?, &cancelled)?;
+        execute(
+            &argv,
+            argv.last().unwrap(),
+            Stdio::null(),
+            output.try_clone()?,
+            &cancelled,
+        )?;
         stage.recheck()?;
         let mut header = [0; 5];
         output.rewind()?;
@@ -411,17 +450,22 @@ fn check_cancelled(cancelled: impl Fn() -> bool) -> io::Result<()> {
     }
 }
 
-fn execute(argv: &[String], output: File, cancelled: impl Fn() -> bool) -> io::Result<()> {
+fn execute(
+    argv: &[String],
+    allowed_input_path: &str,
+    stdin: Stdio,
+    output: File,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<()> {
     check_cancelled(&cancelled)?;
-    let input = argv.last().unwrap();
     let mut command = Command::new(SANDBOX);
     command
-        .args(["-D", &format!("INPUT={input}"), "-p", PROFILE])
+        .args(["-D", &format!("INPUT={allowed_input_path}"), "-p", PROFILE])
         .args(argv)
         .env_clear()
         .env("LANG", "C")
         .current_dir("/")
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(output)
         .stderr(Stdio::null());
     // Limit the only output channel before entering the sandbox.

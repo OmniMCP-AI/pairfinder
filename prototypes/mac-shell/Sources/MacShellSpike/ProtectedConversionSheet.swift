@@ -8,6 +8,27 @@ private struct ConversionPreview: Decodable {
     let destination: String
     let evidence: String
     let sample: String
+    let sampleFont: Font
+
+    private enum CodingKeys: String, CodingKey {
+        case argv, destination, evidence, sampleRtf
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        argv = try values.decode([String].self, forKey: .argv)
+        destination = try values.decode(String.self, forKey: .destination)
+        evidence = try values.decode(String.self, forKey: .evidence)
+        let rtf = try values.decode(String.self, forKey: .sampleRtf)
+        guard let rendered = NSAttributedString(rtf: Data(rtf.utf8), documentAttributes: nil) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .sampleRtf, in: values, debugDescription: "PairFinder could not display the RTF preview."
+            )
+        }
+        sample = rendered.string
+        let font = rendered.length > 0 ? rendered.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil
+        sampleFont = font.map { .custom($0.fontName, size: $0.pointSize) } ?? .body
+    }
 
     var literalArguments: String {
         let encoder = JSONEncoder()
@@ -97,7 +118,7 @@ struct ProtectedConversionSheet: View {
                 Spacer()
                 if !finished {
                     Button("Preview", action: review)
-                        .disabled(progress != nil || destination == nil)
+                        .disabled(progress != nil)
                     Button("Approve and Save RTF", action: apply)
                         .keyboardShortcut(.defaultAction)
                         .disabled(preview == nil || reviewedArguments != previewArguments || progress != nil)
@@ -151,10 +172,10 @@ struct ProtectedConversionSheet: View {
 
     private func previewContent(_ preview: ConversionPreview) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("RTF text preview").font(.subheadline.weight(.semibold))
+            Text("RTF preview sample").font(.subheadline.weight(.semibold))
             ScrollView {
                 Text(verbatim: preview.sample)
-                    .font(.custom("Helvetica", size: CGFloat(Int(pointSize) ?? 12)))
+                    .font(preview.sampleFont)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -163,7 +184,7 @@ struct ProtectedConversionSheet: View {
                 .textSelection(.enabled)
                 .lineLimit(2)
                 .help(preview.destination)
-            DisclosureGroup("Exact textutil arguments") {
+            DisclosureGroup("Exact textutil arguments for saving") {
                 ScrollView {
                     Text(verbatim: preview.literalArguments)
                         .font(.system(.caption, design: .monospaced))
@@ -210,8 +231,16 @@ struct ProtectedConversionSheet: View {
     }
 
     private func review() {
-        guard progress == nil, let requested = previewArguments else { return }
+        guard progress == nil else { return }
         invalidatePreview()
+        guard destination != nil else {
+            error = "Enter a filename ending in .rtf without slashes."
+            return
+        }
+        guard let requested = previewArguments else {
+            error = "The source or output path could not be read."
+            return
+        }
         do {
             let arguments = requested + (try protection())
             progress = "Checking the source and destination…"
