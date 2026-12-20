@@ -661,6 +661,12 @@ the first frame of supported images up to 32 MiB and 80 megapixels and renders
 downsampled previews. Compare trusted files. An unreadable or unsupported input
 shows guidance without changing the source.
 
+A native macOS check opened the overlay from Compare with a 96 × 64 PNG and
+a changed 144 × 96 PNG. It verified the original dimensions, adjusted the
+named alignment and opacity controls through accessibility, reset the
+alignment, and obtained a visual similarity result. A text file in one pane
+showed the PNG or JPEG fallback. All inputs retained their original bytes.
+
 Choose **Assess Visual Similarity** to compare the two loaded previews with
 [Apple Vision feature prints](https://developer.apple.com/documentation/vision/analyzing-image-similarity-with-feature-print).
 A smaller distance indicates closer visual features. Inspect differences in
