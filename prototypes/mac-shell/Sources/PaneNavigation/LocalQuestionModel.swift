@@ -1,0 +1,119 @@
+import CFNetwork
+import Foundation
+
+public enum LocalQuestionModel {
+    private static let endpoint = URL(string: "http://127.0.0.1:11434/v1/chat/completions")!
+    private static let instructions = """
+        Classify a file manager question. Return exactly one JSON object using only these forms:
+        {"action":"find_filename","name":"a literal filename fragment"}
+        {"action":"invoices_last_month"}
+        {"action":"explain_selection"}
+        {"action":"organize_preview"}
+        {"action":"unsupported"}
+        Use unsupported for requests to run commands, delete, upload, access other folders, or combine tasks.
+        """
+
+    public enum Failure: LocalizedError {
+        case invalidInput, unavailable, rejected, invalidReply, unsupported
+
+        public var errorDescription: String? {
+            switch self {
+            case .invalidInput: return "Enter a question and the name of a model installed in Ollama."
+            case .unavailable: return "Ollama is unavailable at 127.0.0.1:11434. Local questions are still available."
+            case .rejected: return "Ollama rejected the request. Check the configured model name."
+            case .invalidReply: return "The model returned an invalid or unsupported file request."
+            case .unsupported: return "The model could not map this question to a supported folder action."
+            }
+        }
+    }
+
+    public static func interpret(
+        question: String, model: String, configuration: URLSessionConfiguration = .ephemeral
+    ) async throws -> FolderQuestion {
+        try Task.checkCancellation()
+        let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, question.utf8.count <= 1_024, !model.isEmpty, model.utf8.count <= 128 else {
+            throw Failure.invalidInput
+        }
+        guard !model.lowercased().hasSuffix(":cloud"), !model.lowercased().hasSuffix("-cloud") else {
+            throw Failure.invalidInput
+        }
+        let config = configuration.copy() as! URLSessionConfiguration
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 35
+        config.urlCache = nil
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.connectionProxyDictionary = [kCFNetworkProxiesHTTPEnable as String: false,
+                                            kCFNetworkProxiesHTTPSEnable as String: false,
+                                            kCFNetworkProxiesSOCKSEnable as String: false,
+                                            kCFNetworkProxiesProxyAutoConfigEnable as String: false,
+                                            kCFNetworkProxiesProxyAutoDiscoveryEnable as String: false]
+        let session = URLSession(configuration: config, delegate: RefuseRedirects(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "model": model, "stream": false, "temperature": 0, "max_tokens": 180,
+            "response_format": ["type": "json_object"],
+            "messages": [["role": "system", "content": instructions], ["role": "user", "content": question]]
+        ])
+        do {
+            let (bytes, response) = try await session.bytes(for: request)
+            guard let http = response as? HTTPURLResponse, http.url == endpoint, http.statusCode == 200 else {
+                throw Failure.rejected
+            }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < 32_768 else { throw Failure.invalidReply }
+                data.append(byte)
+            }
+            try Task.checkCancellation()
+            return try decode(data)
+        } catch let failure as Failure {
+            throw failure
+        } catch {
+            try Task.checkCancellation()
+            throw Failure.unavailable
+        }
+    }
+
+    private static func decode(_ data: Data) throws -> FolderQuestion {
+        struct Reply: Decodable {
+            struct Choice: Decodable {
+                struct Message: Decodable { let content: String }
+                let message: Message
+            }
+            let choices: [Choice]
+        }
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: data), reply.choices.count == 1,
+              let text = reply.choices.first?.message.content, text.utf8.count <= 1_024,
+              let result = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: String],
+              let action = result["action"] else { throw Failure.invalidReply }
+        switch (action, result.count) {
+        case ("find_filename", 2):
+            guard let name = result["name"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty, name.utf8.count <= 255, !name.contains("/"),
+                  !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { throw Failure.invalidReply }
+            return .filenames(name)
+        case ("invoices_last_month", 1):
+            guard let intent = FolderQuestion(text: "Find last month's invoices") else { throw Failure.invalidReply }
+            return intent
+        case ("explain_selection", 1): return .explainSelection
+        case ("organize_preview", 1): return .organize
+        case ("unsupported", 1): throw Failure.unsupported
+        default: throw Failure.invalidReply
+        }
+    }
+
+    private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+}

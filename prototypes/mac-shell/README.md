@@ -68,8 +68,24 @@ Choose **Ask PairFinder…** to ask a local question about the active folder. Tr
 dates in the local calendar. Search uses filenames and metadata on the selected
 volume, reports partial coverage, and can show the containing folder. Select a
 file before asking about its size. Organization opens the Spring Cleaning
-review. Model-backed questions remain on the roadmap. Set `PAIRFINDER_QUERY` to
+review. Set `PAIRFINDER_QUERY` to
 use a custom folder-query adapter path.
+
+**Ask with Ollama…** is an optional route for other phrasings of those tasks. It
+requires Ollama in local-only mode at `127.0.0.1:11434` and the name of a model
+already installed locally. Each request shows the question before you choose **Send
+Question**. The body contains the question, model name and generic routing
+instructions. Automatic file evidence, folder purpose, excerpts, contents and
+activity logs stay in PairFinder. The app uses the local chat completions
+endpoint without an API key. Choose a locally installed model in your Ollama
+setup. [Ollama local-only configuration](https://docs.ollama.com/faq)
+[Ollama’s chat completions API](https://docs.ollama.com/api/openai-chat-completions)
+
+Cancel the prompt to decline the request. **Cancel Search** or closing the
+window cancels a running request and discards its result. The model may select
+only one of the built-in actions. Opening a Spring Cleaning review still leads
+to a separate approval before any move. Local browsing and the **Ask** button
+remain available when Ollama is unavailable.
 
 With file rows selected and focused, use the application’s **Services** menu
 for installed send-only services that accept file URLs or file paths. The

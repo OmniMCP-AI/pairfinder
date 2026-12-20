@@ -14,6 +14,7 @@ struct FolderQuestionSheet: View {
     let onFileChange: () -> Void
     let revealFolder: (Data) -> Bool
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("PairFinder.localQuestionModel") private var model = ""
     @State private var worker = ListingWorker()
     @State private var cleaningWorker = ListingWorker()
     @State private var cleaning: SpringCleaningRequest?
@@ -24,6 +25,11 @@ struct FolderQuestionSheet: View {
     @State private var file: Evidence?
     @State private var dateFilter: DateInterval?
     @State private var selected: [UInt8]?
+    @State private var modelQuestion: String?
+    @State private var modelConsent = false
+    @State private var localOnly = false
+    @State private var modelTask: Task<Void, Never>?
+    @State private var requestID = UUID()
 
     private struct Evidence: Decodable, Identifiable {
         let path: [UInt8]
@@ -45,15 +51,20 @@ struct FolderQuestionSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Ask PairFinder").font(.headline)
             Text(display(request.root)).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-            Text("Local preview uses filenames and file properties. It sends no data.").foregroundStyle(.secondary)
+            Text("Ask uses local filenames and file properties.").foregroundStyle(.secondary)
             HStack {
                 TextField("Find last month’s invoices", text: $prompt)
                     .accessibilityLabel("Question about this folder")
                     .onSubmit(run)
                 Button("Ask", action: run).disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || searching)
+                Button("Ask with Ollama…") {
+                    modelQuestion = prompt
+                    modelConsent = true
+                }
+                .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || searching)
             }
             if let error { Text(error).textSelection(.enabled) }
-            if searching { ProgressView("Checking local files…") }
+            if searching { ProgressView(modelTask == nil ? "Checking local files…" : "Waiting for Ollama…") }
             if let result {
                 Text("Checked \(result.visited) entries · \(result.skipped) skipped · \(result.unavailable) unavailable")
                     .foregroundStyle(.secondary)
@@ -107,7 +118,29 @@ struct FolderQuestionSheet: View {
         .padding(16)
         .frame(width: 610, height: 420)
         .onChange(of: prompt) { _ in reset() }
-        .onDisappear { worker.cancel(); cleaningWorker.cancel() }
+        .onDisappear { reset(); cleaningWorker.cancel() }
+        .sheet(isPresented: $modelConsent, onDismiss: { modelQuestion = nil }) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Send Question to Ollama").font(.headline)
+                Text("PairFinder sends the question and routing instructions to the service at 127.0.0.1:11434. Ollama’s settings control where the model runs.")
+                Text(modelQuestion ?? "").textSelection(.enabled)
+                TextField("Installed model name", text: $model)
+                Toggle("Ollama is running in local-only mode", isOn: $localOnly)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { modelConsent = false }.keyboardShortcut(.cancelAction)
+                    Button("Send Question") {
+                        guard let text = modelQuestion else { return }
+                        modelConsent = false
+                        askModel(text)
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!localOnly || model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(16)
+            .frame(width: 430)
+        }
         .sheet(item: $cleaning) { request in
             SpringCleaningSheet(request: request, worker: cleaningWorker, onChange: onFileChange)
         }
@@ -120,6 +153,31 @@ struct FolderQuestionSheet: View {
             error = "Try “Find last month’s invoices”, “Find files named report”, “Explain this file”, or “Organize this folder”."
             return
         }
+        run(question)
+    }
+
+    private func askModel(_ question: String) {
+        reset()
+        let id = requestID
+        let model = model
+        searching = true
+        modelTask = Task { @MainActor in
+            do {
+                let intent = try await LocalQuestionModel.interpret(question: question, model: model)
+                guard id == requestID, !Task.isCancelled else { return }
+                modelTask = nil
+                searching = false
+                run(intent)
+            } catch let failure {
+                guard id == requestID, !Task.isCancelled else { return }
+                modelTask = nil
+                searching = false
+                error = failure.localizedDescription
+            }
+        }
+    }
+
+    private func run(_ question: FolderQuestion) {
         if question == .organize {
             cleaning = SpringCleaningRequest(root: request.root)
             return
@@ -147,6 +205,9 @@ struct FolderQuestionSheet: View {
     }
 
     private func reset() {
+        requestID = UUID()
+        modelTask?.cancel()
+        modelTask = nil
         worker.cancel()
         searching = false
         error = nil
