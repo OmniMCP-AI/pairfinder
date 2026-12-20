@@ -64,6 +64,25 @@ For pages published before revision tracking was available, refresh shows a diff
 for manual review. To start tracking from those pages, publish a new note and
 copy over the handwritten material.
 
+### Repeat a read-only preview
+
+For a published note with revision tracking, list its recorded source paths.
+This command reads the note itself. Review the paths and copy the value shown
+after `Source scope:` into the next command.
+
+```sh
+target/debug/pairfinder-wiki refresh-scope "./Research vault" "Pilot migration.md"
+target/debug/pairfinder-wiki refresh-saved "./Research vault" "Pilot migration.md" \
+  "<source scope fingerprint>" "Pilot migration"
+```
+
+You can repeat `refresh-saved` with the same fingerprint as evidence changes.
+It prints the source changes, generated diff and any handwritten conflicts.
+It skips sources that are missing or now reached through a symbolic link.
+If the recorded paths change, review the new list before approving it.
+Keep the reviewed fingerprint outside the vault. To save a revision, use
+`refresh --save-as` with the sources you want to use.
+
 ## Graphify evaluation
 
 On macOS, we tested a synthetic customer handoff, a checklist with a Markdown

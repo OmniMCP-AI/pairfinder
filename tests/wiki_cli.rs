@@ -149,6 +149,133 @@ fn refresh_previews_changed_and_removed_sources_without_writing() {
 }
 
 #[test]
+fn saved_refresh_reuses_reviewed_sources_and_surfaces_handwritten_edits() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("Field notes.md");
+    let vault = fixture.path().join("Vault");
+    let note = vault.join("Migration.md");
+    fs::create_dir(&vault).unwrap();
+    fs::write(&source, "# Plan\nThe pilot starts in April.\n").unwrap();
+    markdown(
+        Command::new(CLI)
+            .arg("publish")
+            .arg(&vault)
+            .args(["Migration.md", "Migration"])
+            .arg(&source)
+            .output()
+            .unwrap(),
+    );
+    let scope = markdown(
+        Command::new(CLI)
+            .arg("refresh-scope")
+            .arg(&vault)
+            .arg("Migration.md")
+            .output()
+            .unwrap(),
+    );
+    assert!(scope.contains(&source.canonicalize().unwrap().display().to_string()));
+    let fingerprint = scope
+        .lines()
+        .find_map(|line| line.strip_prefix("Source scope: "))
+        .unwrap();
+    let edited = fs::read_to_string(&note)
+        .unwrap()
+        .replace("The pilot starts in April", "Ask the field team first");
+    fs::write(&note, &edited).unwrap();
+
+    for month in ["May", "June"] {
+        let updated = format!("# Plan\nThe pilot starts in {month}.\n");
+        fs::write(&source, &updated).unwrap();
+        let report = markdown(
+            Command::new(CLI)
+                .arg("refresh-saved")
+                .arg(&vault)
+                .args(["Migration.md", fingerprint, "Migration"])
+                .output()
+                .unwrap(),
+        );
+        assert!(report.contains("Changed:") && report.contains("Field notes.md"));
+        assert!(report.contains("Conflict: The generated section has handwritten edits."));
+        assert!(report.contains(&format!("+> The pilot starts in {month}")));
+        assert_eq!(fs::read_to_string(&note).unwrap(), edited);
+        assert_eq!(fs::read_to_string(&source).unwrap(), updated);
+        assert_eq!(fs::read_dir(&vault).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn saved_refresh_refuses_source_scope_changes_and_redirects() {
+    let fixture = tempfile::tempdir().unwrap();
+    let notes = fixture.path().join("Notes");
+    let private = fixture.path().join("Private");
+    let vault = fixture.path().join("Vault");
+    let note = vault.join("Migration.md");
+    for dir in [&notes, &private, &vault] {
+        fs::create_dir(dir).unwrap();
+    }
+    let source = notes.join("Plan.md");
+    let unapproved = private.join("Plan.md");
+    fs::write(&source, "# Pilot plan\nThe pilot starts in April.\n").unwrap();
+    fs::write(
+        &unapproved,
+        "Private material outside the approved scope.\n",
+    )
+    .unwrap();
+    markdown(
+        Command::new(CLI)
+            .arg("publish")
+            .arg(&vault)
+            .args(["Migration.md", "Migration"])
+            .arg(&source)
+            .output()
+            .unwrap(),
+    );
+    let scope = markdown(
+        Command::new(CLI)
+            .arg("refresh-scope")
+            .arg(&vault)
+            .arg("Migration.md")
+            .output()
+            .unwrap(),
+    );
+    let fingerprint = scope
+        .lines()
+        .find_map(|line| line.strip_prefix("Source scope: "))
+        .unwrap();
+    let preview = || {
+        Command::new(CLI)
+            .arg("refresh-saved")
+            .arg(&vault)
+            .args(["Migration.md", fingerprint, "Migration"])
+            .output()
+            .unwrap()
+    };
+    let report = markdown(preview());
+    assert!(report.contains("No selected source changes."));
+    assert!(report.contains("No changes in generated evidence."));
+
+    let original = fs::read_to_string(&note).unwrap();
+    let edited = original.replace(
+        source.canonicalize().unwrap().to_str().unwrap(),
+        unapproved.canonicalize().unwrap().to_str().unwrap(),
+    );
+    fs::write(&note, &edited).unwrap();
+    let result = preview();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("The recorded source scope changed."));
+    fs::write(&note, &original).unwrap();
+
+    fs::rename(&notes, fixture.path().join("Moved")).unwrap();
+    std::os::unix::fs::symlink(&private, &notes).unwrap();
+    let redirected = markdown(preview());
+    assert!(redirected.contains("Unavailable:") && redirected.contains("Plan.md"));
+    assert!(!redirected.contains("Private material outside the approved scope."));
+    assert_eq!(fs::read_to_string(&note).unwrap(), original);
+    assert_eq!(fs::read_dir(&vault).unwrap().count(), 1);
+}
+
+#[test]
 fn refresh_saves_two_separate_revisions_with_handwritten_material() {
     let fixture = tempfile::tempdir().unwrap();
     let vault = fixture.path().join("Vault");

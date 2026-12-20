@@ -24,22 +24,14 @@ fn run() -> std::io::Result<()> {
     const USAGE: &str = "Usage:
   pairfinder-wiki preview TOPIC SOURCE [SOURCE ...]
   pairfinder-wiki [--expect-preview SHA256] publish VAULT NOTE.md TOPIC SOURCE [SOURCE ...]
-  pairfinder-wiki [--expect-preview SHA256] refresh VAULT NOTE.md [--save-as REVISION.md] TOPIC SOURCE [SOURCE ...]";
+  pairfinder-wiki [--expect-preview SHA256] refresh VAULT NOTE.md [--save-as REVISION.md] TOPIC SOURCE [SOURCE ...]
+  pairfinder-wiki refresh-scope VAULT NOTE.md
+  pairfinder-wiki refresh-saved VAULT NOTE.md SOURCE_SCOPE TOPIC";
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
     let mut args = std::env::args_os().skip(1).peekable();
     let expected_preview = if args.peek().is_some_and(|arg| arg == "--expect-preview") {
         args.next();
-        Some(
-            args.next()
-                .and_then(|digest| digest.into_string().ok())
-                .filter(|digest| {
-                    digest.len() == 64
-                        && digest
-                            .bytes()
-                            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-                })
-                .ok_or_else(invalid)?,
-        )
+        Some(args.next().and_then(digest_argument).ok_or_else(invalid)?)
     } else {
         None
     };
@@ -47,10 +39,29 @@ fn run() -> std::io::Result<()> {
     let (destination, revision) = match command.to_str() {
         Some("--help" | "-h") => return writeln!(io::stdout().lock(), "{USAGE}"),
         Some("preview") => (None, None),
-        Some("publish" | "refresh") => {
+        Some("publish" | "refresh" | "refresh-scope" | "refresh-saved") => {
             let vault = PathBuf::from(args.next().ok_or_else(invalid)?);
             let name = note_name(args.next().ok_or_else(invalid)?)?;
             let destination = local_destination::mutable_path(&vault.join(name))?;
+            if command == "refresh-scope" {
+                if expected_preview.is_some() || args.next().is_some() {
+                    return Err(invalid());
+                }
+                let report = source_wiki::refresh_scope(&destination)?;
+                return io::stdout().lock().write_all(report.as_bytes());
+            }
+            if command == "refresh-saved" {
+                let scope = args.next().and_then(digest_argument).ok_or_else(invalid)?;
+                let topic = args
+                    .next()
+                    .and_then(|value| value.into_string().ok())
+                    .ok_or_else(invalid)?;
+                if expected_preview.is_some() || args.next().is_some() {
+                    return Err(invalid());
+                }
+                let report = source_wiki::refresh_saved(&topic, &destination, &scope)?;
+                return io::stdout().lock().write_all(report.as_bytes());
+            }
             let revision =
                 if command == "refresh" && args.peek().is_some_and(|arg| arg == "--save-as") {
                     args.next();
@@ -96,6 +107,16 @@ fn run() -> std::io::Result<()> {
         let page = source_wiki::preview(&topic, &sources)?;
         stdout.write_all(page.as_bytes())
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn digest_argument(value: std::ffi::OsString) -> Option<String> {
+    value.into_string().ok().filter(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    })
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
