@@ -133,6 +133,23 @@ for installed send-only services that accept file URLs or file paths. The
 service receives the selected files when you choose its command. Live
 handoffs from this menu still need macOS release acceptance.
 
+Select files in one pane and choose **Delegate to Local Harness…** from their
+context menu. Choose one compatible native executable, review its path and the
+exact JSON, then choose **Approve and Run** for one attempt. **Revoke and
+Cancel** stops the attempt and discards its result. The adapter receives relative
+filenames over stdin. File contents, credentials and folder paths stay in PairFinder.
+
+The adapter takes one fixed argument, `--pairfinder-request-v1`. For example,
+stdin contains `{"files":["original.txt"],"version":1}`. Stdout returns one JSON
+object such as `{"rename":{"source":"original.txt","destination":"renamed.txt"}}`
+or `{"rename":null}` to decline. The prototype displays a same-folder rename
+proposal for a selected source. Applying a proposal through PairFinder’s
+operation journal is pending.
+
+This prototype uses the macOS `sandbox-exec` utility with a restricted profile,
+an empty environment and a ten-second deadline. The utility is deprecated.
+If the utility or the adapter fails, the attempt ends and requires a new review.
+
 Choose **Document Revisions…** to review likely drafts, PDF exports and signed
 copies in the active local folder. PairFinder checks filenames and metadata for
 up to 1,000 immediate entries, using PDF, DOCX, RTF, Markdown and plain-text files.

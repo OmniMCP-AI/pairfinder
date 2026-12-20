@@ -284,6 +284,7 @@ private struct ShellView: View {
     @State private var previewWorker = PreviewWorker()
     @State private var purposeFolder: String?
     @State private var questionRequest: FolderQuestionRequest?
+    @State private var harnessRequest: ExternalHarnessRequest?
     @State private var cleaningRequest: SpringCleaningRequest?
     @State private var skillReview: ThirdPartySkillReview?
     @State private var cleaningWorker = ListingWorker()
@@ -463,6 +464,9 @@ private struct ShellView: View {
         }
         .sheet(item: $skillReview) { review in
             SkillReviewSheet(review: review)
+        }
+        .sheet(item: $harnessRequest) { request in
+            ExternalHarnessSheet(request: request)
         }
         .sheet(item: $cleaningRequest) { request in
             SpringCleaningSheet(request: request, worker: cleaningWorker, onChange: {
@@ -910,6 +914,15 @@ private struct ShellView: View {
         }
         menu.addAction("Copy") { copy(selected, from: model) }
         let regularFiles = !selected.contains(where: \.directory)
+        if regularFiles {
+            menu.addAction("Delegate to Local Harness…", enabled: selected.count <= 32) {
+                let generation = model.generation
+                let selection = model.selection
+                harnessRequest = ExternalHarnessRequest(items: selected) {
+                    model.generation == generation && model.selection == selection
+                }
+            }
+        }
         menu.addSubmenu("Send To") { submenu in
             for destination in sendToDestinations {
                 let enabled: Bool
