@@ -1,4 +1,20 @@
 use pairfinder_core::{list_directory, EntryKind};
+
+#[test]
+fn streaming_listing_delivers_entries_before_returning() -> std::io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    std::fs::write(tree.path().join("one"), b"1")?;
+    std::fs::write(tree.path().join("two"), b"2")?;
+    let mut seen = Vec::new();
+    let error = pairfinder_core::visit_directory(tree.path(), |entry| {
+        seen.push(entry.path);
+        Err(std::io::Error::other("stop"))
+    })
+    .unwrap_err();
+    assert_eq!(error.to_string(), "stop");
+    assert_eq!(seen.len(), 1);
+    Ok(())
+}
 use std::fs::{self, File, FileTimes};
 use std::time::{Duration, UNIX_EPOCH};
 
