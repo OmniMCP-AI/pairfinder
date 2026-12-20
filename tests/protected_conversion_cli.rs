@@ -56,6 +56,86 @@ fn run(review: &Value) -> Value {
 }
 
 #[test]
+fn previews_extracts_and_undoes_a_multi_member_gzip() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("-archive; 日本語.gz");
+    let output = fixture.path().join("extracted.bin");
+    let recovery = fixture.path().join("Recovery");
+    fs::create_dir(&recovery).unwrap();
+    fs::set_permissions(&recovery, fs::Permissions::from_mode(0o700)).unwrap();
+    // Two concatenated Gzip members containing "first\n" and "second\n".
+    let compressed = [
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 75, 203, 44, 42, 46, 225, 2, 0, 42, 179, 74, 199, 6, 0,
+        0, 0, 31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 43, 78, 77, 206, 207, 75, 225, 2, 0, 126, 192, 15,
+        6, 7, 0, 0, 0,
+    ];
+    fs::write(&source, compressed).unwrap();
+
+    let mut command = Command::new(CLI);
+    command.arg("preview-gunzip").arg(&source).arg(&output);
+    let review = response(command);
+    assert_eq!(review["compressedBytes"], compressed.len());
+    assert_eq!(review["expandedBytes"], 13);
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 2);
+    let argv = review["argv"].as_array().unwrap();
+    assert_eq!(argv.len(), 5);
+    assert_eq!(argv[..4], ["/usr/bin/gzip", "-d", "-c", "--"]);
+    assert!(argv[4].as_str().unwrap().ends_with("-archive; 日本語.gz"));
+
+    let mut edited = review.clone();
+    let mut evidence: Value = serde_json::from_str(review["evidence"].as_str().unwrap()).unwrap();
+    evidence["expanded_bytes"] = Value::from(6);
+    edited["evidence"] = Value::from(evidence.to_string());
+    assert_eq!(run(&edited)["status"], "blocked");
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 2);
+
+    let result = run(&review);
+    assert_eq!(result["status"], "copied", "{result}");
+    assert_eq!(fs::read(&output).unwrap(), b"first\nsecond\n");
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 3);
+
+    let mut undo = Command::new(RECOVERY);
+    undo.arg("--undo-copy")
+        .arg(result["undo"].as_str().unwrap())
+        .arg(&recovery);
+    assert_eq!(response(undo)["status"], "undone");
+    assert!(!output.exists());
+    assert_eq!(fs::read(&source).unwrap(), compressed);
+}
+
+#[test]
+fn gzip_extraction_enforces_the_combined_expanded_size() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("combined.gz");
+    let output = fixture.path().join("combined");
+    let input = tempfile::tempfile().unwrap();
+    input.set_len(16 * 1024 * 1024).unwrap();
+    let compressed = Command::new("/usr/bin/gzip")
+        .args(["-n", "-c"])
+        .stdin(input)
+        .output()
+        .unwrap();
+    assert!(compressed.status.success());
+    let member = compressed.stdout;
+    let limit = 32 * 1024 * 1024;
+    let archive = member.repeat(2);
+    fs::write(&source, &archive).unwrap();
+    let preview = || {
+        let mut command = Command::new(CLI);
+        command.arg("preview-gunzip").arg(&source).arg(&output);
+        command
+    };
+    assert_eq!(response(preview())["expandedBytes"], limit);
+
+    fs::write(&source, member.repeat(3)).unwrap();
+    let denied = preview().output().unwrap();
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("32 MiB output limit"));
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn previews_and_undoes_a_gzip_copy() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = tempfile::tempdir().unwrap();

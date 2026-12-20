@@ -1160,6 +1160,11 @@ private struct ShellView: View {
                         menu.addAction("Compress to Gzip…") {
                             conversionRequest = ProtectedConversionRequest(source: item.fileURL, recipe: .gzip)
                         }
+                        if item.fileURL.pathExtension.lowercased() == "gz" {
+                            menu.addAction("Extract Gzip…") {
+                                conversionRequest = ProtectedConversionRequest(source: item.fileURL, recipe: .gunzip)
+                            }
+                        }
                     }
                 }
             }

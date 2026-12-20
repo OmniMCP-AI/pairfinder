@@ -609,6 +609,11 @@ output folder and `.gz` filename, and choose a compression level from 1 to 9.
 the literal `gzip` arguments. PairFinder leaves the source name and timestamp out
 of the Gzip header.
 
+For a local `.gz` file up to 16 MiB, choose **Extract Gzip…** and set the output
+folder and filename. The preview shows the compressed size, actual extracted
+size and literal `gzip` arguments. The 32 MiB extraction limit applies to all
+Gzip members combined. A `.tar.gz` file extracts to a single `.tar` file.
+
 Changes to the conversion settings require a new preview. Approval runs Apple's
 `/usr/bin/textutil` or `/usr/bin/gzip` on a private staged copy and publishes to
 an unoccupied path. The original stays in place. The utility can read the staged

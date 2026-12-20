@@ -52,53 +52,67 @@ mod macos {
         let mut arguments = std::env::args_os().skip(1);
         let invalid = || {
             io::Error::new(io::ErrorKind::InvalidInput,
-            "Use preview SOURCE DESTINATION POINTS, preview-html SOURCE DESTINATION POINTS, preview-gzip SOURCE DESTINATION LEVEL or apply EVIDENCE, followed by optional --protect PATH pairs.")
+            "Use preview SOURCE DESTINATION POINTS, preview-html SOURCE DESTINATION POINTS, preview-gzip SOURCE DESTINATION LEVEL, preview-gunzip SOURCE DESTINATION or apply EVIDENCE, followed by optional --protect PATH pairs.")
         };
         let subcommand = arguments.next().ok_or_else(invalid)?;
         let output = match subcommand.to_str() {
-            Some(operation @ ("preview" | "preview-html" | "preview-gzip")) => {
+            Some(operation @ ("preview" | "preview-html" | "preview-gzip" | "preview-gunzip")) => {
                 let source = mutable_path(&PathBuf::from(arguments.next().ok_or_else(invalid)?))?;
                 let destination =
                     mutable_path(&PathBuf::from(arguments.next().ok_or_else(invalid)?))?;
-                let setting: u8 = arguments
-                    .next()
-                    .and_then(|value| {
-                        let text = value.to_str()?;
-                        if !text.bytes().all(|byte| byte.is_ascii_digit()) {
-                            return None;
-                        }
-                        text.parse().ok()
-                    })
-                    .ok_or_else(|| match operation {
-                        "preview-gzip" => {
-                            io::Error::other("Enter a whole-number compression level from 1 to 9.")
-                        }
-                        _ => {
-                            io::Error::other("Enter a whole-number font size from 8 to 48 points.")
-                        }
-                    })?;
+                let setting: Option<u8> = if operation == "preview-gunzip" {
+                    None
+                } else {
+                    let value = arguments
+                        .next()
+                        .and_then(|value| {
+                            let text = value.to_str()?;
+                            if !text.bytes().all(|byte| byte.is_ascii_digit()) {
+                                return None;
+                            }
+                            text.parse().ok()
+                        })
+                        .ok_or_else(|| match operation {
+                            "preview-gzip" => io::Error::other(
+                                "Enter a whole-number compression level from 1 to 9.",
+                            ),
+                            _ => io::Error::other(
+                                "Enter a whole-number font size from 8 to 48 points.",
+                            ),
+                        })?;
+                    Some(value)
+                };
                 let protected = protected_paths(arguments)?;
                 authorize(&source, &destination, &protected)?;
-                let (conversion, content) = match operation {
-                    "preview-gzip" => {
+                let (conversion, content) = match (operation, setting) {
+                    ("preview-gunzip", None) => {
+                        let (conversion, compressed_bytes, expanded_bytes) =
+                            ProtectedConversion::preview_gunzip(&source, &destination)?;
+                        (
+                            conversion,
+                            json!({"compressedBytes": compressed_bytes, "expandedBytes": expanded_bytes}),
+                        )
+                    }
+                    ("preview-gzip", Some(level)) => {
                         let (conversion, original_bytes, compressed_bytes) =
-                            ProtectedConversion::preview_gzip(&source, &destination, setting)?;
+                            ProtectedConversion::preview_gzip(&source, &destination, level)?;
                         (
                             conversion,
                             json!({"originalBytes": original_bytes, "compressedBytes": compressed_bytes}),
                         )
                     }
-                    "preview-html" => {
+                    ("preview-html", Some(points)) => {
                         let (conversion, html) =
-                            ProtectedConversion::preview_html(&source, &destination, setting)?;
+                            ProtectedConversion::preview_html(&source, &destination, points)?;
                         (conversion, json!({"sampleHtml": html}))
                     }
-                    _ => {
+                    ("preview", Some(points)) => {
                         let (conversion, sample) =
-                            ProtectedConversion::preview(&source, &destination, setting)?;
+                            ProtectedConversion::preview(&source, &destination, points)?;
                         let content = json!({"sample": sample, "sampleRtf": conversion.preview_rtf(&sample)?});
                         (conversion, content)
                     }
+                    _ => return Err(invalid()),
                 };
                 let mut preview = content;
                 preview["argv"] = json!(conversion.argv()?);
