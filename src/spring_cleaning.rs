@@ -136,8 +136,12 @@ pub fn review_folder(root: &Path, options: ReviewOptions) -> io::Result<Review> 
 #[cfg(feature = "experimental-mcp")]
 pub(crate) fn review_saved_v1(fd: &OwnedFd, scope: ScanScope<'_>) -> io::Result<Review> {
     check_local_root(fd)?;
-    // This is the v1 saved recipe with drafts grouped together and no stored purpose.
-    review_pinned(fd, ReviewOptions::default(), scope)
+    let options = ReviewOptions {
+        exclusions: Vec::new(),
+        drafts_with_customers: false,
+        purpose: None,
+    };
+    review_pinned(fd, options, scope)
 }
 
 fn review_pinned(fd: &OwnedFd, options: ReviewOptions, scope: ScanScope<'_>) -> io::Result<Review> {

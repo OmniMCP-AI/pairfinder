@@ -187,10 +187,28 @@ async fn explicitly_granted_spring_cleaning_v1_can_be_reviewed_and_revoked_over_
     let name = "spring_cleaning_review_v1";
     let tools = client.list_all_tools().await.unwrap();
     let tool = tools.iter().find(|tool| tool.name == name).unwrap();
-    assert_eq!(
-        tool.annotations.as_ref().unwrap().read_only_hint,
-        Some(true)
-    );
+    let annotations = tool.annotations.as_ref().unwrap();
+    assert_eq!(annotations.read_only_hint, Some(true));
+    assert_eq!(annotations.destructive_hint, Some(false));
+    assert_eq!(annotations.open_world_hint, Some(false));
+    let duplicates = client
+        .call_tool(
+            CallToolRequestParams::new("find_duplicates").with_arguments(
+                serde_json::json!({"path": tree.path(), "limit": 5})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(duplicates.is_error, Some(true));
+    assert!(duplicates.content[0]
+        .as_text()
+        .unwrap()
+        .text
+        .contains("duplicate scanning is not enabled"));
+
     let unexpected_args = serde_json::json!({"path": tree.path()});
     let rejected = client
         .call_tool(
