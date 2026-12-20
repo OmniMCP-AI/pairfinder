@@ -85,6 +85,43 @@ func fixture() throws {
     reopened.offersEnabled = true
     reopened.observe(.customer, in: unrelated, visit: second)
     try expect(reopened.suggestion(in: unrelated, visit: second) == nil, "Opting out should clear unconfirmed corrections.")
+
+    let recurring = Data("/fixtures/recurring-workflow".utf8)
+    try expect(!store.workflowOffersEnabled, "Workflow suggestions should require opt-in.")
+    store.workflowOffersEnabled = true
+    store.observe(.customer, in: recurring, visit: first)
+    store.observe(.customer, in: recurring, visit: first)
+    try expect(store.workflowSuggestion(in: recurring, visit: first) == nil, "A single corrected review should not offer a workflow.")
+    reopened.observe(.customer, in: recurring, visit: second)
+    try expect(reopened.workflowSuggestion(in: recurring, visit: second) == .customer,
+               "A repeated correction should offer to save a workflow.")
+    reopened.remember(.customer, in: recurring, visit: second)
+    try expect(reopened.workflowSuggestion(in: recurring, visit: second) == .customer,
+               "Remembering the local grouping should leave the portable workflow offer available.")
+    reopened.dismissWorkflowSuggestion(.customer, in: recurring, visit: second)
+    try expect(store.workflowSuggestion(in: recurring, visit: second) == nil, "Workflow dismissal should take effect immediately.")
+    store.forget(at: recurring)
+    let third = UUID(), fourth = UUID()
+    store.observe(.customer, in: recurring, visit: third)
+    reopened.observe(.customer, in: recurring, visit: fourth)
+    try expect(reopened.workflowSuggestion(in: recurring, visit: fourth) == nil,
+               "Workflow dismissal should survive reopening and forgetting the grouping.")
+    try expect(reopened.suggestion(in: recurring, visit: fourth) == .customer,
+               "Dismissing a workflow should leave the local grouping offer available.")
+
+    reopened.resetSuggestions()
+    try expect(reopened.preference(for: folder)?.grouping == .together,
+               "Resetting suggestions should keep confirmed preferences.")
+    reopened.observe(.customer, in: recurring, visit: first)
+    try expect(reopened.workflowSuggestion(in: recurring, visit: first) == nil,
+               "Resetting suggestions should clear past corrections.")
+    store.observe(.customer, in: recurring, visit: second)
+    try expect(store.workflowSuggestion(in: recurring, visit: second) == .customer,
+               "Corrections after reset should offer the previously dismissed workflow.")
+    store.workflowOffersEnabled = false
+    try expect(reopened.workflowSuggestion(in: recurring, visit: second) == nil, "Opting out should hide pending workflow offers.")
+    try expect(reopened.suggestion(in: recurring, visit: second) == .customer,
+               "Opting out of workflow offers should preserve the local grouping suggestion.")
 }
 
 do {

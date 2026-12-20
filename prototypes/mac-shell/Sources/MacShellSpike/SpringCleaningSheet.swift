@@ -25,6 +25,7 @@ struct SpringCleaningSheet: View {
     @State private var preferenceScope: Data?
     @State private var savedGrouping: SpringCleaningPreferences.Preference?
     @State private var groupingOffer: DraftGrouping?
+    @State private var workflowOffer: DraftGrouping?
     @State private var groupingPreferencesOpen = false
     @State private var cleanupAdviceOpen = false
     @State private var folderApproved = false
@@ -101,6 +102,7 @@ struct SpringCleaningSheet: View {
                 }
                 if let refinementError { Text(refinementError).foregroundStyle(.secondary) }
                 groupingPreference
+                workflowSuggestion
                 if let reason = report.plan?.unavailable { Text(reason).foregroundStyle(.secondary) }
                 if let entry = selectedEntry, let skip = report.plan?.skipped.first(where: {
                     $0.source.map { Data($0.utf8) } == entry.pathBytes
@@ -135,7 +137,7 @@ struct SpringCleaningSheet: View {
                 Button("Export Skill…", action: exportSkill)
                     .disabled(report == nil)
                 if request.skill == nil {
-                    Button("Draft Grouping Preferences…") { groupingPreferencesOpen = true }
+                    Button("Spring Cleaning Preferences…") { groupingPreferencesOpen = true }
                         .disabled(batchRunning || loading)
                 }
                 if space != nil, request.skill == nil {
@@ -192,7 +194,7 @@ struct SpringCleaningSheet: View {
             CleaningHistorySheet(onChange: onChange)
         }
         .sheet(isPresented: $groupingPreferencesOpen, onDismiss: groupingPreferencesClosed) {
-            DraftGroupingPreferencesSheet(preferences: groupingPreferences)
+            SpringCleaningPreferencesSheet(preferences: groupingPreferences)
         }
         .sheet(isPresented: $editingPurpose, onDismiss: load) {
             if let folder = request.folder, let suggested = report?.suggestedPurpose {
@@ -234,12 +236,13 @@ struct SpringCleaningSheet: View {
                     groupingPreferences.remember(groupingOffer, in: scope, visit: correctionVisit)
                     savedGrouping = groupingPreferences.preference(for: scope)
                     if savedGrouping?.grouping == groupingOffer { draftsWithCustomersOverride = nil }
-                    self.groupingOffer = nil
+                    refreshSuggestions()
                 }
                 Button("Dismiss") {
                     groupingPreferences.decline(groupingOffer, in: scope, visit: correctionVisit)
-                    self.groupingOffer = nil
+                    refreshSuggestions()
                 }
+                .accessibilityLabel("Dismiss draft grouping suggestion")
             }.buttonStyle(.borderless)
         } else if let savedGrouping, draftsWithCustomersOverride == nil {
             Text("Remembered draft grouping from \(savedGrouping.path)")
@@ -251,10 +254,32 @@ struct SpringCleaningSheet: View {
         }
     }
 
+    @ViewBuilder
+    private var workflowSuggestion: some View {
+        if let workflowOffer, let scope = preferenceScope,
+           workflowOffer.draftsWithCustomers == draftsWithCustomers {
+            HStack {
+                Text("Save this recurring draft review as a reusable skill?")
+                    .foregroundStyle(.secondary)
+                Button("Save as Skill…", action: exportSkill)
+                Button("Dismiss") {
+                    groupingPreferences.dismissWorkflowSuggestion(workflowOffer, in: scope, visit: correctionVisit)
+                    refreshSuggestions()
+                }
+                .accessibilityLabel("Dismiss workflow suggestion")
+            }.buttonStyle(.borderless)
+        }
+    }
+
+    private func refreshSuggestions() {
+        groupingOffer = preferenceScope.flatMap { groupingPreferences.suggestion(in: $0, visit: correctionVisit) }
+        workflowOffer = preferenceScope.flatMap { groupingPreferences.workflowSuggestion(in: $0, visit: correctionVisit) }
+    }
+
     private func groupingPreferencesClosed() {
         guard let scope = preferenceScope else { return }
         let updated = groupingPreferences.preference(for: scope)
-        groupingOffer = groupingPreferences.suggestion(in: scope, visit: correctionVisit)
+        refreshSuggestions()
         if updated != savedGrouping, report != nil {
             draftsWithCustomersOverride = nil
             load()
@@ -337,6 +362,9 @@ struct SpringCleaningSheet: View {
 
     private func exportSkill() {
         let draftsWithCustomers = draftsWithCustomers
+        let scope = preferenceScope
+        let visit = correctionVisit
+        let offer = workflowOffer
         let panel = NSSavePanel()
         panel.title = "Export Spring Cleaning Skill"
         panel.prompt = "Export"
@@ -348,6 +376,10 @@ struct SpringCleaningSheet: View {
                 let skill = try SpringCleaningSkill(name: folder.lastPathComponent, draftsWithCustomers: draftsWithCustomers)
                 try skill.export(to: folder)
                 exportMessage = "Exported \(skill.name)/SKILL.md."
+                if let scope, let offer, offer.draftsWithCustomers == draftsWithCustomers {
+                    groupingPreferences.dismissWorkflowSuggestion(offer, in: scope, visit: visit)
+                    refreshSuggestions()
+                }
             } catch {
                 exportMessage = error.localizedDescription
             }
@@ -475,12 +507,10 @@ struct SpringCleaningSheet: View {
                     report = try CleaningCommands.decode(CleaningReport.self, from: Data(output[..<end]))
                     output.removeSubrange(...end)
                     loading = false
-                    if let scope = preferenceScope {
-                        if let grouping { groupingPreferences.observe(grouping, in: scope, visit: correctionVisit) }
-                        groupingOffer = groupingPreferences.suggestion(in: scope, visit: correctionVisit)
-                    } else {
-                        groupingOffer = nil
+                    if let scope = preferenceScope, let grouping {
+                        groupingPreferences.observe(grouping, in: scope, visit: correctionVisit)
                     }
+                    refreshSuggestions()
                     onReview()
                 } catch {
                     cancelReview()
@@ -536,17 +566,22 @@ struct SpringCleaningSheet: View {
     }
 }
 
-private struct DraftGroupingPreferencesSheet: View {
+private struct SpringCleaningPreferencesSheet: View {
     let preferences: SpringCleaningPreferences
     @Environment(\.dismiss) private var dismiss
     @State private var saved: [SpringCleaningPreferences.Preference] = []
     @State private var offersEnabled = true
+    @State private var workflowOffersEnabled = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Draft Grouping Preferences").font(.headline)
+            Text("Spring Cleaning Preferences").font(.headline)
             Toggle("Offer to remember repeated grouping corrections", isOn: $offersEnabled)
                 .onChange(of: offersEnabled) { enabled in preferences.offersEnabled = enabled }
+            Toggle("Suggest saving recurring reviews as skills", isOn: $workflowOffersEnabled)
+                .onChange(of: workflowOffersEnabled) { enabled in preferences.workflowOffersEnabled = enabled }
+            Button("Reset Suggestions") { preferences.resetSuggestions() }
+                .help("Clear past corrections and dismissals while keeping remembered groupings.")
             if saved.isEmpty {
                 Text("No remembered draft groupings.").foregroundStyle(.secondary)
             } else {
@@ -586,6 +621,7 @@ private struct DraftGroupingPreferencesSheet: View {
         .onAppear {
             saved = preferences.saved
             offersEnabled = preferences.offersEnabled
+            workflowOffersEnabled = preferences.workflowOffersEnabled
         }
     }
 }

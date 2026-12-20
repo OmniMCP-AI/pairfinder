@@ -242,6 +242,11 @@ Undo of a Review tag keeps other tags added later and keeps the Review tag if
 you changed its color. Set `PAIRFINDER_CLEANING` to use a custom review adapter path.
 
 After reviewing or refining the draft grouping, choose **Export Skill…**.
+In **Spring Cleaning Preferences…**, turn on **Suggest saving recurring
+reviews as skills** to get an inline **Save as Skill…** offer after the same
+grouping correction in two reviews of a folder. The workflow offer and the
+local grouping offer can be dismissed independently. **Reset Suggestions**
+clears correction history and dismissals and keeps remembered groupings.
 Enter a shareable name such as `customer-draft-review` for the folder containing
 `SKILL.md`. The export includes the name, draft grouping, generic workflow,
 tool requirement and sample input. Folder paths, exclusions, per-file
