@@ -348,6 +348,11 @@ opened in Disk Usage. Later complete scans of that same local folder show how
 allocated and logical totals changed since the saved scan. **Scan & Remember**
 also updates the baseline. PairFinder stores the totals, folder identity and
 scan date on this Mac. **Clear Scan History** removes the saved baselines.
+If a complete comparison shows more allocated space, **Review Folder Growth…**
+opens a Spring Cleaning preview for that folder. Free Space suggests an
+available, remembered review folder on the selected volume. **Review…** opens
+the folder chooser there for explicit confirmation. A dismissed or unavailable
+suggestion leaves the general **Review a Folder…** action available.
 
 Set `PAIRFINDER_DISK_USAGE` to use a custom adapter path. The adapter reads
 one tree per request and streams results.
@@ -615,8 +620,12 @@ exactly one selected row in all three trials.
 | 3 | 0.994 s | 1.064 s | 1.083 s | 2.203 s |
 
 These end-to-end trials include opening the app and locating the table through
-accessibility. The separate timing for opening a folder in an already running
-app and the real disconnected-share check remain open in issue #10.
+accessibility. Two folder-open events in an already running app confirmed
+scrolling at 0.945 and 1.168 seconds and delivered the full listing at 2.475
+and 2.790 seconds. A third warm trial confirmed scrolling at 1.294 seconds
+and delivered the full listing at 2.895 seconds while a test listing adapter
+held the other pane's process. This simulates a stalled listing; the real
+disconnected-share check and consistent timings remain open in issue #10.
 
 ## Exact duplicates benchmark
 

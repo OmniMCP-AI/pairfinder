@@ -223,7 +223,7 @@ struct MacShellSpike: App {
         Window("Tag Collections", id: "tag-collections") { TagCollectionsView() }
         Window("Scheduled Reviews", id: "scheduled-reviews") { ScheduledReviewsWindow(model: schedule) }
         WindowGroup("Disk Usage", for: DiskUsageRequest.self) { $request in
-            if let request { DiskUsageWindow(request: request) }
+            if let request { DiskUsageWindow(request: request).environmentObject(space) }
         }
     }
 }

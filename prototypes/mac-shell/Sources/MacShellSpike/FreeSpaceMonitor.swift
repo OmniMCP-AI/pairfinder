@@ -2,7 +2,6 @@ import AppKit
 import Darwin
 import PaneNavigation
 import SwiftUI
-import UniformTypeIdentifiers
 
 final class SpaceModel: ObservableObject {
     struct Volume: Identifiable {
@@ -249,9 +248,9 @@ struct FreeSpaceView: View {
     @AppStorage("PairFinder.dismissedFreeSpaceReview") private var dismissedReview = ""
     @State private var availableReview: TagCollectionSource?
     @State private var chosenReview: TagCollectionSource?
-    @State private var selectingFolder = false
     @State private var reviewFolder: SpringCleaningRequest?
     @State private var reviewError: String?
+    @State private var choosingFolder = false
     @State private var cleaningWorker = ListingWorker()
 
     private var candidate: TagCollectionSource? {
@@ -311,6 +310,8 @@ struct FreeSpaceView: View {
                         Text(verbatim: source.path).lineLimit(2).textSelection(.enabled)
                     }
                     Spacer()
+                    Button("Review…") { chooseReview(startingAt: source) }
+                        .disabled(choosingFolder)
                     Button("Dismiss Suggestion") { dismissedReview = source.path }
                 }
             }
@@ -320,29 +321,13 @@ struct FreeSpaceView: View {
                     .foregroundStyle(.secondary)
             }
             HStack {
-                Button("Review a Folder…") {
-                    reviewError = nil
-                    chosenReview = nil
-                    selectingFolder = true
-                }
+                Button("Review a Folder…") { chooseReview() }.disabled(choosingFolder)
                 Button(model.hasBaseline ? "Reset Free Space Baseline" : "Measure Free Space Baseline") {
                     model.measureBaseline()
                 }.disabled(model.busy || model.selected?.reading == nil)
             }
             if let reviewError { Text(reviewError).foregroundStyle(.secondary).textSelection(.enabled) }
         }.padding().frame(minWidth: 520, minHeight: 160)
-        .fileImporter(isPresented: $selectingFolder, allowedContentTypes: [.folder]) { result in
-            do {
-                let folder = try result.get()
-                guard let path = folder.withUnsafeFileSystemRepresentation({ $0.map { Data(bytes: $0, count: strlen($0)) } }) else {
-                    throw CocoaError(.fileReadInvalidFileName)
-                }
-                if rememberReview { chosenReview = try? TagCollectionSource.approve(folder) }
-                reviewFolder = SpringCleaningRequest(root: path)
-            } catch {
-                reviewError = error.localizedDescription
-            }
-        }
         .sheet(item: $reviewFolder) { request in
             SpringCleaningSheet(request: request, worker: cleaningWorker, onChange: {
                 model.sample()
@@ -354,14 +339,63 @@ struct FreeSpaceView: View {
         }
         .task(id: ReviewCheck(source: candidate, volume: model.selectedID)) {
             availableReview = nil
-            guard let source = candidate else { return }
-            let available = await Task.detached(priority: .utility) { source.isAvailable() }.value
+            guard let source = candidate, let volume = model.selectedID else { return }
+            let available = await Task.detached(priority: .utility) {
+                Self.isAvailable(source, on: volume)
+            }.value
             if available, !Task.isCancelled { availableReview = source }
         }
         .onAppear { UserDefaults.standard.removeObject(forKey: "PairFinder.lastFreeSpaceReview") }
         .onChange(of: rememberReview) { enabled in
             if !enabled { clearReviewHistory() }
         }
+    }
+
+    private func chooseReview(startingAt source: TagCollectionSource? = nil) {
+        choosingFolder = true
+        reviewError = nil
+        chosenReview = nil
+        let volume = model.selectedID
+        Task { @MainActor in
+            var startingFolder: URL?
+            if let source, let volume {
+                let available = await Task.detached(priority: .utility) {
+                    Self.isAvailable(source, on: volume)
+                }.value
+                if available, candidate == source, model.selectedID == volume {
+                    startingFolder = URL(fileURLWithPath: source.path, isDirectory: true)
+                } else {
+                    availableReview = nil
+                }
+            }
+            let panel = NSOpenPanel()
+            panel.directoryURL = startingFolder
+            panel.title = "Review a Folder"
+            panel.prompt = "Review Folder"
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.resolvesAliases = false
+            panel.begin { response in
+                guard response == .OK, let folder = panel.url else { choosingFolder = false; return }
+                Task { @MainActor in
+                    defer { choosingFolder = false }
+                    guard let path = folder.withUnsafeFileSystemRepresentation({ $0.map { Data(bytes: $0, count: strlen($0)) } }) else {
+                        reviewError = CocoaError(.fileReadInvalidFileName).localizedDescription
+                        return
+                    }
+                    if rememberReview {
+                        chosenReview = await Task.detached(priority: .utility) {
+                            try? TagCollectionSource.approve(folder)
+                        }.value
+                    }
+                    reviewFolder = SpringCleaningRequest(root: path)
+                }
+            }
+        }
+    }
+
+    private nonisolated static func isAvailable(_ source: TagCollectionSource, on volume: String) -> Bool {
+        source.isAvailable() && LocalSpaceVolume.contains(source.path, id: volume)
     }
 
     private func clearReviewHistory() {

@@ -299,8 +299,11 @@ private final class DiskUsageModel: ObservableObject {
 struct DiskUsageWindow: View {
     @StateObject private var model: DiskUsageModel
     @ObservedObject private var history = DiskUsageHistory.shared
+    @EnvironmentObject private var space: SpaceModel
     @State private var showList = false
     @State private var selection: DiskUsageEntry?
+    @State private var growthReview: SpringCleaningRequest?
+    @State private var reviewWorker = ListingWorker()
 
     init(request: DiskUsageRequest) {
         _model = StateObject(wrappedValue: DiskUsageModel(root: request.root))
@@ -426,6 +429,9 @@ struct DiskUsageWindow: View {
         .frame(minWidth: 620, minHeight: 430)
         .onAppear(perform: model.startIfNeeded)
         .onDisappear(perform: model.close)
+        .sheet(item: $growthReview) { request in
+            SpringCleaningSheet(request: request, worker: reviewWorker, onChange: { space.sample() })
+        }
     }
 
     private var emptyMessage: some View {
@@ -455,6 +461,12 @@ struct DiskUsageWindow: View {
                         Text("Since \(change.previousDate.formatted(date: .abbreviated, time: .shortened)) · \(changeText(change.allocated)) allocated · \(changeText(change.logical)) logical")
                             .monospacedDigit()
                             .help("Change in scanned folder totals. Allocated blocks can differ from free space on the volume.")
+                        if case .increased = change.allocated, !model.isScanning {
+                            Button("Review Folder Growth…") {
+                                growthReview = SpringCleaningRequest(root: model.root)
+                            }
+                            .help("Preview which files may be worth keeping or archiving. This uses the same folder as the disk usage scan.")
+                        }
                     }
                 } else if model.unableToRemember {
                     Text("A baseline needs a complete scan of the selected local folder.")

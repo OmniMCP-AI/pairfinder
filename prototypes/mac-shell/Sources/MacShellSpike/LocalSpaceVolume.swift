@@ -28,6 +28,10 @@ struct LocalSpaceVolume: Identifiable {
         return (startup, additional.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
     }
 
+    static func contains(_ folder: String, id: String) -> Bool {
+        Self(url: URL(fileURLWithPath: folder, isDirectory: true))?.id == id
+    }
+
     func counters() -> Counters? {
         // A detached mount path may belong to a different filesystem.
         guard Self(url: url)?.id == id,
