@@ -3,6 +3,10 @@
 use serde_json::{json, Value};
 use std::{fs, io::Write, path::Path, process::Command};
 
+#[cfg(target_os = "macos")]
+#[path = "support/pdf_fixture.rs"]
+mod pdf_fixture;
+
 fn review(folder: &std::path::Path) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_pairfinder-revisions"))
         .arg(folder)
@@ -23,6 +27,157 @@ fn word_review(folder: &Path, metadata: &Value) -> std::process::Output {
         .arg(json!({ "root_identity": metadata["root_identity"] }).to_string())
         .output()
         .unwrap()
+}
+
+#[cfg(target_os = "macos")]
+fn body_review(folder: &Path, metadata: &Value) -> serde_json::Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_pairfinder-revisions"))
+        .arg("--body-evidence")
+        .arg(folder)
+        .arg(json!({ "root_identity": metadata["root_identity"] }).to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn opt_in_pdf_body_evidence_links_a_renamed_signed_candidate_to_its_editable_source() {
+    use pdf_fixture::pdf_fixture;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let editable = "Purchasing agreement v2.docx";
+    let signed_candidate = "Warehouse contract signed.PDF";
+    let body = [
+        "Osprey Services will deliver monthly inventory reports.",
+        "The procurement team accepts deliveries on Thursday.",
+        "The agreement covers packaging, freight and inspection.",
+    ];
+    let word = word_body(&body.join(" "));
+    let pdf = pdf_fixture(&["Client agreement", body[0], body[1], body[2]]);
+    fs::write(root.join(editable), &word).unwrap();
+    fs::write(root.join(signed_candidate), &pdf).unwrap();
+
+    let metadata = review(root);
+    assert_eq!(metadata["groups"], json!([]));
+    assert!(metadata.get("pdf_content").is_none());
+    let word_only = word_review(root, &metadata);
+    assert!(word_only.status.success());
+    let word_only: Value = serde_json::from_slice(&word_only.stdout).unwrap();
+    assert_eq!(word_only["groups"], json!([]));
+    assert!(word_only.get("pdf_content").is_none());
+
+    let report = body_review(root, &metadata);
+    assert_eq!(
+        report["pdf_content"],
+        json!({"analyzed": 1, "unavailable": 0, "over_limit": 0})
+    );
+    let groups = report["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    let group = &groups[0];
+    assert_eq!(group["different_filename_stems"], true);
+    assert_eq!(group["history"], "inferred");
+    assert_eq!(group["keep_signed_and_editable"], true);
+    assert_eq!(group["versions"][0]["name"], editable);
+    assert_eq!(group["versions"][1]["name"], signed_candidate);
+    assert_eq!(group["versions"][1]["role"], "signed_candidate");
+    assert!(group.get("word_evidence").is_none());
+    assert_eq!(
+        group["pdf_evidence"],
+        json!([{
+            "left": editable,
+            "right": signed_candidate,
+            "relationship": "similar",
+            "shared_phrases": 21,
+            "overlap_percent": 100,
+        }])
+    );
+    assert!(!report.to_string().contains("Osprey Services"));
+    assert_eq!(fs::read(root.join(editable)).unwrap(), word);
+    assert_eq!(fs::read(root.join(signed_candidate)).unwrap(), pdf);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn pdf_body_review_flags_a_same_name_mismatch_and_counts_incomplete_pdf_text() {
+    use pdf_fixture::pdf_fixture;
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("Reviewed");
+    fs::create_dir(&root).unwrap();
+    let body = [
+        "Osprey Services will deliver monthly inventory reports.",
+        "The procurement team accepts deliveries on Thursday.",
+        "The agreement covers packaging, freight and inspection.",
+    ];
+    let unrelated = [
+        "Astronomers discovered ancient stars beyond Orion.",
+        "Their spectra suggest an unusually high amount of carbon.",
+        "Next winter a different telescope will capture the cluster.",
+    ];
+    fs::write(root.join("Agreement.docx"), word_body(&body.join(" "))).unwrap();
+    fs::write(root.join("Agreement export.pdf"), pdf_fixture(&unrelated)).unwrap();
+    fs::write(
+        root.join("Agreement signed.pdf"),
+        pdf_fixture(&[body[0], body[1], body[2], ""]),
+    )
+    .unwrap();
+    let outside = fixture.path().join("External export.pdf");
+    fs::write(&outside, pdf_fixture(&body)).unwrap();
+    symlink(&outside, root.join("Agreement v3.pdf")).unwrap();
+
+    let report = body_review(&root, &review(&root));
+    assert_eq!(report["skipped"], 1);
+    assert_eq!(
+        report["pdf_content"],
+        json!({"analyzed": 1, "unavailable": 1, "over_limit": 0})
+    );
+    assert_eq!(report["groups"].as_array().unwrap().len(), 1);
+    let group = &report["groups"][0];
+    assert_eq!(group["different_filename_stems"], false);
+    assert_eq!(group["versions"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        group["pdf_evidence"],
+        json!([{
+            "left": "Agreement.docx",
+            "right": "Agreement export.pdf",
+            "relationship": "little_overlap",
+            "shared_phrases": 0,
+            "overlap_percent": 0,
+        }])
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn bounds_opt_in_pdf_reads_separately_from_word_reads() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    for index in 0..25 {
+        fs::write(root.join(format!("Export {index:02}.pdf")), "invalid PDF").unwrap();
+    }
+    fs::write(
+        root.join("Source.docx"),
+        word_body("Osprey Services will deliver monthly inventory reports. The procurement team accepts deliveries on Thursday."),
+    )
+    .unwrap();
+    let report = body_review(root, &review(root));
+    assert_eq!(
+        report["pdf_content"],
+        json!({ "analyzed": 0, "unavailable": 24, "over_limit": 1 })
+    );
+    assert_eq!(
+        report["word_content"],
+        json!({ "analyzed": 1, "unavailable": 0, "over_limit": 0 })
+    );
 }
 
 #[test]

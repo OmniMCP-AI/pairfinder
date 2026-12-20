@@ -13,16 +13,16 @@ use objc2_vision::{
 };
 use std::panic::AssertUnwindSafe;
 
-pub(super) const MAX_PDF_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_PDF_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PAGES: usize = 64;
 const MAX_OCR_EDGE_PIXELS: f64 = 1800.0;
 
-pub(super) struct ExtractedPdf {
+pub(crate) struct ExtractedPdf {
     pub pages: Vec<(usize, String, bool)>,
     pub issue: Option<String>,
 }
 
-pub(super) fn extract(
+pub(crate) fn extract(
     bytes: &[u8],
     ocr_remaining: &mut Option<usize>,
 ) -> Result<ExtractedPdf, String> {
