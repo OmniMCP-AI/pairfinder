@@ -903,7 +903,7 @@ private struct ShellView: View {
             }
         }
         if selected.count > 1, !selected.contains(where: \.directory), model.smbHost == nil {
-            menu.addAction("Review Photo Variants…") {
+            menu.addAction("Review Photo Variants…", enabled: selected.count <= PhotoVariantReview.maximumFiles) {
                 photoVariantReview = PhotoVariantReviewRequest(files: selected.map(\.fileURL))
             }
             if selected.count <= VideoVariantReview.maximumFiles,
