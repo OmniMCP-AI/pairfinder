@@ -893,10 +893,10 @@ Quick Look. In a packaged-app check, a two-second 320 × 180 MP4 and a one-secon
 WAV showed the correct values. Switching files cleared the old dimensions,
 and neither file changed.
 Metadata is fetched off the UI thread and results from cancelled selections are
-discarded. Each window runs at most one file-details request at a time and retains
+discarded. Each window runs up to two file-details requests at a time and retains
 only the latest waiting selection, including across preview close and reopen.
-An operating-system filesystem call that is blocked cannot be interrupted; a
-new preview waits for it to return, while pane navigation remains usable. Quick
+One blocked filesystem call leaves a slot for a new selection. If both calls
+remain blocked, the newest preview waits while pane navigation remains usable. Quick
 Look support depends on macOS and installed preview providers. Quick Look is
 created only while preview is open and may perform its own provider work.
 
