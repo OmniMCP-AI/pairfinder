@@ -40,6 +40,14 @@ Choose the app explicitly to keep Finder as your usual handler.
 
 ## Browse and organize
 
+Open **PairFinder → Settings** to set the browser's row spacing with **Air**,
+**Standard**, **Pro** or **Max**. Standard is the default. Choose **Finder** under
+**Keyboard familiarity** to add Command-[ and Command-] for Back and Forward.
+
+Under **File Context Menu**, type “Hide Share from the file menu” or “Show Share
+in the file menu”, then choose **Preview** and **Apply**. Use **Undo Last Menu
+Change** to restore the previous menu.
+
 Use **+** in either pane to start a tab at its current location with a fresh
 history. Select a tab to return to its location and independent Back and Forward
 history. Use **×** to close a tab. The curved arrow reopens the last tab or group

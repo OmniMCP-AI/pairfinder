@@ -204,12 +204,14 @@ struct MacShellSpike: App {
     @NSApplicationDelegateAdaptor(DesktopFolderOpen.self) private var desktop
     @StateObject private var space = SpaceModel()
     @StateObject private var scheduledReviews = ScheduledReviewsModel()
+    @StateObject private var browserPreferences = BrowserPreferences()
 
     var body: some Scene {
         let schedule = scheduledReviews
         WindowGroup("PairFinder", id: "browser", for: DesktopFolderRequest.self) { $request in
             BrowserScene(desktop: desktop, request: request)
                 .environmentObject(space)
+                .environmentObject(browserPreferences)
                 .frame(minWidth: 700, minHeight: 400)
         }
         .commands { ScheduledReviewCommands(model: schedule) }
@@ -222,6 +224,7 @@ struct MacShellSpike: App {
         Window("Free Space", id: "free-space") { FreeSpaceView(model: space) }
         Window("Tag Collections", id: "tag-collections") { TagCollectionsView() }
         Window("Scheduled Reviews", id: "scheduled-reviews") { ScheduledReviewsWindow(model: schedule) }
+        Settings { BrowserSettingsView(preferences: browserPreferences) }
         WindowGroup("Disk Usage", for: DiskUsageRequest.self) { $request in
             if let request { DiskUsageWindow(request: request).environmentObject(space) }
         }
@@ -259,6 +262,7 @@ private struct DesktopComparisonScene: View {
 private struct ShellView: View {
     @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var space: SpaceModel
+    @EnvironmentObject private var browserPreferences: BrowserPreferences
     private typealias Pane = PreviewPaneFocus.Pane
     private struct SMBConnectRequest: Identifiable {
         let id = UUID()
@@ -624,6 +628,13 @@ private struct ShellView: View {
                 }
                 if event.keyCode == 36 && modifiers.isEmpty { model.activate(); return nil }
                 if modifiers == .command {
+                    if let navigation = browserPreferences.keyboard.navigationAlias(for: character) {
+                        switch navigation {
+                        case .back: model.back()
+                        case .forward: model.forward()
+                        }
+                        return nil
+                    }
                     switch character {
                     case "c": copy(model.selectedItems, from: model); return nil
                     case "v": paste(into: model); return nil
@@ -801,6 +812,7 @@ private struct ShellView: View {
             if let error = model.error { Text(error).foregroundColor(.red).textSelection(.enabled).padding(8) }
             PaneTable(
                 label: "\(title) pane", rows: model.items, order: model.rowOrder, selection: model.selection,
+                rowHeight: browserPreferences.experience.rowHeight,
                 wantsFocus: focus == pane && pathFocus == nil,
                 onFocus: { focusPane(pane) },
                 onSelect: { model.selection = $0 },
@@ -846,7 +858,9 @@ private struct ShellView: View {
             })
         }
         menu.addAction("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting(selected.map(\.fileURL)) }
-        menu.addAction("Share…") { share(selected.map(\.fileURL)) }
+        if browserPreferences.showsShare {
+            menu.addAction("Share…") { share(selected.map(\.fileURL)) }
+        }
         menu.addAction("Copy") { copy(selected, from: model) }
         let regularFiles = !selected.contains(where: \.directory)
         menu.addSubmenu("Send To") { submenu in

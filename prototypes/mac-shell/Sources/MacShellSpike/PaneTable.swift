@@ -7,6 +7,7 @@ struct PaneTable: NSViewRepresentable {
     let rows: [Item]
     let order: Int
     let selection: Set<Item.ID>
+    let rowHeight: CGFloat
     let wantsFocus: Bool
     let onFocus: () -> Void
     let onSelect: (Set<Item.ID>) -> Void
@@ -23,7 +24,7 @@ struct PaneTable: NSViewRepresentable {
         table.addTableColumn(column)
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.headerView = nil
-        table.rowHeight = 22
+        table.rowHeight = rowHeight
         table.rowSizeStyle = .custom
         table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = true
@@ -53,6 +54,7 @@ struct PaneTable: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let table = scroll.documentView as? FileTable else { return }
+        if table.rowHeight != rowHeight { table.rowHeight = rowHeight }
         context.coordinator.update(self, table: table)
     }
 

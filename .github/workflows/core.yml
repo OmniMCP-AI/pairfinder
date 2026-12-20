@@ -76,6 +76,9 @@ jobs:
           swiftc -target "$target" prototypes/mac-shell/Sources/MacShellSpike/SpringCleaningPreferences.swift \
             prototypes/mac-shell/Checks/SpringCleaningPreferences/main.swift -o "$check_dir/grouping-preferences-check"
           TMPDIR="$check_dir" "$check_dir/grouping-preferences-check"
+          swiftc -target "$target" prototypes/mac-shell/Sources/MacShellSpike/BrowserPreferences.swift \
+            prototypes/mac-shell/Checks/BrowserPreferences/main.swift -o "$check_dir/browser-preferences-check"
+          TMPDIR="$check_dir" "$check_dir/browser-preferences-check"
           swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
             -Xlinker -rpath -Xlinker "$check_dir" \
             prototypes/mac-shell/Sources/MacShellSpike/{CleaningPlanSheet,CleaningPreviewSource}.swift \

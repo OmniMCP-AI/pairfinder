@@ -1,0 +1,95 @@
+import Foundation
+
+func expect(_ condition: @autoclosure () -> Bool, _ message: String) throws {
+    if !condition() {
+        throw NSError(domain: "Browser preferences", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+}
+
+@MainActor
+func withDefaults(_ check: (UserDefaults) throws -> Void) throws {
+    let files = FileManager.default
+    let directory = files.temporaryDirectory.appendingPathComponent("browser-preferences-\(UUID())", isDirectory: true)
+    try files.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? files.removeItem(at: directory) }
+    let suite = directory.appendingPathComponent("defaults").path
+    guard let defaults = UserDefaults(suiteName: suite) else { throw CocoaError(.fileReadUnknown) }
+    defer {
+        defaults.removePersistentDomain(forName: suite)
+        defaults.synchronize()
+    }
+    try check(defaults)
+}
+
+@MainActor
+func checkExperienceAndKeyboard(defaults: UserDefaults) throws {
+    let preferences = BrowserPreferences(defaults: defaults)
+    try expect(preferences.experience == .standard, "Start with Standard on a clean installation.")
+    try expect(preferences.keyboard == .pairFinder, "Start with the existing keyboard shortcuts.")
+    try expect(Set(BrowserExperience.allCases.map(\.rowHeight)).count == 4, "Each profile has its own row density.")
+
+    for level in [BrowserExperience.air, .standard, .pro, .max] {
+        preferences.experience = level
+        let reopened = BrowserPreferences(defaults: defaults)
+        try expect(reopened.experience == level, "Reopen with the selected experience level.")
+        try expect(reopened.keyboard == .pairFinder, "Switching experience preserves the keyboard preset.")
+    }
+
+    preferences.keyboard = .finder
+    let reopened = BrowserPreferences(defaults: defaults)
+    try expect(reopened.experience == .max, "Changing shortcut preset preserves the experience level.")
+    try expect(reopened.keyboard.navigationAlias(for: "]") == .forward, "Finder binds Command-] to Forward.")
+    try expect(BrowserKeyboard.pairFinder.navigationAlias(for: "]") == nil, "PairFinder keeps its existing bindings.")
+    reopened.experience = .air
+    try expect(BrowserPreferences(defaults: defaults).keyboard == .finder, "Changing experience preserves Finder shortcuts.")
+}
+
+@MainActor
+func checkMenuChange(defaults: UserDefaults) throws {
+    let unrelated = ["access": "approved-folder", "automation": "manual", "confirmation": "required"]
+    for (key, value) in unrelated { defaults.set(value, forKey: key) }
+    let preferences = BrowserPreferences(defaults: defaults)
+    preferences.experience = .pro
+    preferences.keyboard = .finder
+    try expect(preferences.showsShare, "Share starts visible in the file context menu.")
+    try expect(preferences.previewMenuChange("Skip overwrite confirmations") == nil,
+               "Changing a critical confirmation is outside this menu preference.")
+    try expect(preferences.previewMenuChange("Hide Share and grant file access") == nil,
+               "A request containing unrelated actions is rejected.")
+    let hide = try requireChange(preferences.previewMenuChange("  Hide Share from the file menu.  "))
+    try expect(hide.showsShare == false && preferences.showsShare, "Preview presents the change without hiding Share.")
+    preferences.apply(hide)
+
+    let reopened = BrowserPreferences(defaults: defaults)
+    try expect(!reopened.showsShare && reopened.canUndoMenuChange, "Apply persists the menu change and its undo.")
+    try expect(reopened.previewMenuChange("Hide Share") == nil, "Share is already hidden.")
+    reopened.undoMenuChange()
+    try expect(reopened.showsShare && !reopened.canUndoMenuChange, "Undo restores the prior menu.")
+    reopened.apply(try requireChange(reopened.previewMenuChange("Hide Share")))
+    reopened.apply(try requireChange(reopened.previewMenuChange("Show Share in the file menu")))
+    reopened.undoMenuChange()
+    try expect(!reopened.showsShare, "Undo can restore a previously hidden menu entry.")
+    try expect(reopened.experience == .pro && reopened.keyboard == .finder, "Editing the menu preserves both presets.")
+    for (key, value) in unrelated {
+        try expect(defaults.string(forKey: key) == value, "Browser settings preserve unrelated defaults.")
+    }
+}
+
+private func requireChange(_ change: BrowserPreferences.MenuChange?) throws -> BrowserPreferences.MenuChange {
+    guard let change else {
+        throw NSError(domain: "Browser preferences", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: "Expected a preview for a supported menu change."])
+    }
+    return change
+}
+
+do {
+    try MainActor.assumeIsolated {
+        try withDefaults(checkExperienceAndKeyboard)
+        try withDefaults(checkMenuChange)
+    }
+    print("Browser preferences validation passed")
+} catch {
+    FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+    exit(1)
+}
