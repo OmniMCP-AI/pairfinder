@@ -39,17 +39,43 @@ struct CleaningApproval: Identifiable {
 struct CleaningSelection: Encodable {
     let selected: [Int]
     var destination: [String]? = nil
+    var destinations: [[String]]? = nil
     var reviewID: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case selected, destination
+        case selected, destination, destinations
         case reviewID = "review_id"
     }
 }
 
 struct CleaningRenamePreview: Decodable {
     let id: String
-    let proposed: CleaningPlan.Move
+    let moves: [CleaningPlan.Move]
+    private let single: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, proposed, proposedMoves
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        if let move = try values.decodeIfPresent(CleaningPlan.Move.self, forKey: .proposed) {
+            moves = [move]
+            single = true
+        } else {
+            moves = try values.decode([CleaningPlan.Move].self, forKey: .proposedMoves)
+            single = false
+        }
+    }
+
+    var selection: CleaningSelection {
+        let selected = moves.map(\.id)
+        if single {
+            return CleaningSelection(selected: selected, destination: moves.first?.destination, reviewID: id)
+        }
+        return CleaningSelection(selected: selected, destinations: moves.map(\.destination), reviewID: id)
+    }
 }
 
 struct CleaningRenameRequest: Encodable {
@@ -58,7 +84,13 @@ struct CleaningRenameRequest: Encodable {
         let filename: String
     }
 
-    let rename: Rename
+    private let rename: Rename?
+    private let renames: [Rename]?
+
+    init(renames: [Rename]) {
+        rename = renames.count == 1 ? renames.first : nil
+        self.renames = renames.count == 1 ? nil : renames
+    }
 
     func message() throws -> Data {
         var data = try JSONEncoder().encode(self)
@@ -71,15 +103,15 @@ struct CleaningPlanSheet: View {
     let review: CleaningApproval
     @Binding var renamePreview: CleaningRenamePreview?
     @Binding var awaitingRename: Bool
-    let requestRename: (Int, String) -> Void
+    let requestRename: ([CleaningRenameRequest.Rename]) -> Void
     let apply: (CleaningSelection) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selected: Set<Int>
-    @State private var filename: String?
+    @State private var editedNames: [Int: String]?
 
     init(
         review: CleaningApproval, renamePreview: Binding<CleaningRenamePreview?>, awaitingRename: Binding<Bool>,
-        requestRename: @escaping (Int, String) -> Void, apply: @escaping (CleaningSelection) -> Void
+        requestRename: @escaping ([CleaningRenameRequest.Rename]) -> Void, apply: @escaping (CleaningSelection) -> Void
     ) {
         self.review = review
         _renamePreview = renamePreview
@@ -89,14 +121,21 @@ struct CleaningPlanSheet: View {
         _selected = State(initialValue: Set(review.moves.prefix(100).map(\.id)))
     }
 
-    private var moveToRename: CleaningPlan.Move? {
-        guard selected.count == 1 else { return nil }
-        return review.moves.first { selected.contains($0.id) }
+    private var selectedMoves: [CleaningPlan.Move] {
+        review.moves.filter { selected.contains($0.id) }
+    }
+
+    private var renames: [CleaningRenameRequest.Rename] {
+        selectedMoves.compactMap { move in
+            guard let filename = editedNames?[move.id],
+                  !filename.utf8.elementsEqual((move.destination.last ?? "").utf8) else { return nil }
+            return .init(id: move.id, filename: filename)
+        }
     }
 
     private var folders: [[String]] {
         var seen = Set<[Data]>()
-        let moves = renamePreview.map { [$0.proposed] } ?? review.moves.filter { selected.contains($0.id) }
+        let moves = renamePreview?.moves ?? selectedMoves
         return moves.flatMap(\.creates).filter {
             seen.insert($0.map { Data($0.utf8) }).inserted
         }
@@ -108,17 +147,27 @@ struct CleaningPlanSheet: View {
             Text(verbatim: review.root).textSelection(.enabled)
             List {
                 if let renamePreview {
-                    Section("Move and rename file") {
-                        paths(for: renamePreview.proposed, absoluteDestination: true)
+                    Section(renamePreview.moves.count == 1 ? "Move and rename file" : "Move and rename files") {
+                        ForEach(renamePreview.moves) { move in
+                            paths(for: move, absoluteDestination: true)
+                        }
                     }
-                } else if filename != nil, let move = moveToRename {
-                    Section("Edit destination filename") {
-                        Text(verbatim: move.source.joined(separator: "/")).textSelection(.enabled)
-                        Text("Destination folder: \(review.root)/\(move.destination.dropLast().joined(separator: "/"))")
-                            .textSelection(.enabled)
-                        TextField("Destination filename", text: Binding(
-                            get: { filename ?? "" }, set: { filename = $0 }
-                        )).disabled(awaitingRename)
+                } else if editedNames != nil {
+                    Section("Edit destination filenames") {
+                        Text("Only files with an edited filename will be included in this review.")
+                            .foregroundStyle(.secondary)
+                        ForEach(selectedMoves) { move in
+                            let source = move.source.joined(separator: "/")
+                            VStack(alignment: .leading) {
+                                Text(verbatim: source).textSelection(.enabled)
+                                Text("Destination folder: \(([review.root] + move.destination.dropLast()).joined(separator: "/"))")
+                                    .foregroundStyle(.secondary).textSelection(.enabled)
+                                TextField("Destination filename for \(source)", text: Binding(
+                                    get: { editedNames?[move.id] ?? move.destination.last ?? "" },
+                                    set: { editedNames?[move.id] = $0 }
+                                )).disabled(awaitingRename)
+                            }
+                        }
                     }
                 } else {
                     if !review.moves.isEmpty {
@@ -149,7 +198,7 @@ struct CleaningPlanSheet: View {
                         }
                     }
                 }
-                if !folders.isEmpty {
+                if (editedNames == nil || renamePreview != nil) && !folders.isEmpty {
                     Section("Create required folders") {
                         ForEach(Array(folders.enumerated()), id: \.offset) { item in
                             Text(verbatim: item.element.joined(separator: "/")).textSelection(.enabled)
@@ -157,7 +206,7 @@ struct CleaningPlanSheet: View {
                     }
                 }
             }
-            if renamePreview == nil, filename == nil {
+            if renamePreview == nil, editedNames == nil {
                 if !review.tags.isEmpty && !review.moves.isEmpty {
                     Text("Selecting a tag keeps that file in place for this batch.").foregroundStyle(.secondary)
                 }
@@ -168,28 +217,28 @@ struct CleaningPlanSheet: View {
             Text("PairFinder skips changed paths and occupied destinations. Inspect or undo this batch in Spring Cleaning History.")
                 .foregroundStyle(.secondary)
             HStack {
-                if renamePreview == nil, filename == nil {
+                if renamePreview == nil, editedNames == nil {
                     Button("Clear Selection") { selected.removeAll() }.disabled(selected.isEmpty)
                 }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 if let renamePreview {
-                    Button("Apply Reviewed Rename") {
-                        let move = renamePreview.proposed
-                        apply(CleaningSelection(selected: [move.id], destination: move.destination, reviewID: renamePreview.id))
+                    let count = renamePreview.moves.count
+                    Button(count == 1 ? "Apply Reviewed Rename" : "Apply \(count) Reviewed Renames") {
+                        apply(renamePreview.selection)
                         dismiss()
+                    }.disabled(count == 0)
+                } else if editedNames != nil {
+                    Button("Back") { editedNames = nil }.disabled(awaitingRename)
+                    Button(awaitingRename ? "Checking Filenames…" : "Review Renames") {
+                        requestRename(renames)
                     }
-                } else if let filename, let move = moveToRename {
-                    Button("Back") { self.filename = nil }.disabled(awaitingRename)
-                    Button(awaitingRename ? "Checking Filename…" : "Review Rename") {
-                        requestRename(move.id, filename)
-                    }
-                    .disabled(awaitingRename || filename.isEmpty || filename.utf8.elementsEqual((move.destination.last ?? "").utf8))
+                    .disabled(awaitingRename || renames.isEmpty || renames.contains { $0.filename.isEmpty })
                 } else {
                     if !review.moves.isEmpty {
-                        Button("Rename Selected File…") { filename = moveToRename?.destination.last }
-                            .disabled(moveToRename == nil)
-                            .help("Select one move to edit its destination filename.")
+                        Button("Edit Selected Filenames…") { editedNames = [:] }
+                            .disabled(selected.isEmpty || selected.count > 100 || selectedMoves.count != selected.count)
+                            .help("Select moves to edit their destination filenames.")
                     }
                     Button("Apply \(selected.count) Selected Changes") {
                         apply(CleaningSelection(selected: selected.sorted()))

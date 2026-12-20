@@ -96,18 +96,21 @@ func fixture() throws {
     try reject(uncertainPreview, "Preview accepted a replacement at the reviewed root path.")
 }
 
-func reviewedRename() throws {
+func reviewedRenames(includeDelivery: Bool) throws {
     let files = FileManager.default
     let directory = files.temporaryDirectory.appendingPathComponent("cleaning-rename-\(UUID())", isDirectory: true)
     let root = directory.appendingPathComponent("original", isDirectory: true)
     let journal = directory.appendingPathComponent("journal", isDirectory: true)
     try files.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? files.removeItem(at: directory) }
-    let original = root.appendingPathComponent("Acme proposal.docx")
-    let destination = root.appendingPathComponent("Acme/Editable master.docx")
-    let contents = Data("editable original".utf8)
-    try contents.write(to: original)
-    try Data("signed original".utf8).write(to: root.appendingPathComponent("Acme signed.pdf"))
+    var edits = [(source: "Acme proposal.docx", filename: "Editable master.docx", contents: Data("editable original".utf8))]
+    if includeDelivery {
+        edits.append(("Acme approved delivery.zip", "Approved delivery.zip", Data("original delivery".utf8)))
+    }
+    for edit in edits { try edit.contents.write(to: root.appendingPathComponent(edit.source)) }
+    let signed = root.appendingPathComponent("Acme signed.pdf")
+    let signedContents = Data("signed original".utf8)
+    try signedContents.write(to: signed)
 
     let worker = ListingWorker()
     let stdin = Pipe()
@@ -142,30 +145,37 @@ func reviewedRename() throws {
     }
 
     let report = try readMessage(CleaningReport.self)
-    guard let move = report.plan?.moves.first(where: { $0.source == [original.lastPathComponent] }) else {
-        throw CocoaError(.fileReadUnknown)
+    let renames = try edits.map { edit -> CleaningRenameRequest.Rename in
+        guard let move = report.plan?.moves.first(where: { $0.source == [edit.source] }) else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        return .init(id: move.id, filename: edit.filename)
     }
-    let request = CleaningRenameRequest(rename: .init(id: move.id, filename: "Editable master.docx"))
+    let request = CleaningRenameRequest(renames: renames)
     try input.write(contentsOf: request.message())
     let revised = try readMessage(CleaningRenamePreview.self)
-    try check(revised.proposed.destination == ["Acme", "Editable master.docx"], "Review did not return the edited path.")
-    try check(files.fileExists(atPath: original.path) && !files.fileExists(atPath: journal.path),
-              "Reviewing a rename must leave the file and journal untouched.")
+    try check(Set(revised.moves.map(\.destination)) == Set(edits.map { ["Acme", $0.filename] }),
+              "Review did not return the edited paths.")
+    try check(!files.fileExists(atPath: journal.path) && edits.allSatisfy {
+        files.fileExists(atPath: root.appendingPathComponent($0.source).path)
+    }, "Reviewing renames must leave files and journal untouched.")
 
-    let approval = CleaningSelection(
-        selected: [revised.proposed.id], destination: revised.proposed.destination, reviewID: revised.id
-    )
-    try input.write(contentsOf: JSONEncoder().encode(approval))
+    try input.write(contentsOf: JSONEncoder().encode(revised.selection))
     try input.close()
     _ = try readMessage(CleaningBatch.self)
     waitFor { completion != nil }
-    try check(try completion?.get() != nil && Data(contentsOf: destination) == contents,
-              "Approval did not move the original bytes to the reviewed destination.")
+    try check(try completion?.get() != nil, "Approval did not complete.")
+    for edit in edits {
+        try check(try Data(contentsOf: root.appendingPathComponent("Acme/\(edit.filename)")) == edit.contents,
+                  "Approval did not move the original bytes to the reviewed destination.")
+    }
+    try check(try Data(contentsOf: signed) == signedContents, "Approval changed the deselected signed record.")
 }
 
 do {
     try fixture()
-    try reviewedRename()
+    try reviewedRenames(includeDelivery: false)
+    try reviewedRenames(includeDelivery: true)
     print("Spring Cleaning original content preview and reviewed rename validation passed")
 } catch {
     FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))

@@ -56,7 +56,7 @@ struct PurposeSheet: View {
             Divider()
             Text("Spring Cleaning Principles").font(.headline)
             Text("Keep recognized drafts in place").font(.body)
-            Text("Applies to this folder and its subfolders during local Spring Cleaning reviews.")
+            Text("Applies to this folder and its subfolders in PairFinder’s built-in Spring Cleaning review.")
                 .foregroundStyle(.secondary)
             if let source = memory?.keepDraftsAt {
                 if source == memory?.folder {

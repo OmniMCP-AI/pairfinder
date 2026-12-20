@@ -181,7 +181,7 @@ struct SpringCleaningSheet: View {
         .onDisappear { cancelReview() }
         .sheet(item: $approval, onDismiss: approvalSheetClosed) { review in
             CleaningPlanSheet(review: review, renamePreview: $renamePreview, awaitingRename: $awaitingRename,
-                requestRename: { id, filename in requestRename(review, id: id, filename: filename) },
+                requestRename: { renames in requestRename(review, renames: renames) },
                 apply: { selection in apply(review, selection: selection) }
             )
         }
@@ -407,11 +407,13 @@ struct SpringCleaningSheet: View {
         if !batchRunning, awaitingRename || renamePreview != nil { load() }
     }
 
-    private func requestRename(_ review: CleaningApproval, id: Int, filename: String) {
+    private func requestRename(_ review: CleaningApproval, renames: [CleaningRenameRequest.Rename]) {
+        let eligible = Set(review.moves.map(\.id))
         guard review.id == reviewID, !batchRunning, !awaitingRename, renamePreview == nil,
-              review.moves.contains(where: { $0.id == id }), let pipe = approvalPipe else { return }
+              !renames.isEmpty, renames.count <= 100, renames.allSatisfy({ eligible.contains($0.id) }),
+              let pipe = approvalPipe else { return }
         do {
-            let request = CleaningRenameRequest(rename: .init(id: id, filename: filename))
+            let request = CleaningRenameRequest(renames: renames)
             try pipe.fileHandleForWriting.write(contentsOf: request.message())
             awaitingRename = true
         } catch {
@@ -526,7 +528,7 @@ struct SpringCleaningSheet: View {
                     awaitingRename = false
                 } catch {
                     cancelReview()
-                    self.error = "Unable to review this rename. \(error.localizedDescription)"
+                    self.error = "Unable to review the edited filenames. \(error.localizedDescription)"
                 }
             }
         }) { result in

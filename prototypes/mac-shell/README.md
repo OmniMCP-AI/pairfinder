@@ -239,10 +239,11 @@ and the apply window expires after five minutes. PairFinder skips changed
 items, protected paths and occupied destinations. A batch can create a folder
 when the recovery journal and destination are on the same volume.
 
-To edit a destination filename, select one move and choose **Rename Selected
-File…**. **Review Rename** checks the proposed filename in the planned folder
-and displays the exact destination. Choose **Apply Reviewed Rename** to move
-the original there. This operation is included in the history and undo flow.
+To edit destination filenames, select the moves and choose **Edit Selected
+Filenames…**. **Review Renames** checks each changed filename in its planned
+folder and shows every exact destination. Apply the reviewed renames together,
+or cancel to leave the originals in place. The renames share one history entry
+and can be undone together.
 
 Open **Spring Cleaning → History…** to inspect completed, skipped, interrupted
 and unattempted steps. **Undo Completed Steps…** reverses the completed work

@@ -166,8 +166,8 @@ fn finish_review(
 ) -> io::Result<()> {
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(5 * 60);
-    let mut stdin = io::stdin().lock();
-    match read_request(&mut stdin, deadline, true)? {
+    let stdin = io::stdin().lock();
+    match read_request(&stdin, deadline, true)? {
         Some(ReviewRequest::Approve { selected }) => {
             check_folder_memory()?;
             print_json(&plan.apply(selected, journal)?)
@@ -183,7 +183,7 @@ fn finish_review(
                 id: revised.id(),
                 proposed: revised.proposed(),
             })?;
-            match read_request(&mut stdin, deadline, false)? {
+            match read_request(&stdin, deadline, false)? {
                 Some(ReviewRequest::ApproveRename {
                     selected,
                     destination,
@@ -191,6 +191,36 @@ fn finish_review(
                 }) => {
                     check_folder_memory()?;
                     print_json(&revised.apply(&review_id, &selected, &destination, journal)?)
+                }
+                None => Ok(()),
+                _ => Err(invalid_approval()),
+            }
+        }
+        Some(ReviewRequest::Renames { renames }) => {
+            let revised = plan.review_renames(
+                renames
+                    .into_iter()
+                    .map(|rename| (rename.id, rename.filename))
+                    .collect(),
+                journal,
+            )?;
+            #[derive(serde::Serialize)]
+            struct RenamePreview<'a> {
+                id: &'a str,
+                proposed_moves: &'a [pairfinder_core::cleaning_plan::ProposedMove],
+            }
+            print_json(&RenamePreview {
+                id: revised.id(),
+                proposed_moves: revised.proposed(),
+            })?;
+            match read_request(&stdin, deadline, false)? {
+                Some(ReviewRequest::ApproveRenames {
+                    selected,
+                    destinations,
+                    review_id,
+                }) => {
+                    check_folder_memory()?;
+                    print_json(&revised.apply(&review_id, &selected, &destinations, journal)?)
                 }
                 None => Ok(()),
                 _ => Err(invalid_approval()),
@@ -207,6 +237,14 @@ fn finish_review(
 enum ReviewRequest {
     Rename {
         rename: Rename,
+    },
+    Renames {
+        renames: Vec<Rename>,
+    },
+    ApproveRenames {
+        selected: Vec<usize>,
+        destinations: Vec<Vec<String>>,
+        review_id: String,
     },
     ApproveRename {
         selected: Vec<usize>,
@@ -233,11 +271,10 @@ fn invalid_approval() -> io::Error {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn read_request(
-    stdin: &mut io::StdinLock<'_>,
+    stdin: &io::StdinLock<'_>,
     deadline: std::time::Instant,
     allow_rename: bool,
 ) -> io::Result<Option<ReviewRequest>> {
-    use std::io::Read;
     use std::time::Instant;
     let mut bytes = Vec::new();
     loop {
@@ -264,18 +301,27 @@ fn read_request(
             return Ok(None);
         }
         let mut buffer = [0; 4096];
-        let count = stdin.read(&mut buffer)?;
+        // Poll and read the same unbuffered stream. StdinLock's Read implementation
+        // can prefetch bytes that the next poll would never see.
+        let count = match rustix::io::read(stdin, &mut buffer[..]) {
+            Ok(count) => count,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        };
         if count == 0 {
             break;
         }
         bytes.extend_from_slice(&buffer[..count]);
-        if bytes.len() > buffer.len() {
+        // Bound the request even when it carries up to 100 multi-component paths.
+        if bytes.len() > 1024 * 1024 {
             return Err(invalid_approval());
         }
         // A filename proposal is read-only and leaves stdin open. Approval
         // still requires EOF so trailing edits cannot become part of a batch.
         if allow_rename && bytes.ends_with(b"\n") && Instant::now() < deadline {
-            if let Ok(request @ ReviewRequest::Rename { .. }) = serde_json::from_slice(&bytes) {
+            if let Ok(request @ (ReviewRequest::Rename { .. } | ReviewRequest::Renames { .. })) =
+                serde_json::from_slice(&bytes)
+            {
                 return Ok(Some(request));
             }
         }
@@ -284,9 +330,9 @@ fn read_request(
         return Ok(None);
     }
     match serde_json::from_slice(&bytes)? {
-        request @ (ReviewRequest::Approve { .. } | ReviewRequest::ApproveRename { .. }) => {
-            Ok(Some(request))
-        }
-        ReviewRequest::Rename { .. } => Err(invalid_approval()),
+        request @ (ReviewRequest::Approve { .. }
+        | ReviewRequest::ApproveRename { .. }
+        | ReviewRequest::ApproveRenames { .. }) => Ok(Some(request)),
+        ReviewRequest::Rename { .. } | ReviewRequest::Renames { .. } => Err(invalid_approval()),
     }
 }
