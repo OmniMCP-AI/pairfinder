@@ -1009,6 +1009,33 @@ browser, and a warm two-folder request added one comparison window.
 All three trials met the 1.5-second launch target. Two met the one-second
 end-to-end scroll target.
 
+### Pane publication and main-queue work
+
+On December 21, the listing worker moved filename decoding off the main queue.
+The pane publishes its first row as soon as it arrives and publishes again when
+at least 64 rows are available. Later publications are coalesced at 150 ms.
+
+Five paired headless trials ran the optimized pane model before and after the
+change on an Apple M4 Mac mini with 24 GiB RAM, macOS 27.2.1 (26B131) and an
+internal APFS SSD. Each trial used a fresh process, the same optimized
+`pairfinder-list` executable and the same cache-warm directory of 100,000
+newly created empty files. The order alternated within each pair, with the baseline
+running first overall. Completion includes the final filename sort. The callback
+total measures main-queue time inside the per-batch stream callbacks.
+
+| Trial | First 64 before | First 64 after | Complete before | Complete after | Main callbacks before | Main callbacks after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 455.0 ms | 10.7 ms | 1.106 s | 0.660 s | 71.3 ms | 8.0 ms |
+| 2 | 6.1 ms | 7.6 ms | 0.731 s | 0.693 s | 77.4 ms | 7.4 ms |
+| 3 | 11.6 ms | 7.0 ms | 0.743 s | 0.818 s | 74.1 ms | 8.2 ms |
+| 4 | 7.5 ms | 7.7 ms | 0.825 s | 0.868 s | 74.7 ms | 6.9 ms |
+| 5 | 704.2 ms | 5.7 ms | 0.707 s | 0.839 s | 73.0 ms | 8.1 ms |
+
+The longest gaps in a 16 ms main-queue timer ranged from 18.0 to 20.5 ms
+before and 17.4 to 40.4 ms after. These runs measured pane-model publication
+and scheduling. Cold launch, visible rows and keyboard control require the
+native window probes.
+
 ### Stalled SMB check
 
 On the same Mac, the left pane browsed a real read-only SMB2 share mounted

@@ -25,13 +25,13 @@ func runChecks() throws {
     let second = ListingWorker()
     defer { first.cancel(); second.cancel() }
     let streaming = directory.appendingPathComponent("streaming")
-    try "#!/bin/sh\nprintf 'first\\0'\nexec /bin/sleep 30\n".write(to: streaming, atomically: true, encoding: .utf8)
+    try "#!/bin/sh\nprintf 'f/first\\0'\nexec /bin/sleep 30\n".write(to: streaming, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: streaming.path)
-    var received = Data()
-    first.submit(executable: streaming.path, path: "unused", onData: { received.append($0) }) { _ in }
+    var received: [ListingRow] = []
+    first.submitListing(executable: streaming.path, rawPath: Data("unused".utf8), onRows: { received.append(contentsOf: $0) }) { _ in }
     let streamDeadline = Date().addingTimeInterval(5)
     while received.isEmpty && Date() < streamDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
-    try check(received == Data([102, 105, 114, 115, 116, 0]), "rows were not delivered before the process finished")
+    try check(received.map(\.name) == ["first"], "rows were not delivered before the process finished")
     first.cancel()
     var trailingOutput = Data()
     var trailingResult: Result<Data, Error>?
@@ -78,7 +78,7 @@ func runChecks() throws {
               "listing rows were not delivered in order with their original paths and kinds")
     try check(rows.last?.rawName == Data([255]) && rows.last?.name == "[non-UTF-8 name: ff]",
               "listing lost the raw filename or its fallback display name")
-    if case .failure? = listingResult {} else {
+    guard case .failure? = listingResult else {
         throw NSError(domain: "truncated listing did not report an error", code: 1)
     }
 
