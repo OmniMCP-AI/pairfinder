@@ -319,11 +319,15 @@ destinations, and **Copy Results** keeps the outcome for each attempted item.
 Use **Undo…** on an unchanged copy to move it into an owner-only Recovery
 folder on the receiving volume.
 
-**Save Pair** stores the folders, direction, exclusions and comparison options.
-Opening an entry under **Saved Pairs** runs a new comparison and requires
-selection and approval again. **Copy Results** marks interrupted attempts for
-inspection. A stopped helper can leave a private `.pairfinder-copy-…` staging
-folder beside its reviewed destination.
+**Save Pair** stores the original local folders, their volume and directory
+identities, the direction, exclusions and comparison options. Open an entry under
+**Saved Pairs** to manually recheck those locations and see which files are
+eligible in the saved direction. Each run requires fresh selection and approval.
+Pairs saved by earlier builds need **Authorize Pair** once to capture the folder
+identities. If either folder is unavailable or replaced, the run stops. Open the
+original folders and save the pair again to change its settings or locations.
+**Copy Results** marks interrupted attempts for inspection. A stopped helper can
+leave a private `.pairfinder-copy-…` staging folder beside its reviewed destination.
 
 Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 

@@ -13,6 +13,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(target_os = "macos")]
 pub mod protected_conversion;
+#[cfg(target_os = "macos")]
+mod saved_pair;
+#[cfg(target_os = "macos")]
+pub use saved_pair::SavedCopyPair;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

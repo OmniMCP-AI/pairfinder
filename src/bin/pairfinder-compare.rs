@@ -1,5 +1,7 @@
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use pairfinder_core::reviewed_copy::{CompletedCopy, CopyConfirmation, ReviewedCopy};
+#[cfg(target_os = "macos")]
+use pairfinder_core::{recheck_saved_pair, reviewed_copy::SavedCopyPair};
 use pairfinder_core::{review_directory_copies, CompareOptions, CompareStatus};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod local_destination;
@@ -14,7 +16,11 @@ use std::time::Duration;
 
 const USAGE: &str = "pairfinder-compare LEFT RIGHT [--recursive] [--verify-contents] [--tolerance-seconds SECONDS] [--exclude RELATIVE_PATH]
 pairfinder-compare --copy EVIDENCE [--protect PATH]
-pairfinder-compare --undo-copy RECEIPT RECOVERY_FOLDER [--protect PATH]";
+pairfinder-compare --undo-copy RECEIPT RECOVERY_FOLDER [--protect PATH]
+On macOS:
+pairfinder-compare --save-pair LEFT RIGHT DIRECTION
+pairfinder-compare --recheck-pair SAVED_PAIR [comparison options]
+pairfinder-compare --copy EVIDENCE --pair SAVED_PAIR [--protect PATH]";
 
 fn main() {
     if let Err(error) = run() {
@@ -31,10 +37,45 @@ fn run() -> io::Result<()> {
         return writeln!(io::stdout(), "{USAGE}");
     }
     let right = args.next().ok_or_else(invalid)?;
+    #[cfg(target_os = "macos")]
+    if left == "--save-pair" {
+        let other = args.next().ok_or_else(invalid)?;
+        let direction = args.next().ok_or_else(invalid)?;
+        let direction = match direction.to_str() {
+            Some("left_to_right") => pairfinder_core::reviewed_copy::CopyDirection::LeftToRight,
+            Some("right_to_left") => pairfinder_core::reviewed_copy::CopyDirection::RightToLeft,
+            _ => return Err(invalid()),
+        };
+        if args.next().is_some() {
+            return Err(invalid());
+        }
+        return write_output(serde_json::to_value(SavedCopyPair::save(
+            Path::new(&right),
+            Path::new(&other),
+            direction,
+        )?)?);
+    }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if left == "--copy" {
         let evidence: ReviewedCopy = serde_json::from_str(right.to_str().ok_or_else(invalid)?)?;
-        return apply_copy(evidence, &protected_roots(args)?);
+        #[cfg(target_os = "macos")]
+        let mut args = args.peekable();
+        #[cfg(target_os = "macos")]
+        let pair = if args.peek().is_some_and(|flag| flag == "--pair") {
+            args.next();
+            let value = args.next().ok_or_else(invalid)?;
+            Some(serde_json::from_str::<SavedCopyPair>(
+                value.to_str().ok_or_else(invalid)?,
+            )?)
+        } else {
+            None
+        };
+        return apply_copy(
+            evidence,
+            &protected_roots(args)?,
+            #[cfg(target_os = "macos")]
+            pair.as_ref(),
+        );
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if left == "--undo-copy" {
@@ -71,10 +112,29 @@ fn run() -> io::Result<()> {
             _ => return Err(invalid()),
         }
     }
-    let result = review_directory_copies(&left, &right, &options, &AtomicBool::new(false));
+    let cancel = AtomicBool::new(false);
+    #[cfg(target_os = "macos")]
+    let saved = if left == "--recheck-pair" {
+        Some(serde_json::from_str::<SavedCopyPair>(
+            right.to_str().ok_or_else(invalid)?,
+        )?)
+    } else {
+        None
+    };
+    #[cfg(target_os = "macos")]
+    let result = match &saved {
+        Some(pair) => recheck_saved_pair(pair, &options, &cancel)?,
+        None => review_directory_copies(&left, &right, &options, &cancel),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let result = review_directory_copies(&left, &right, &options, &cancel);
     let output = json!({
         "complete": result.complete,
-        "entries": result.entries.iter().map(entry_output).collect::<Vec<Value>>(),
+        "entries": result.entries.iter().map(|entry| entry_output(
+            entry,
+            #[cfg(target_os = "macos")]
+            saved.as_ref(),
+        )).collect::<Vec<Value>>(),
         "errors": result.errors.iter().map(|error| json!({
             "path": display_path(&error.path),
             "side": format!("{:?}", error.side),
@@ -84,7 +144,10 @@ fn run() -> io::Result<()> {
     write_output(output)
 }
 
-fn entry_output(entry: &pairfinder_core::CompareEntry) -> Value {
+fn entry_output(
+    entry: &pairfinder_core::CompareEntry,
+    #[cfg(target_os = "macos")] saved: Option<&SavedCopyPair>,
+) -> Value {
     let mut output = json!({
         "path": display_path(&entry.path),
         "status": status_label(entry.status),
@@ -95,6 +158,15 @@ fn entry_output(entry: &pairfinder_core::CompareEntry) -> Value {
             let copy = candidate
                 .as_ref()
                 .map_err(|error| io::Error::other(error.to_string()))?;
+            #[cfg(target_os = "macos")]
+            if let Some(pair) = saved {
+                if copy.direction != pair.direction {
+                    return Ok(Value::Null);
+                }
+                if !pair.contains_copy(copy) {
+                    return Err(io::Error::other("copy falls outside the saved folder pair"));
+                }
+            }
             let (source, destination) = copy.paths()?;
             authorize_copy(&source, &destination, &[])?;
             Ok(json!({
@@ -140,9 +212,44 @@ fn authorize_copy(source: &Path, destination: &Path, protected: &[PathBuf]) -> i
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn apply_copy(copy: ReviewedCopy, protected: &[PathBuf]) -> io::Result<()> {
+fn apply_copy(
+    copy: ReviewedCopy,
+    protected: &[PathBuf],
+    #[cfg(target_os = "macos")] saved: Option<&SavedCopyPair>,
+) -> io::Result<()> {
     let (source, destination) = copy.paths()?;
-    let outcome = authorize_copy(&source, &destination, protected).and_then(|()| copy.apply());
+    let apply = || authorize_copy(&source, &destination, protected).and_then(|()| copy.apply());
+    #[cfg(not(target_os = "macos"))]
+    let outcome = apply();
+    #[cfg(target_os = "macos")]
+    let outcome = if let Some(pair) = saved {
+        let check = || {
+            pair.check_locations()?;
+            if !pair.contains_copy(&copy) {
+                return Err(io::Error::other("copy falls outside the saved folder pair"));
+            }
+            Ok(())
+        };
+        let stopped = |error: io::Error| {
+            write_output(json!({
+                "status": "stopped",
+                "destination": display_absolute(&destination),
+                "message": error.to_string(),
+            }))
+        };
+        if let Err(error) = check() {
+            return stopped(error);
+        }
+        let result = apply();
+        if result.is_err() {
+            if let Err(error) = check() {
+                return stopped(error);
+            }
+        }
+        result
+    } else {
+        apply()
+    };
     let (status, message, undo) = match outcome {
         Ok(CopyConfirmation::Copied(receipt)) => {
             ("copied", None, Some(serde_json::to_string(&receipt)?))

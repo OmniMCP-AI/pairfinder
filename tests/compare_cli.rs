@@ -4,6 +4,97 @@ use serde_json::Value;
 use std::fs;
 use std::process::Command;
 
+#[cfg(target_os = "macos")]
+#[test]
+fn saved_pair_rechecks_direction_and_rejects_a_disconnected_or_replaced_root() -> std::io::Result<()>
+{
+    let fixture = tempfile::tempdir()?;
+    let left = fixture.path().join("left");
+    let right = fixture.path().join("right");
+    fs::create_dir(&left)?;
+    fs::create_dir(&right)?;
+    fs::write(left.join("left-only"), "leave on left")?;
+    let command = env!("CARGO_BIN_EXE_pairfinder-compare");
+    let save = Command::new(command)
+        .arg("--save-pair")
+        .arg(&left)
+        .arg(&right)
+        .arg("right_to_left")
+        .output()?;
+    assert!(
+        save.status.success(),
+        "{}",
+        String::from_utf8_lossy(&save.stderr)
+    );
+    let saved = String::from_utf8(save.stdout).unwrap();
+    let recheck = || {
+        Command::new(command)
+            .args(["--recheck-pair", saved.trim()])
+            .output()
+    };
+
+    fs::write(right.join("arrived"), "new since save")?;
+    let preview = recheck()?;
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let preview: Value = serde_json::from_slice(&preview.stdout)?;
+    let entries = preview["entries"].as_array().unwrap();
+    assert_eq!(entries[0]["path"], "arrived");
+    assert_eq!(entries[0]["copy"]["direction"], "right_to_left");
+    assert!(entries[1]["copy"].is_null());
+    assert!(!left.join("arrived").exists());
+    let evidence = entries[0]["copy"]["evidence"].as_str().unwrap();
+    let copy = |evidence: &str| {
+        Command::new(command)
+            .args(["--copy", evidence, "--pair", saved.trim()])
+            .output()
+    };
+
+    fs::write(right.join("arrived"), "edited after preview")?;
+    let stale = copy(evidence)?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&stale.stdout)?["status"],
+        "blocked"
+    );
+    assert!(!left.join("arrived").exists());
+
+    let away = fixture.path().join("away");
+    fs::rename(&left, &away)?;
+    let disconnected = recheck()?;
+    assert!(!disconnected.status.success());
+    assert!(disconnected.stdout.is_empty());
+    let stopped = copy(evidence)?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&stopped.stdout)?["status"],
+        "stopped"
+    );
+    fs::create_dir(&left)?;
+    fs::write(left.join("private"), "unapproved root")?;
+    let replaced = recheck()?;
+    assert!(!replaced.status.success());
+    assert!(replaced.stdout.is_empty());
+    assert!(!left.join("arrived").exists());
+    assert!(!away.join("arrived").exists());
+    assert_eq!(fs::read(right.join("arrived"))?, b"edited after preview");
+
+    fs::remove_file(left.join("private"))?;
+    fs::remove_dir(&left)?;
+    fs::rename(&away, &left)?;
+    let preview = recheck()?;
+    assert!(preview.status.success());
+    let preview: Value = serde_json::from_slice(&preview.stdout)?;
+    let evidence = preview["entries"][0]["copy"]["evidence"].as_str().unwrap();
+    let completed = copy(evidence)?;
+    let completed: Value = serde_json::from_slice(&completed.stdout)?;
+    assert_eq!(completed["status"], "copied");
+    assert!(completed["undo"].is_string());
+    assert_eq!(fs::read(left.join("arrived"))?, b"edited after preview");
+    Ok(())
+}
+
 #[test]
 fn reports_nested_differences_and_keeps_an_unavailable_side_explicit() -> std::io::Result<()> {
     let fixture = tempfile::tempdir()?;

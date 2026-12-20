@@ -83,6 +83,15 @@ pub fn review_directory_copies(
     platform::compare(left.as_ref(), right.as_ref(), options, cancel, true)
 }
 
+#[cfg(target_os = "macos")]
+pub fn recheck_saved_pair(
+    pair: &crate::reviewed_copy::SavedCopyPair,
+    options: &CompareOptions,
+    cancel: &AtomicBool,
+) -> io::Result<CompareResult> {
+    platform::recheck_pair(pair, options, cancel)
+}
+
 #[cfg(not(unix))]
 mod platform {
     use super::*;
@@ -176,10 +185,43 @@ mod platform {
                 options,
                 cancel,
                 &mut result,
+                None,
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 review_roots.as_ref(),
             );
         }
+        finish(result, cancel)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn recheck_pair(
+        pair: &crate::reviewed_copy::SavedCopyPair,
+        options: &CompareOptions,
+        cancel: &AtomicBool,
+    ) -> io::Result<CompareResult> {
+        let (left, right) = pair.open()?;
+        let (left_path, right_path) = pair.paths();
+        let roots = (
+            ReviewRoot::new(left_path, &left)?,
+            ReviewRoot::new(right_path, &right)?,
+        );
+        let devices = (fs::fstat(&left)?.st_dev, fs::fstat(&right)?.st_dev);
+        let mut result = CompareResult::default();
+        scan(
+            Some(&left),
+            Some(&right),
+            Path::new(""),
+            options,
+            cancel,
+            &mut result,
+            Some((devices.0 as u64, devices.1 as u64)),
+            Some(&roots),
+        );
+        pair.check_locations()?;
+        Ok(finish(result, cancel))
+    }
+
+    fn finish(mut result: CompareResult, cancel: &AtomicBool) -> CompareResult {
         result.cancelled = cancel.load(Ordering::Relaxed);
         result.complete = !result.cancelled
             && result.errors.is_empty()
@@ -437,6 +479,7 @@ mod platform {
         options: &CompareOptions,
         cancel: &AtomicBool,
         result: &mut CompareResult,
+        devices: Option<(u64, u64)>,
         #[cfg(any(target_os = "macos", target_os = "linux"))] review_roots: Option<&(
             ReviewRoot,
             ReviewRoot,
@@ -444,6 +487,31 @@ mod platform {
     ) {
         if cancel.load(Ordering::Relaxed) {
             return;
+        }
+        if let Some((ld, rd)) = devices {
+            for (folder, device, side) in [
+                (left, ld, CompareSide::Left),
+                (right, rd, CompareSide::Right),
+            ] {
+                if let Some(folder) = folder {
+                    match fs::fstat(folder) {
+                        Ok(stat) if stat.st_dev as u64 == device => {}
+                        Ok(_) => {
+                            record(
+                                result,
+                                relative,
+                                side,
+                                io::Error::other("folder is on another volume"),
+                            );
+                            return;
+                        }
+                        Err(error) => {
+                            record(result, relative, side, error);
+                            return;
+                        }
+                    }
+                }
+            }
         }
         let (ln, lc) = listing(left, relative, CompareSide::Left, cancel, result);
         let (rn, rc) = listing(right, relative, CompareSide::Right, cancel, result);
@@ -564,6 +632,7 @@ mod platform {
                     options,
                     cancel,
                     result,
+                    devices,
                     #[cfg(any(target_os = "macos", target_os = "linux"))]
                     review_roots,
                 );

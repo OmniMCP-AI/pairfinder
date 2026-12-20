@@ -29,6 +29,7 @@ private struct ComparisonCopyOutcome: Codable, Identifiable {
         switch status {
         case "copied": description = "Copied"
         case "blocked": description = "Skipped"
+        case "stopped": description = "Copy stopped"
         case "undone": description = "Moved to Recovery"
         case "undo_blocked": description = "Undo skipped"
         case "inspect": description = "Check destination"
@@ -40,7 +41,7 @@ private struct ComparisonCopyOutcome: Codable, Identifiable {
     }
 }
 
-private struct SavedComparisonPair: Identifiable, Codable {
+private struct SavedComparisonPair: Identifiable, Codable, Equatable {
     let id: UUID
     let left: Data
     let right: Data
@@ -49,6 +50,16 @@ private struct SavedComparisonPair: Identifiable, Codable {
     let verifyContents: Bool
     let tolerance: String
     let exclusions: String
+    let scope: Data?
+}
+
+private struct SavedComparisonLocations: Decodable {
+    struct Location: Decodable {
+        let path: [UInt8]
+    }
+
+    let left: Location
+    let right: Location
 }
 
 private struct ComparisonReport: Decodable {
@@ -97,6 +108,7 @@ struct ComparisonSheet: View {
     @State private var tolerance = "0"
     @State private var exclusions = ""
     @State private var loading = false
+    @State private var saving = false
     @State private var generation = 0
     @State private var report: ComparisonReport?
     @State private var error: String?
@@ -105,6 +117,7 @@ struct ComparisonSheet: View {
 
     private var currentLeft: Data { openedPair?.left ?? leftPath }
     private var currentRight: Data { openedPair?.right ?? rightPath }
+    private var optionsLocked: Bool { loading || saving || openedPair != nil }
     private static let outcomeKey = "comparisonCopyOutcomes"
 
     private var outcomes: [ComparisonCopyOutcome] {
@@ -155,16 +168,18 @@ struct ComparisonSheet: View {
             Text("Right: \(display(currentRight))").lineLimit(1).truncationMode(.middle).textSelection(.enabled)
             HStack {
                 Toggle("Include subfolders", isOn: $recursive)
-                    .disabled(loading)
+                    .disabled(optionsLocked)
                 TextField("Tolerance (seconds)", text: $tolerance)
                     .frame(width: 160)
                     .accessibilityLabel("Timestamp tolerance in seconds")
-                    .disabled(loading)
+                    .disabled(optionsLocked)
                 Spacer()
-                Button("Compare", action: compare).disabled(loading || applying || UInt64(tolerance) == nil)
+                Button(openedPair == nil ? "Compare" : "Recheck", action: compare)
+                    .disabled(loading || saving || applying || UInt64(tolerance) == nil
+                              || (openedPair != nil && openedPair?.scope == nil))
             }
             HStack {
-                Toggle("Verify file contents", isOn: $verifyContents).disabled(loading)
+                Toggle("Verify file contents", isOn: $verifyContents).disabled(optionsLocked)
                 Spacer()
                 Picker("Copy direction", selection: $direction) {
                     ForEach(CopyDirection.allCases, id: \.self) { direction in
@@ -172,20 +187,21 @@ struct ComparisonSheet: View {
                     }
                 }
                 .fixedSize()
-                .disabled(loading)
+                .disabled(optionsLocked)
             }
             DisclosureGroup("Exclusions") {
                 Text("Enter one relative path per line.").foregroundStyle(.secondary)
                 TextEditor(text: $exclusions)
                     .frame(height: 60)
                     .accessibilityLabel("Paths to exclude")
-                    .disabled(loading)
+                    .disabled(optionsLocked)
             }
             Text(verifyContents
                 ? "Reads matching regular files. Use folders and volumes you trust."
                 : "Compares metadata. File contents remain unverified.")
                 .foregroundStyle(.secondary)
             if loading { ProgressView("Comparing…") }
+            if saving { ProgressView("Saving folder pair…") }
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             if showCopyResults {
                 List(outcomes.reversed()) { outcome in
@@ -198,6 +214,11 @@ struct ComparisonSheet: View {
                     }
                 }
             } else if let report {
+                if openedPair != nil {
+                    let count = report.entries.filter { $0.copy?.direction == direction }.count
+                    Text("\(count) \(count == 1 ? "file eligible" : "files eligible") to copy. Select the files to review.")
+                        .foregroundStyle(.secondary)
+                }
                 if !report.complete {
                     Text("Some entries could not be inspected or were outside the scan.").foregroundStyle(.secondary)
                 }
@@ -217,7 +238,7 @@ struct ComparisonSheet: View {
             HStack {
                 Menu("Saved Pairs") {
                     ForEach(savedPairs) { pair in
-                        Button("\(display(pair.left)) ↔ \(display(pair.right))") { openPair(pair) }
+                        Button("Recheck \(display(pair.left)) ↔ \(display(pair.right))") { openPair(pair) }
                     }
                     if let openedPair {
                         Divider()
@@ -225,18 +246,22 @@ struct ComparisonSheet: View {
                             storePairs(savedPairs.filter { $0.id != openedPair.id })
                             self.openedPair = nil
                             invalidateReport()
+                            error = nil
                         }
                     }
                 }
-                .disabled(savedPairs.isEmpty || loading || applying)
-                Button("Save Pair", action: savePair).disabled(loading || applying || UInt64(tolerance) == nil)
+                .disabled(savedPairs.isEmpty || loading || saving || applying)
+                if openedPair?.scope == nil {
+                    Button(openedPair == nil ? "Save Pair" : "Authorize Pair", action: savePair)
+                        .disabled(loading || saving || applying || UInt64(tolerance) == nil)
+                }
                 Spacer()
                 if !outcomes.isEmpty, !showCopyResults {
                     Button("Copy Results") {
                         selected.removeAll()
                         showCopyResults = true
                     }
-                    .disabled(loading)
+                    .disabled(loading || saving)
                 }
 
                 if let (left, right) = imagePair, openedPair == nil {
@@ -244,14 +269,15 @@ struct ComparisonSheet: View {
                         imageOverlay.load(left: left, right: right)
                         overlayOpen = true
                     }
-                    .disabled(imageOverlay.loading)
+                    .disabled(imageOverlay.loading || saving)
                 }
                 if let report, !selected.isEmpty {
                     Button("Review Copies…") {
                         review = selected.sorted().compactMap { report.entries[$0].copy }
                     }
+                    .disabled(saving)
                 }
-                Button(loading ? "Cancel" : "Close") { dismiss() }
+                Button(loading || saving ? "Cancel" : "Close") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(applying)
             }
@@ -330,21 +356,43 @@ struct ComparisonSheet: View {
         verifyContents = pair.verifyContents
         tolerance = pair.tolerance
         exclusions = pair.exclusions
+        guard pair.scope != nil else {
+            invalidateReport()
+            showCopyResults = false
+            error = "Authorize these folders to save their identities before rechecking this pair."
+            return
+        }
         compare()
     }
 
     private func savePair() {
-        var pairs = savedPairs
-        let index = pairs.firstIndex { $0.left == currentLeft && $0.right == currentRight }
-        let pair = SavedComparisonPair(
-            id: index.map { pairs[$0].id } ?? UUID(),
-            left: currentLeft, right: currentRight, direction: direction,
-            recursive: recursive, verifyContents: verifyContents,
-            tolerance: tolerance, exclusions: exclusions
-        )
-        if let index { pairs[index] = pair }
-        else { pairs.append(pair) }
-        storePairs(pairs)
+        let replacing = openedPair
+        let arguments = [Data("--save-pair".utf8), currentLeft, currentRight, Data(direction.rawValue.utf8)]
+        saving = true
+        error = nil
+        worker.submit(executable: executable, arguments: arguments) { result in
+            saving = false
+            do {
+                let scope = try result.get()
+                let locations = try JSONDecoder().decode(SavedComparisonLocations.self, from: scope)
+                let left = Data(locations.left.path)
+                let right = Data(locations.right.path)
+                var pairs = savedPairs
+                let index = pairs.firstIndex { $0.id == replacing?.id || ($0.left == left && $0.right == right) }
+                let pair = SavedComparisonPair(
+                    id: index.map { pairs[$0].id } ?? UUID(),
+                    left: left, right: right, direction: direction,
+                    recursive: recursive, verifyContents: verifyContents,
+                    tolerance: tolerance, exclusions: exclusions, scope: scope
+                )
+                if let index { pairs[index] = pair }
+                else { pairs.append(pair) }
+                storePairs(pairs)
+                if replacing != nil { openPair(pair) }
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
     }
 
     private func storePairs(_ pairs: [SavedComparisonPair]) {
@@ -353,6 +401,13 @@ struct ComparisonSheet: View {
     }
 
     private func apply(_ copies: [ComparisonCopy]) {
+        guard !applying else { return }
+        if let openedPair, !savedPairs.contains(openedPair) {
+            review = nil
+            invalidateReport()
+            error = "This saved pair changed. Reopen the saved pair for a fresh review."
+            return
+        }
         do {
             let journal = try FileOperations.journalURL()
             var protections = [Data("--protect".utf8), Data(journal.path.utf8)]
@@ -385,11 +440,25 @@ struct ComparisonSheet: View {
             id: id, status: "inspect", destination: item.destination,
             message: "Check the destination to confirm the copy outcome."
         )])
-        let arguments = [Data("--copy".utf8), Data(item.evidence.utf8)] + protections
+        var arguments = [Data("--copy".utf8), Data(item.evidence.utf8)]
+        if let scope = openedPair?.scope { arguments += [Data("--pair".utf8), scope] }
+        arguments += protections
+        let stop: (ComparisonCopyOutcome) -> Void = { outcome in
+            let skipped = copies.dropFirst(index + 1).map { remaining in
+                ComparisonCopyOutcome(id: UUID(), status: "blocked", destination: remaining.destination,
+                                      message: "Copy stopped before this file.")
+            }
+            storeOutcomes([outcome] + skipped)
+            applyNext(copies, at: copies.count, protections: protections)
+        }
         worker.submit(executable: executable, arguments: arguments) { result in
             do {
                 var outcome = try JSONDecoder().decode(ComparisonCopyOutcome.self, from: result.get())
                 outcome.id = id
+                if outcome.status == "stopped" || (openedPair != nil && outcome.status == "inspect") {
+                    stop(outcome)
+                    return
+                }
                 storeOutcomes([outcome])
                 applyNext(copies, at: index + 1, protections: protections)
             } catch {
@@ -397,11 +466,7 @@ struct ComparisonSheet: View {
                 let interrupted = ComparisonCopyOutcome(
                     id: id, status: "inspect", destination: item.destination, message: error.localizedDescription
                 )
-                let skipped = copies.dropFirst(index + 1).map { remaining in
-                    ComparisonCopyOutcome(id: UUID(), status: "blocked", destination: remaining.destination, message: "Copy stopped.")
-                }
-                storeOutcomes([interrupted] + skipped)
-                applyNext(copies, at: copies.count, protections: protections)
+                stop(interrupted)
             }
         }
     }
@@ -484,6 +549,7 @@ struct ComparisonSheet: View {
 
     private func compare() {
         guard let seconds = UInt64(tolerance) else { return }
+        if openedPair != nil, openedPair?.scope == nil { return }
         generation += 1
         let request = generation
         loading = true
@@ -491,7 +557,8 @@ struct ComparisonSheet: View {
         selected.removeAll()
         showCopyResults = false
         error = nil
-        var arguments = [currentLeft, currentRight, Data("--tolerance-seconds".utf8), Data(String(seconds).utf8)]
+        var arguments = openedPair?.scope.map { [Data("--recheck-pair".utf8), $0] } ?? [currentLeft, currentRight]
+        arguments += [Data("--tolerance-seconds".utf8), Data(String(seconds).utf8)]
         if recursive { arguments.append(Data("--recursive".utf8)) }
         if verifyContents { arguments.append(Data("--verify-contents".utf8)) }
         for path in exclusions.split(separator: "\n") {

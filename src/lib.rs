@@ -85,6 +85,8 @@ fn candidate_path(path: &Path, number: usize) -> io::Result<PathBuf> {
 }
 
 mod compare;
+#[cfg(target_os = "macos")]
+pub use compare::recheck_saved_pair;
 pub use compare::{
     compare_directories, review_directory_copies, CompareEntry, CompareError, CompareOptions,
     CompareResult, CompareSide, CompareStatus,
