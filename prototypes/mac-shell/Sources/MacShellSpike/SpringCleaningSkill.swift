@@ -172,7 +172,7 @@ enum SkillImport {
         let folder = url.deletingLastPathComponent()
         let directory = folder.withUnsafeFileSystemRepresentation { path in
             guard let path else { return Int32(-1) }
-            return Darwin.open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            return Darwin.open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         }
         guard directory >= 0 else { throw ReadError.unsupported }
         defer { close(directory) }

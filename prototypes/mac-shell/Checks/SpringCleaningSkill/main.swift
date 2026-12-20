@@ -135,6 +135,13 @@ func runFixture() throws {
               "License evidence must not follow a symlink.")
     try check(preview.document == raw, "The original source should stay available as inert text.")
 
+    let linkedPackage = fixture.appendingPathComponent("linked-package")
+    try files.createSymbolicLink(at: linkedPackage, withDestinationURL: otherPackage)
+    do {
+        _ = try SkillImport.open(from: linkedPackage.appendingPathComponent("SKILL.md"))
+        try check(false, "Import followed a symbolic link in place of the skill directory.")
+    } catch SkillImport.ReadError.unsupported {}
+
     let badDocument = fixture.appendingPathComponent("SKILL.md")
     for unsupported in [
         exported.replacingOccurrences(of: "pairfinder-format: \"1\"", with: "pairfinder-format: \"2\""),

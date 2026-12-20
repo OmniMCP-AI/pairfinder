@@ -10,10 +10,12 @@ struct SkillReviewSheet: View {
             Text("This skill is available for inspection only. PairFinder cannot test or activate it, check its tools, or grant it access.")
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(review.hasFrontMatter
-                         ? "Declarations come from the selected file. Origin, terms and effects are unverified."
-                         : "No delimited frontmatter was found. Inspect the SKILL.md text below.")
+                    Text("Declarations in SKILL.md and the terms in adjacent license files are unverified.")
                         .foregroundStyle(.secondary)
+                    if !review.hasFrontMatter {
+                        Text("No delimited frontmatter was found. Inspect the SKILL.md text below.")
+                            .foregroundStyle(.secondary)
+                    }
                     ForEach(review.declarations, id: \.label) { field in
                         LabeledContent(field.label) {
                             if let text = field.text {
