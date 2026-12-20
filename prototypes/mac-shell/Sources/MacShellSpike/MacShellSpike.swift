@@ -133,12 +133,19 @@ private final class PaneModel: ObservableObject {
 
 @main
 struct MacShellSpike: App {
+    @StateObject private var space = SpaceModel()
+
     var body: some Scene {
-        WindowGroup("PairFinder") { ShellView().frame(minWidth: 700, minHeight: 400) }
+        WindowGroup("PairFinder") {
+            ShellView().environmentObject(space).frame(minWidth: 700, minHeight: 400)
+        }
+        Window("Free Space", id: "free-space") { FreeSpaceView(model: space) }
     }
 }
 
 private struct ShellView: View {
+    @Environment(\.openWindow) private var openWindow
+    @EnvironmentObject private var space: SpaceModel
     private typealias Pane = PreviewPaneFocus.Pane
     @StateObject private var left = PaneModel(path: NSHomeDirectory())
     @StateObject private var right = PaneModel(path: NSHomeDirectory())
@@ -183,6 +190,12 @@ private struct ShellView: View {
         }
         .background(WindowReader { window = $0 })
         .toolbar {
+            Button {
+                openWindow(id: "free-space")
+            } label: {
+                Label("Free Space", systemImage: space.warning ? "exclamationmark.circle" : "internaldrive")
+            }
+            .help(space.message)
             Button("Compare") { compareOpen = true }
             Button("Recovery") {
                 let item = activeModel.selection.count == 1 ? activeModel.selectedItem : nil
@@ -222,18 +235,21 @@ private struct ShellView: View {
             RecoverySheet(selectedFile: request.selectedFile) {
                 left.reload()
                 right.reload()
+                space.sample()
             }
         }
         .sheet(item: $fileAction) { action in
             FileActionSheet(action: action) {
                 left.reload()
                 right.reload()
+                space.sample()
             }
         }
         .sheet(item: $finderCopy) { request in
             FinderCopySheet(request: request) {
                 left.reload()
                 right.reload()
+                space.sample()
             }
         }
         .sheet(item: Binding(get: { purposeFolder.map(PurposeFolder.init) }, set: { purposeFolder = $0?.path })) { folder in

@@ -18,16 +18,12 @@ this in its own local data directory and replace it safely. They do not access u
 The shell must provide controls, coalesce repeat notices, and connect Review to an authorized
 planning flow. This core alone does not sample volumes or issue notifications.
 
-For a standalone macOS prototype, build `pairfinder-space` with Cargo, then run:
+Build `pairfinder-space` with Cargo and run the macOS shell from the repository root, or set
+`PAIRFINDER_SPACE` to the built executable. The app samples the startup volume at launch, hourly,
+after wake and after file operations. The **Free Space** toolbar icon changes when the reserve
+warning is active. Its window shows available space and exposes reserve, snooze, disable and clear
+controls. The app stores history locally under Application Support. Windows share one monitor
+and coalesce samples while a request is running. The state adapter serializes updates across app
+instances using an app-owned lock file beside the state.
 
-```sh
-swiftc -parse-as-library prototypes/mac-shell/FreeSpaceMonitor/main.swift -o /tmp/pairfinder-free-space
-/tmp/pairfinder-free-space
-```
-
-Launch it from the repository root, or set `PAIRFINDER_SPACE` to the built executable. It samples
-the startup volume at launch, hourly and after wake, writes state under Application Support, and
-provides reserve, snooze, disable and clear controls. This separate window does not yet integrate
-with the main shell, enumerate other local volumes, produce system notifications, offer Review,
-or sample after file operations. State updates are serialized across windows and processes using
-an app-owned lock file; the file remains beside the state so all instances use the same lock.
+Other volumes, system notifications and the personalized Review workflow are still open.

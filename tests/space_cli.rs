@@ -29,6 +29,31 @@ impl Drop for OwnedChild {
 }
 
 #[test]
+fn warning_output_reflects_snooze() -> std::io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let state = directory.path().join("state.json");
+    let run = |arguments: &[&str]| -> std::io::Result<serde_json::Value> {
+        let result = Command::new(env!("CARGO_BIN_EXE_pairfinder-space"))
+            .arg(&state)
+            .args(arguments)
+            .arg("--json")
+            .output()?;
+        assert!(result.status.success(), "{:?}", result.stderr);
+        serde_json::from_slice(&result.stdout).map_err(std::io::Error::other)
+    };
+    assert_eq!(
+        run(&["sample", "disk", "100", "1000", "500"])?["warning"],
+        true
+    );
+    assert_eq!(run(&["snooze", "disk", "101", "200"])?["warning"], false);
+    assert_eq!(
+        run(&["sample", "disk", "201", "1000", "499"])?["warning"],
+        true
+    );
+    Ok(())
+}
+
+#[test]
 fn preexisting_pid_temporary_file_is_not_removed() {
     let directory = tempfile::tempdir().unwrap();
     let state = directory.path().join("state.json");
