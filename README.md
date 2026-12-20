@@ -11,6 +11,7 @@ The local **Spring Cleaning** preview can propose a client handoff layout from f
 filenames, and metadata. A configured local model can route a natural-language request into that preview.
 Build the shell from the [macOS prototype guide](prototypes/mac-shell/README.md).
 The [Windows prototype guide](prototypes/windows-shell/README.md) covers the early local browser and Explorer handoff.
+The [Linux prototype guide](prototypes/linux-shell/README.md) covers the GTK browser, desktop handoffs and Recovery.
 The [experimental MCP guide](docs/mcp-experimental.md) covers the opt-in developer host.
 
 ## First release goals

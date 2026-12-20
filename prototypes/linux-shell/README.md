@@ -1,0 +1,60 @@
+# PairFinder Linux shell
+
+The GTK shell opens two independent folders using PairFinder's Rust listing core. It hands file opens to the desktop's default MIME handler and exports standard file drops to other applications.
+
+## Run on Linux
+
+Use stable Rust, Python 3, PyGObject and the GTK 4 introspection libraries. The Ubuntu package names are `python3-gi` and `gir1.2-gtk-4.0`. Run the shell inside a desktop session from the repository root.
+
+```sh
+cargo build --no-default-features --bin pairfinder-list --bin pairfinder-recovery
+/usr/bin/python3 prototypes/linux-shell/pairfinder.py
+```
+
+Both panes start in your home directory. Pass `--left` and `--right` with absolute folder paths to choose different starting folders. Pass `--core-dir` if you built the tools outside `target/debug`.
+
+- Enter an absolute local path or choose a mounted volume in either pane. Up and Down select rows. Enter and double-click enter a folder or open a file in the registered MIME handler. Ctrl+L focuses the pane's path, Alt+Up goes to the parent and F5 refreshes.
+- **Reveal** or Ctrl+E asks [FileManager1](https://wiki.freedesktop.org/Specifications/file-manager-interface/) to select the item. If the D-Bus handoff fails, PairFinder opens the parent folder in its default handler. The system file manager supplies any additional actions.
+- Drag a regular file row to another app that accepts file drops. GTK offers a copy, and the receiving app decides how to use it.
+- **Volumes** shows local mounts announced by GIO. You can enter a mount path directly when the desktop doesn't list it. If GIO reports that the volume you're browsing was removed, the affected pane returns home.
+
+## Safe Delete and Recovery
+
+Create a dedicated owner-only directory on the same volume as the files. For example, when both are on your home volume, run the following commands once to set up the directory and launch the shell.
+
+```sh
+mkdir -m 700 "$HOME/.pairfinder-recovery"
+/usr/bin/python3 prototypes/linux-shell/pairfinder.py --recovery-root "$HOME/.pairfinder-recovery"
+```
+
+Choose a different existing private directory with **Choose Recovery Folder** for another volume. Select a regular file or folder and choose **Safe Delete** or press Delete in the file list. Confirm the move into private Recovery. After restart, pass the same `--recovery-root` or choose the same folder. Open **Recovery**, select the record and choose **Restore** to return it to its original location.
+
+The shared core refuses cross-volume moves and occupied restore paths. If the original path is occupied, use the [Recovery CLI](../../docs/recovery.md) to restore to another path. The selected Recovery folder is scoped to the current run and remains available via its path after restart.
+
+## Conformance for [PF-805](https://github.com/OmniMCP-AI/pairfinder/issues/59)
+
+Use a disposable fixture with separate left, right and drop folders, a nested directory, a text file and a private Recovery folder. Record the distribution, desktop, file manager and display backend.
+
+| Check | Expected behavior |
+| --- | --- |
+| Browse both folders, use Ctrl+L, Alt+Up, Up and Down, then open a text file with Enter. | Each pane keeps its own location. The desktop's current default app opens the file. |
+| Reveal a selected file. | The desktop file manager selects it. Without FileManager1, its containing folder opens through the folder association. |
+| Browse a mounted volume and then detach it. | GIO-advertised local volumes appear in the menu. A pane on an announced removed volume returns home. |
+| Drag a file to a second application's drop surface. | The receiving app gets the file and the source remains. |
+| Safe Delete a file, close PairFinder, reopen with the same Recovery folder and restore it. | The file disappears from its original path, the record survives restart and restoring it preserves its contents. |
+| Safe Delete a second file and create another file at its old location. | Restore reports the conflict and preserves both sets of contents. |
+
+Close the test windows and remove the disposable files and volume. Run the repository's listing and Recovery tests to check the shared core.
+
+### Observed results
+
+Ubuntu 24.04.5 LTS on ARM64 ran Xfce 4.18.3 with Xfwm4 on an X11 virtual display, GTK 4.14.5, Thunar 4.18.8 and Mousepad 0.6.1. The checks used native keyboard and pointer events.
+
+- Each pane kept its path while the other pane changed. Down and Enter entered the test subfolder. Enter opened its text file in Mousepad, the desktop's default for `text/plain`. Ctrl+L, Alt+Up and F5 worked.
+- Ctrl+E selected the file in Thunar via FileManager1. In an isolated session bus without FileManager1 activation, Ctrl+E opened the containing folder through the default folder association.
+- A separate 64 MiB ext4 block device appeared in **Volumes**. Its fixture file listed in the chosen pane. Unmounting returned that pane home and left the other pane in place.
+- Dragging a text file into a Thunar folder produced a byte-for-byte copy and retained the source.
+- Safe Delete removed the original file. Recovery reopened the record after the PairFinder process exited and restarted. Restore returned the original bytes. Restoring over an occupied name preserved the replacement and the Recovery copy.
+- The shared listing and Recovery suites passed with `--no-default-features` on Ubuntu and macOS using `--test listing --test listing_cli --test recovery --test recovery_cli`.
+
+This prototype supports local paths and regular-file drag out. GNOME and KDE sessions, Wayland, drag in, cross-pane drops, network volumes and desktop-wide file-manager registration are outside the tested scope. The shared JSON listing omits names with invalid UTF-8. The shell loads each folder as a whole and targets small local directories.
