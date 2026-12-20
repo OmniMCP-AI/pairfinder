@@ -77,6 +77,7 @@ struct ComparisonSheet: View {
     let recoveryFolder: Data?
     let refresh: () -> Void
     @ObservedObject var imageOverlay: ImageOverlayModel
+    var runOnAppear = false
     @Environment(\.dismiss) private var dismiss
     @AppStorage("savedComparisonPairs") private var savedPairData = Data()
     @AppStorage(Self.outcomeKey) private var outcomeData = Data()
@@ -127,7 +128,10 @@ struct ComparisonSheet: View {
         .onChange(of: verifyContents) { _ in invalidateReport() }
         .onChange(of: exclusions) { _ in invalidateReport() }
         .onChange(of: direction) { _ in selected.removeAll() }
-        .onAppear { visible = true }
+        .onAppear {
+            visible = true
+            if runOnAppear, report == nil { compare() }
+        }
         .onDisappear {
             visible = false
             generation += 1
@@ -310,9 +314,7 @@ struct ComparisonSheet: View {
     }
 
     private var executable: String {
-        ProcessInfo.processInfo.environment["PAIRFINDER_COMPARE"]
-            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-compare").path
+        AdapterLocator.executable("pairfinder-compare", override: "PAIRFINDER_COMPARE")
     }
 
     private func invalidateReport() {

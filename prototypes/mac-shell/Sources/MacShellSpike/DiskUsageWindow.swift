@@ -188,9 +188,7 @@ private final class DiskUsageModel: ObservableObject {
         current = DiskUsageFrame(components: components)
         rows = []
         frame = current
-        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_DISK_USAGE"]
-            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-disk-usage").path
+        let executable = AdapterLocator.executable("pairfinder-disk-usage", override: "PAIRFINDER_DISK_USAGE")
         waiting = worker.submit(executable: executable, arguments: [root] + components, onStart: { [weak self] in
             guard let self, self.generation == request else { return }
             self.waiting = false

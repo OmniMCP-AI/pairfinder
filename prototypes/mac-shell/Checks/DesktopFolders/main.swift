@@ -1,0 +1,42 @@
+import Foundation
+
+@main
+struct DesktopFolderChecks {
+    static func main() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent("desktop-folders-\(UUID())", isDirectory: true)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let left = root.appendingPathComponent("Left #1 雪", isDirectory: true)
+        let right = root.appendingPathComponent("Right Folder", isDirectory: true)
+        let regular = root.appendingPathComponent("notes.txt")
+        let package = root.appendingPathComponent("Utility.app", isDirectory: true)
+        for folder in [left, right, package] {
+            try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        }
+        try Data("unchanged".utf8).write(to: regular)
+
+        let one = try DesktopFolderRequest(urls: [left])
+        try require(one.left == Data(left.path.utf8) && one.right == nil)
+        let pair = try DesktopFolderRequest(urls: [right, left])
+        try require(pair.left == Data(right.path.utf8) && pair.right == Data(left.path.utf8))
+        try require(pair == JSONDecoder().decode(DesktopFolderRequest.self, from: JSONEncoder().encode(pair)))
+
+        let nulpadded = URL(string: left.absoluteString + "%00suffix")!
+        let parameters = URL(string: left.absoluteString + "?name=folder")!
+        let missing = root.appendingPathComponent("Missing", isDirectory: true)
+        for rejected in [[], [regular], [package], [missing], [left, right, left],
+                         [URL(string: "file://remote.example/Volumes/Share")!],
+                         [URL(string: "https://example.test/folder")!], [nulpadded], [parameters]] {
+            try require((try? DesktopFolderRequest(urls: rejected)) == nil)
+        }
+        try require(Data(contentsOf: regular) == Data("unchanged".utf8))
+        print("Desktop folder and comparison request checks passed")
+    }
+
+    private static func require(_ condition: @autoclosure () throws -> Bool) throws {
+        if try !condition() {
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+    }
+}

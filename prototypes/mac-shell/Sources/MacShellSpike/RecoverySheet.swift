@@ -216,9 +216,7 @@ struct RecoverySheet: View {
     }
 
     private func submit(root: Data, _ arguments: [Data], completion: @escaping (Result<Data, Error>) -> Void) {
-        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_RECOVERY"]
-            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-recovery").path
+        let executable = AdapterLocator.executable("pairfinder-recovery", override: "PAIRFINDER_RECOVERY")
         do {
             let journal = try FileOperations.journalURL()
             let storage = journal.deletingLastPathComponent().appendingPathComponent("PairFinder", isDirectory: true)

@@ -189,9 +189,7 @@ struct FolderQuestionSheet: View {
         let explaining = question == .explainSelection
         if case .invoices(let interval) = question { dateFilter = interval }
         searching = true
-        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_QUERY"]
-            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-query").path
+        let executable = AdapterLocator.executable("pairfinder-query", override: "PAIRFINDER_QUERY")
         worker.submit(executable: executable, arguments: arguments) { response in
             searching = false
             do {

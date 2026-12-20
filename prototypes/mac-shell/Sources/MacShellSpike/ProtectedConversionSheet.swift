@@ -186,9 +186,7 @@ struct ProtectedConversionSheet: View {
     }
 
     private func helper(_ name: String) -> String {
-        URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("target/debug", isDirectory: true)
-            .appendingPathComponent(name).path
+        AdapterLocator.executable(name)
     }
 
     private var previewArguments: [Data]? {

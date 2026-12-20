@@ -62,9 +62,7 @@ enum FileOperations {
         completion: @escaping (Result<Data, Error>) -> Void
     ) throws {
         let manager = FileManager.default
-        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_FILEOPS"]
-            ?? URL(fileURLWithPath: manager.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-fileops").path
+        let executable = AdapterLocator.executable("pairfinder-fileops", override: "PAIRFINDER_FILEOPS")
         let journal = try journalURL()
         if withHistory {
             try manager.createDirectory(at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)

@@ -183,9 +183,7 @@ struct CleaningPlanSheet: View {
 
 enum CleaningCommands {
     static var executable: String {
-        ProcessInfo.processInfo.environment["PAIRFINDER_CLEANING"]
-            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-cleaning").path
+        AdapterLocator.executable("pairfinder-cleaning", override: "PAIRFINDER_CLEANING")
     }
 
     static var journal: String? {

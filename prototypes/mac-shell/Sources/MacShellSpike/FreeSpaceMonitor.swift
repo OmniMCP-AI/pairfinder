@@ -32,8 +32,7 @@ final class SpaceModel: ObservableObject {
     private var observers: [NSObjectProtocol] = []
     private let state = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("PairFinder/free-space.json")
-    private let executable = ProcessInfo.processInfo.environment["PAIRFINDER_SPACE"] ??
-        URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("target/debug/pairfinder-space").path
+    private let executable = AdapterLocator.executable("pairfinder-space", override: "PAIRFINDER_SPACE")
     private var samplePending = false
     private var lastReserve: UInt64?
     private var mountPaths: [String: String] = [:]

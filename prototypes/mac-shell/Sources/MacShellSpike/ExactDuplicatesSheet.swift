@@ -135,9 +135,7 @@ struct ExactDuplicatesSheet: View {
     }
 
     private func scan() {
-        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_DUPLICATES"]
-            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-duplicates").path
+        let executable = AdapterLocator.executable("pairfinder-duplicates", override: "PAIRFINDER_DUPLICATES")
         worker.submit(executable: executable, arguments: [request.root, Data("--preview".utf8)]) { result in
             do { report = try JSONDecoder().decode(ExactDuplicatesReport.self, from: result.get()) }
             catch { self.error = error.localizedDescription }

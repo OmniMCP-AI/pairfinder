@@ -21,6 +21,25 @@ run outside the UI process; failures appear in the affected pane. A newer reques
 supersedes a slower result. Filenames that cannot be represented as UTF-8 are
 shown in hexadecimal; their original bytes are retained for opening and history.
 
+## Open folders from macOS
+
+Build a self-contained local app in an existing directory. The build places the
+Rust adapters inside the bundle and leaves an existing PairFinder.app in place.
+
+```sh
+mkdir -p ./target/macos
+bash prototypes/mac-shell/build-app.sh ./target/macos
+open -a "$PWD/target/macos/PairFinder.app" "$PWD/docs"
+open -a "$PWD/target/macos/PairFinder.app" "$PWD/docs" "$PWD/prototypes"
+```
+
+One folder opens in a new browser window. Two folders open a comparison in the
+order supplied. macOS receives PairFinder as an alternate folder viewer.
+Choose the app explicitly to keep Finder as your usual handler.
+[Apple’s handler rank documentation](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundledocumenttypes/lshandlerrank)
+
+## Browse and organize
+
 Use **+** in either pane to start a tab at its current location with a fresh
 history. Select a tab to return to its location and independent Back and Forward
 history. Use **×** to close a tab. The curved arrow reopens the last tab or group

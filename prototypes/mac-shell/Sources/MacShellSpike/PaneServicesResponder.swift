@@ -3,20 +3,20 @@ import AppKit
 final class PaneServicesResponder: NSResponder, NSServicesMenuRequestor {
     static let filenames = NSPasteboard.PasteboardType("NSFilenamesPboardType")
     var selection: () -> [URL] = { [] }
-    private weak var attachedView: NSView?
+    private weak var attachedResponder: NSResponder?
 
-    func attach(to view: NSView?) {
-        if attachedView === view, view?.nextResponder === self { return }
+    func attach(to responder: NSResponder?) {
+        if attachedResponder === responder, responder?.nextResponder === self { return }
         detach()
-        guard let view else { return }
-        nextResponder = view.nextResponder
-        view.nextResponder = self
-        attachedView = view
+        guard let responder else { return }
+        nextResponder = responder.nextResponder
+        responder.nextResponder = self
+        attachedResponder = responder
     }
 
     func detach() {
-        if attachedView?.nextResponder === self { attachedView?.nextResponder = nextResponder }
-        attachedView = nil
+        if attachedResponder?.nextResponder === self { attachedResponder?.nextResponder = nextResponder }
+        attachedResponder = nil
         nextResponder = nil
     }
 

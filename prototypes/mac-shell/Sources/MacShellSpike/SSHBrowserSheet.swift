@@ -1,4 +1,5 @@
 import AppKit
+import PaneNavigation
 import Darwin
 import Foundation
 import SwiftUI
@@ -105,9 +106,7 @@ private final class SSHBrowserModel: ObservableObject {
             error = "Can’t prepare the SSH connection."
             return
         }
-        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_SFTP"]
-            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-sftp").path
+        let executable = AdapterLocator.executable("pairfinder-sftp", override: "PAIRFINDER_SFTP")
         worker.executableURL = URL(fileURLWithPath: executable)
         worker.arguments = [alias]
         worker.standardInput = inputPipe

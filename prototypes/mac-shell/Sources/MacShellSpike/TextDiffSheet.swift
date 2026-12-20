@@ -11,9 +11,7 @@ struct TextDiffRequest: Identifiable {
     let rightName: String
 
     static var executable: String {
-        ProcessInfo.processInfo.environment["PAIRFINDER_DIFF"]
-            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-diff").path
+        AdapterLocator.executable("pairfinder-diff", override: "PAIRFINDER_DIFF")
     }
 }
 

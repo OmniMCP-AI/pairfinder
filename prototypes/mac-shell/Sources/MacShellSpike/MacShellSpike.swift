@@ -50,7 +50,7 @@ private final class PaneModel: ObservableObject {
         return path == smbMount.root || path.starts(with: smbMount.root + Data([47])) ? smbMount.host : nil
     }
 
-    init(path: String) { tabState = PaneTabs(navigation: PaneNavigation(path: path)); reload() }
+    init(path: Data) { tabState = PaneTabs(navigation: PaneNavigation(rawPath: path)); reload() }
     func open(_ path: String) { tabState.navigation.open(path); reload() }
     func openSMBMount(_ path: String, host: String) {
         smbMount = (Data(path.utf8), host)
@@ -109,9 +109,7 @@ private final class PaneModel: ObservableObject {
         items = []
         partialRecord = Data()
         selection = []
-        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_LIST"]
-            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-list").path
+        let executable = AdapterLocator.executable("pairfinder-list", override: "PAIRFINDER_LIST")
         waiting = worker.submit(executable: executable, rawPath: navigation.rawPath, onStart: { [weak self] in
             guard let self, self.generation == request else { return }
             self.waiting = false
@@ -161,17 +159,54 @@ private final class PaneModel: ObservableObject {
 
 @main
 struct MacShellSpike: App {
+    @NSApplicationDelegateAdaptor(DesktopFolderOpen.self) private var desktop
     @StateObject private var space = SpaceModel()
 
     var body: some Scene {
-        WindowGroup("PairFinder") {
-            ShellView().environmentObject(space).frame(minWidth: 700, minHeight: 400)
+        WindowGroup("PairFinder", id: "browser", for: DesktopFolderRequest.self) { $request in
+            BrowserScene(desktop: desktop, request: request)
+                .environmentObject(space)
+                .frame(minWidth: 700, minHeight: 400)
         }
+        WindowGroup("Compare Folders", id: "desktop-comparison", for: DesktopFolderRequest.self) { $request in
+            if let request, let right = request.right {
+                DesktopComparisonScene(left: request.left, right: right).environmentObject(space)
+            }
+        }
+        .commandsRemoved()
         Window("Free Space", id: "free-space") { FreeSpaceView(model: space) }
         Window("Tag Collections", id: "tag-collections") { TagCollectionsView() }
         WindowGroup("Disk Usage", for: DiskUsageRequest.self) { $request in
             if let request { DiskUsageWindow(request: request) }
         }
+    }
+}
+
+private struct BrowserScene: View {
+    @Environment(\.openWindow) private var openWindow
+    let desktop: DesktopFolderOpen
+    let request: DesktopFolderRequest?
+
+    var body: some View {
+        ShellView(request: request)
+            .onAppear {
+                let open = openWindow
+                desktop.connect { request in
+                    open(id: request.right == nil ? "browser" : "desktop-comparison", value: request)
+                }
+            }
+    }
+}
+
+private struct DesktopComparisonScene: View {
+    @EnvironmentObject private var space: SpaceModel
+    @StateObject private var overlay = ImageOverlayModel()
+    let left: Data
+    let right: Data
+
+    var body: some View {
+        ComparisonSheet(leftPath: left, rightPath: right, imagePair: nil, recoveryFolder: nil,
+                        refresh: { space.sample() }, imageOverlay: overlay, runOnAppear: true)
     }
 }
 
@@ -184,8 +219,8 @@ private struct ShellView: View {
         let pane: Pane
         let generation: Int
     }
-    @StateObject private var left = PaneModel(path: NSHomeDirectory())
-    @StateObject private var right = PaneModel(path: NSHomeDirectory())
+    @StateObject private var left: PaneModel
+    @StateObject private var right: PaneModel
     @SceneStorage("PairFinder.leftTabs") private var storedLeftTabs: Data?
     @SceneStorage("PairFinder.rightTabs") private var storedRightTabs: Data?
     @SceneStorage("PairFinder.activePane") private var storedActivePane: Pane = .left
@@ -223,6 +258,12 @@ private struct ShellView: View {
     @State private var incomingTransfer: UUID?
     @State private var workspacesOpen = false
     @State private var workspaceToOpen: NamedWorkspace?
+
+    init(request: DesktopFolderRequest?) {
+        let home = Data(NSHomeDirectory().utf8)
+        _left = StateObject(wrappedValue: PaneModel(path: request?.left ?? home))
+        _right = StateObject(wrappedValue: PaneModel(path: request?.right ?? home))
+    }
 
     private var activeModel: PaneModel { lastActive.active == .right ? right : left }
     private var previewPath: Data? { activeModel.selectedItem?.path }
@@ -866,7 +907,9 @@ private struct WindowReader: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             let current = window
-            services.attach(to: current?.contentView)
+            // A controller-owned view forwards updates of nextResponder to its
+            // controller. Insert after the controller to avoid a responder loop.
+            services.attach(to: (current?.contentViewController as NSResponder?) ?? current?.contentView)
             if current != nil {
                 NSApp.registerServicesMenuSendTypes([.fileURL, PaneServicesResponder.filenames], returnTypes: [])
             }

@@ -124,9 +124,7 @@ struct ZIPBrowserSheet: View {
     private func submit<Value: Decodable>(
         _ command: String, options: [String] = [], completion: @escaping (Result<Value, Error>) -> Void
     ) {
-        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_ZIP"]
-            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-zip").path
+        let executable = AdapterLocator.executable("pairfinder-zip", override: "PAIRFINDER_ZIP")
         worker.submit(executable: executable, arguments: [Data(command.utf8), path] + options.map { Data($0.utf8) }) { result in
             completion(Result {
                 let decoder = JSONDecoder()

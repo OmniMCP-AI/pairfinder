@@ -254,9 +254,7 @@ struct ColdStorageSheet: View {
         error = nil
         notice = nil
         isWriting = writing
-        let executable = ProcessInfo.processInfo.environment["PAIRFINDER_ARCHIVE"]
-            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("target/debug/pairfinder-archive").path
+        let executable = AdapterLocator.executable("pairfinder-archive", override: "PAIRFINDER_ARCHIVE")
         worker.submit(executable: executable, arguments: arguments) { result in
             progress = nil
             isWriting = false

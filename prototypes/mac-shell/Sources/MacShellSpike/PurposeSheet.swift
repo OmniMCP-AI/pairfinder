@@ -1,4 +1,5 @@
 import AppKit
+import PaneNavigation
 import SwiftUI
 
 struct PurposeFolder: Identifiable {
@@ -59,7 +60,7 @@ struct PurposeSheet: View {
                     DispatchQueue.main.async { busy = false; purpose = suggestedPurpose ?? ""; source = nil }
                     return
                 }
-                let executable = ProcessInfo.processInfo.environment["PAIRFINDER_PURPOSE"] ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("target/debug/pairfinder-purpose").path
+                let executable = AdapterLocator.executable("pairfinder-purpose", override: "PAIRFINDER_PURPOSE")
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = [data.path, action, folder]
