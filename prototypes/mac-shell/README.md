@@ -682,12 +682,14 @@ levels, with a limit of 5,000 entries and 2 MiB of metadata per listing. The
 upload uses network data and applicable Drive storage and upload quotas.
 
 Each review uses a new copy name containing a random identifier. PairFinder
-stops on an observed collision. Drive permits duplicate names and rclone
+checks the exact name in Drive, including names of Google Docs and shortcuts,
+and stops on an observed collision. Drive permits duplicate names and rclone
 checks the name separately from uploading. A concurrent same-named creation
 can lead to a duplicate or the update of that object. A folder moved during
 upload can receive the file at its new path. PairFinder reports verified
-contents at the reviewed path only when Drive lists one matching object with
-the expected size and SHA-256 and the folder still resolves to the reviewed ID.
+contents when the folder path still resolves to the reviewed ID and Drive lists
+one matching object with the exact name, expected size, SHA-256 and upload marker.
+The marker is stored as a Drive file property.
 Cancellation removes local staging data. A lost connection or cancellation
 after upload starts can leave a Drive object at the reviewed name. Check that
 name in Drive before retrying. PairFinder offers no remote undo or resume.
