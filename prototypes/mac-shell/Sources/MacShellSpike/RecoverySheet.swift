@@ -64,7 +64,7 @@ struct RecoveryFolderChoice: Codable {
 
 struct RecoverySheet: View {
     let selectedItems: [Data]
-    let paneDirectory: Data
+    let startingDirectory: () -> URL?
     @Binding var root: Data?
     let onFileChange: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -291,17 +291,6 @@ struct RecoverySheet: View {
             ?? "[non-UTF-8 path \(path.map { String(format: "%02x", $0) }.joined())]"
     }
 
-    static func startingDirectoryURL(for path: Data) -> URL? {
-        guard path.first == 47, !path.contains(0) else { return nil }
-        let bytes = path.map(CChar.init(bitPattern:)) + [0]
-        return bytes.withUnsafeBufferPointer { buffer in
-            guard let pointer = buffer.baseAddress else { return nil }
-            var info = stat()
-            guard stat(pointer, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
-            return URL(fileURLWithFileSystemRepresentation: pointer, isDirectory: true, relativeTo: nil)
-        }
-    }
-
     private func chooseRoot() {
         let panel = NSOpenPanel()
         panel.title = "Choose a private Recovery folder"
@@ -310,7 +299,7 @@ struct RecoverySheet: View {
         panel.canChooseFiles = false
         panel.canCreateDirectories = false
         panel.resolvesAliases = false
-        if let directory = Self.startingDirectoryURL(for: paneDirectory) {
+        if let directory = startingDirectory() {
             panel.directoryURL = directory
         }
         panel.begin { response in
