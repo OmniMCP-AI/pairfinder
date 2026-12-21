@@ -368,6 +368,14 @@ records where the file was restored.
 Undo of a Review tag keeps other tags added later and keeps the Review tag if
 you changed its color. Set `PAIRFINDER_CLEANING` to use a custom review adapter path.
 
+The packaged macOS app was interrupted after native approval of 91 moves in a
+disposable fixture. After relaunch, History showed four completed steps (one
+folder and three moves), one interrupted move, and 87 unattempted moves.
+**Undo Completed Steps…** restored two originals byte for byte and preserved a
+later edit at the third file's moved path, along with its containing folder.
+The interrupted move stayed at its source and remained marked for inspection.
+The unattempted files and a deselected signed record stayed in place.
+
 After reviewing or refining the draft grouping, choose **Export Skill…**.
 In **Spring Cleaning Preferences…**, turn on **Suggest saving recurring
 reviews as skills** to get an inline **Save as Skill…** offer after the same
