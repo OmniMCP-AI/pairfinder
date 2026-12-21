@@ -42,7 +42,10 @@ if "$with_drive_create"; then
         export GOTOOLCHAIN=local GOWORK=off GOFLAGS='' CGO_ENABLED=0 GOOS=darwin
         GOARCH="$(go env GOHOSTARCH)"
         export GOARCH
-        go build -mod=readonly -o "$contents/Resources/Helpers/pairfinder-drive-create" .
+        drive_helper="$contents/Resources/Helpers/pairfinder-drive-create"
+        go build -mod=readonly -o "$drive_helper" .
+        bash "$shell_root/copy-drive-create-notices.sh" "$drive_helper" \
+            "$contents/Resources/Go-Drive-Create" "$scratch"
     )
     test -x "$contents/Resources/Helpers/pairfinder-drive-create"
 fi
