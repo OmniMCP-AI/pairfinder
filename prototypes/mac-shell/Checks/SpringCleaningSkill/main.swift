@@ -72,9 +72,13 @@ func runFixture() throws {
         return
     }
     try check(imported == portable, "The chosen name and draft grouping did not round-trip.")
+    let terms = "Synthetic license terms for the portable skill."
+    try Data(terms.utf8).write(to: package.appendingPathComponent("LICENSE.txt"))
     let portableReview = try SkillImport.inspect(from: document)
     try check(try portableReview.compatibility.get() == imported,
               "An exact PairFinder export should also qualify for a reviewed menu item.")
+    try check(portableReview.licenses.contains { $0.filename == "LICENSE.txt" && $0.text == terms },
+              "Reviewing an exact PairFinder export should retain its adjacent license evidence.")
     var portableLibrary = ReviewedSkills()
     do {
         try portableLibrary.enable(portableReview, replacing: nil, sample: nil)

@@ -55,7 +55,7 @@ struct SkillReviewSheet: View {
                         LabeledContent("Tool", value: "pairfinder-cleaning")
                         LabeledContent("Access", value: "Read-only folder metadata")
                     } else {
-                        Text("Declarations in SKILL.md and the terms in adjacent license files are unverified.")
+                        Text("Declarations in SKILL.md are unverified.")
                             .foregroundStyle(.secondary)
                         if !review.hasFrontMatter {
                             Text("No delimited frontmatter was found. Inspect the SKILL.md text below.")
@@ -71,18 +71,20 @@ struct SkillReviewSheet: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        Divider()
-                        if review.licenses.isEmpty {
-                            Text("No adjacent license file found").foregroundStyle(.secondary)
-                        }
-                        ForEach(review.licenses, id: \.filename) { license in
-                            DisclosureGroup(license.filename) {
-                                if let text = license.text {
-                                    plainText(text)
-                                } else {
-                                    Text("Unavailable. Expected a regular UTF-8 file of 64 KB or less.")
-                                        .foregroundStyle(.secondary)
-                                }
+                    }
+                    Divider()
+                    if review.licenses.isEmpty {
+                        Text("No adjacent license file found").foregroundStyle(.secondary)
+                    } else {
+                        Text("Terms in adjacent license files are unverified.").foregroundStyle(.secondary)
+                    }
+                    ForEach(review.licenses, id: \.filename) { license in
+                        DisclosureGroup(license.filename) {
+                            if let text = license.text {
+                                plainText(text)
+                            } else {
+                                Text("Unavailable. Expected a regular UTF-8 file of 64 KB or less.")
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }
