@@ -112,10 +112,20 @@ for byte with the files in the build sysroot's `share/doc/rust/`. Review the not
 set when the toolchain changes.
 [Rust copyright notices](https://github.com/rust-lang/rust/blob/main/COPYRIGHT)
 
-The Rust 1.98 Apple Silicon helpers also linked `compiler_builtins`. Review
-`library/compiler-builtins/LICENSE.txt` at the recorded Rust commit for
-component-specific attributions, including the compiler-rt copyright notice.
+The Rust 1.98 Apple Silicon helpers also linked `compiler_builtins`. When the
+build sysroot contains `rust-src`, the packager copies `LICENSE.txt` and
+`libm/LICENSE.txt` from `lib/rustlib/src/rust/library/compiler-builtins/` into
+`Contents/Resources/Rust-Standard-Library/compiler-builtins/`. These files
+include the compiler-rt and libm attributions. A local build warns and continues
+if the pair is unavailable.
+
+For distribution, install `rust-src` for the build toolchain before packaging
+with `rustup component add rust-src --toolchain <build-toolchain>`. For toolchains
+without that component, place the same two files from `library/compiler-builtins/`
+at the recorded Rust commit into the bundle before signing. Compare both bundle
+files byte for byte with the matching Rust sources.
 [Rust 1.98 compiler-builtins license](https://github.com/rust-lang/rust/blob/1.98.0/library/compiler-builtins/LICENSE.txt)
+· [Rust 1.98 libm license](https://github.com/rust-lang/rust/blob/1.98.0/library/compiler-builtins/libm/LICENSE.txt)
 
 Issue 2 tracks the Apple SDK terms raised by the pinned objc2 sources and the
 project license decision.
