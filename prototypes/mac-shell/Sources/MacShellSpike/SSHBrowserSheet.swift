@@ -400,6 +400,7 @@ struct SSHBrowserSheet: View {
     @State private var terminalTarget: ContextualTerminal.Remote?
     @State private var terminalOpening = false
     @State private var terminalError: String?
+    @State private var terminalNotice: String?
 
     init(localFolder: Data, recoveryFolder: Data?, sendRequest: SSHSendRequest? = nil, onFileChange: @escaping () -> Void) {
         self.localFolder = localFolder
@@ -448,6 +449,9 @@ struct SSHBrowserSheet: View {
             }
             if let terminalError {
                 Text(terminalError).foregroundStyle(.red).textSelection(.enabled)
+            }
+            if let terminalNotice {
+                Text(terminalNotice).foregroundStyle(.secondary)
             }
             if let preview = browser.downloadPreview, let host = browser.host {
                 VStack(alignment: .leading, spacing: 8) {
@@ -549,6 +553,7 @@ struct SSHBrowserSheet: View {
         .onChange(of: browser.host) { _ in
             terminalTarget = nil
             terminalError = nil
+            terminalNotice = nil
         }
         .onChange(of: browser.completedUploads) { _ in
             if sendRequest != nil { nextFile += 1 }
@@ -586,6 +591,7 @@ struct SSHBrowserSheet: View {
     private func reviewTerminal(host: String, directory: [UInt8]) {
         terminalOpening = true
         terminalError = nil
+        terminalNotice = nil
         Task {
             defer { terminalOpening = false }
             do {
@@ -610,8 +616,12 @@ struct SSHBrowserSheet: View {
         terminalOpening = true
         Task {
             defer { terminalOpening = false }
-            do { try await ContextualTerminal.open(remote: target) }
-            catch { terminalError = error.localizedDescription }
+            do {
+                try await ContextualTerminal.open(remote: target)
+                terminalNotice = "Terminal started the SSH handoff. Check Terminal for the connection result."
+            } catch {
+                terminalError = error.localizedDescription
+            }
         }
     }
 
