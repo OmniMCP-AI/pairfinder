@@ -39,7 +39,7 @@ jobs:
         run: |
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List
           ./prototypes/windows-shell/CheckShellHandoff.ps1 -Stage context-verb
-      - name: Check that Windows Send To selects a file in PairFinder
+      - name: Check direct Windows launch and Send To file selection
         if: ${{ !cancelled() && steps.windows-shell.outcome == 'success' }}
         timeout-minutes: 2
         run: |
