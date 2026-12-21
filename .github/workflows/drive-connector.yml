@@ -1,0 +1,39 @@
+name: Drive connector
+
+on:
+  push:
+    paths:
+      - 'connectors/drive-create/**'
+      - '.github/workflows/drive-connector.yml'
+  pull_request:
+    paths:
+      - 'connectors/drive-create/**'
+      - '.github/workflows/drive-connector.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  drive-create:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GOTOOLCHAIN: local
+    defaults:
+      run:
+        working-directory: connectors/drive-create
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: connectors/drive-create/go.mod
+          cache-dependency-path: connectors/drive-create/go.sum
+      - name: Check create-only uploads against loopback Drive
+        run: go test -mod=readonly -count=1 -v ./...
+      - name: Build the standalone helper
+        run: |
+          build_dir="$(mktemp -d)"
+          trap 'find "$build_dir" -depth -delete' EXIT
+          go build -mod=readonly -o "$build_dir/pairfinder-drive-create" .
