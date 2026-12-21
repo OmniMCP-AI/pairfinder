@@ -8,6 +8,9 @@ use std::{
     os::unix::net::UnixStream,
     path::Path,
     process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
 
 #[test]
@@ -249,6 +252,60 @@ fn cancelling_a_folder_copy_preserves_completed_batch_steps() -> io::Result<()> 
         entries[0]["batch"],
         serde_json::json!({"id": batch, "step": 0})
     );
+    Ok(())
+}
+
+#[test]
+fn cancelling_a_batch_copy_does_not_wait_for_the_journal_lock() -> io::Result<()> {
+    use pairfinder_core::operation_journal::OperationJournal;
+
+    let tree = tempfile::tempdir()?;
+    let root = tree.path().canonicalize()?;
+    fs::write(root.join("source"), b"source data")?;
+    let journal = OperationJournal::open(&root.join("history"))?;
+    let (reader, mut writer) = UnixStream::pair()?;
+
+    let outcome = thread::scope(|scope| {
+        let (send, receive) = mpsc::channel();
+        let directory = &root;
+        scope.spawn(move || {
+            let result = Command::new(env!("CARGO_BIN_EXE_pairfinder-fileops"))
+                .current_dir(directory)
+                .args([
+                    "--journal",
+                    "history",
+                    "--batch",
+                    "manual-copy",
+                    "1",
+                    "copy",
+                    "--cancel-stdin",
+                    "--skip",
+                    "source",
+                    "destination",
+                ])
+                .stdin(OwnedFd::from(reader))
+                .output();
+            let _ = send.send(result);
+        });
+        let before_cancel = receive.recv_timeout(Duration::from_millis(100));
+        let signal = writer.write_all(&[1]);
+        let outcome = receive.recv_timeout(Duration::from_secs(3));
+        // Release the lock even when cancellation failed so the child can exit.
+        drop(journal);
+        assert!(matches!(
+            before_cancel,
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        signal?;
+        outcome.expect("copy still blocked after cancellation")
+    })?;
+
+    assert!(outcome.status.success(), "{:?}", outcome.stderr);
+    let result: serde_json::Value = serde_json::from_slice(&outcome.stdout)?;
+    assert_eq!(result["status"], "cancelled");
+    assert_eq!(fs::read(root.join("source"))?, b"source data");
+    assert!(!root.join("destination").exists());
+    assert_eq!(journal_command(&root, &["history"])?.stdout, b"[]\n");
     Ok(())
 }
 

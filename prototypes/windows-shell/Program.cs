@@ -15,15 +15,24 @@ internal static class Program
             ApplicationConfiguration.Initialize();
             return WindowSmokeCheck.Run(new DesktopActions(Path.GetFullPath(worker)), Path.GetFullPath(fixture), stage);
         }
-        bool selectFile = args is [_, "--select", _];
-        if ((!selectFile && args.Length != 1) || !File.Exists(args[0]))
+        string adjacentWorker = Path.Combine(AppContext.BaseDirectory, "pairfinder-list.exe");
+        (string? Worker, string? File) launch = args switch
         {
-            Console.Error.WriteLine("Usage: PairFinder.Windows.exe <pairfinder-list.exe path> [--select <one local file>]");
+            [] => (adjacentWorker, null),
+            ["--select", var file] => (adjacentWorker, file),
+            [var path] => (path, null),
+            [var path, "--select", var file] => (path, file),
+            _ => (null, null)
+        };
+        if (!File.Exists(launch.Worker))
+        {
+            Console.Error.WriteLine("Keep pairfinder-list.exe beside PairFinder.Windows.exe or pass its path explicitly.");
+            Console.Error.WriteLine("Usage: PairFinder.Windows.exe [pairfinder-list.exe path] [--select <one local file>]");
             return 1;
         }
         ApplicationConfiguration.Initialize();
-        var desktop = new DesktopActions(Path.GetFullPath(args[0]));
-        Application.Run(new BrowserWindow(desktop, RecoveryStore.ForCurrentUser(), selectFile ? args[2] : null));
+        var desktop = new DesktopActions(Path.GetFullPath(launch.Worker));
+        Application.Run(new BrowserWindow(desktop, RecoveryStore.ForCurrentUser(), launch.File));
         return 0;
     }
 }

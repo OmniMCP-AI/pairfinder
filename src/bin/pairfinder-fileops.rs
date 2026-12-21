@@ -19,6 +19,8 @@ mod local_destination;
 
 use local_destination::mutable_path;
 use std::env;
+#[cfg(unix)]
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -41,7 +43,8 @@ pairfinder-fileops --protect-journal DIR COMMAND ...
 
 On Unix, use copy --cancel-stdin --skip|--keep-both SOURCE DESTINATION
 with a dedicated stdin pipe. Writing a byte or closing the pipe requests
-cancellation for file and folder copies until publication begins.
+cancellation for file and folder copies until publication begins, including
+while waiting for the journal lock.
 Use copy --progress [--cancel-stdin] --skip|--keep-both SOURCE DESTINATION
 to stream staged byte counts for regular files as JSON lines before the outcome.
 
@@ -75,18 +78,36 @@ fn run() -> io::Result<()> {
     if let [flag, path, command @ ..] = args.as_slice() {
         if flag == "--journal" {
             let path = mutable_path(Path::new(path))?;
-            let journal = OperationJournal::open(&path)?;
-            if let [batch, id, step, command @ ..] = command {
-                if batch == "--batch" {
+            let (batch_step, command) = match command {
+                [batch, id, step, command @ ..] if batch == "--batch" => {
                     let invalid = || io::Error::other("invalid manual batch ID or step");
                     let id = id.to_str().ok_or_else(invalid)?;
                     let step = step
                         .to_str()
                         .and_then(|step| step.parse().ok())
                         .ok_or_else(invalid)?;
-                    let journal = journal.with_batch_step(id, step)?;
-                    return operation(command, Some(JournalMode::Record(&journal)));
+                    (Some((id, step)), command)
                 }
+                _ => (None, command),
+            };
+            let cancellable_destination = command.split_first().and_then(|(action, tail)| {
+                let (tail, _, cancellable) = copy_options(action, tail);
+                tail.last().filter(|_| cancellable)
+            });
+            let journal = if let Some(destination) = cancellable_destination {
+                match OperationJournal::open_with_cancellation(
+                    &path,
+                    Some(&cancel_stdin::requested),
+                ) {
+                    Ok(journal) => journal,
+                    Err(error) => return write_copy(Err(error), PathBuf::from(destination)),
+                }
+            } else {
+                OperationJournal::open(&path)?
+            };
+            if let Some((id, step)) = batch_step {
+                let journal = journal.with_batch_step(id, step)?;
+                return operation(command, Some(JournalMode::Record(&journal)));
             }
             return journal_operation(command, &journal);
         }
@@ -247,6 +268,22 @@ fn journal_operation(args: &[std::ffi::OsString], journal: &OperationJournal) ->
     }
 }
 
+#[cfg(unix)]
+fn copy_options<'a>(action: &OsStr, mut tail: &'a [OsString]) -> (&'a [OsString], bool, bool) {
+    if action != "copy" {
+        return (tail, false, false);
+    }
+    let progress = tail.first().is_some_and(|arg| arg == "--progress");
+    if progress {
+        tail = &tail[1..];
+    }
+    let cancel_stdin = tail.first().is_some_and(|arg| arg == "--cancel-stdin");
+    if cancel_stdin {
+        tail = &tail[1..];
+    }
+    (tail, progress, cancel_stdin)
+}
+
 fn operation(
     args: &[std::ffi::OsString],
     #[cfg(any(target_os = "macos", target_os = "linux"))] journal: Option<JournalMode<'_>>,
@@ -265,22 +302,9 @@ fn operation(
         return writeln!(io::stdout(), "{}", serde_json::to_string(&token)?);
     }
     #[cfg(unix)]
-    let (tail, report_progress, cancelled): (_, _, Option<&dyn Fn() -> bool>) = {
-        let mut tail = tail;
-        let report_progress =
-            action == "copy" && tail.first().is_some_and(|arg| arg == "--progress");
-        if report_progress {
-            tail = &tail[1..];
-        }
-        let cancelled: Option<&dyn Fn() -> bool> =
-            if action == "copy" && tail.first().is_some_and(|arg| arg == "--cancel-stdin") {
-                tail = &tail[1..];
-                Some(&cancel_stdin::requested)
-            } else {
-                None
-            };
-        (tail, report_progress, cancelled)
-    };
+    let (tail, report_progress, cancel_stdin) = copy_options(action, tail);
+    #[cfg(unix)]
+    let cancelled = cancel_stdin.then_some(&cancel_stdin::requested as &dyn Fn() -> bool);
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let (tail, review) = match tail {
         [flag, review, tail @ ..] if action == "copy" && flag == "--reviewed" => {

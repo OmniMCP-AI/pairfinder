@@ -46,7 +46,7 @@ namespace PairFinder
         private static extern IntPtr SendText(IntPtr window, uint message, IntPtr argument, StringBuilder buffer,
             uint flags, uint timeout, out IntPtr result);
 
-        public static bool HasSelection(IntPtr window, string folder, string fileName)
+        public static bool ShowsFolder(IntPtr window, string folder, string fileName)
         {
             var addresses = new List<IntPtr>();
             var lists = new List<IntPtr>();
@@ -59,6 +59,12 @@ namespace PairFinder
                 if (name.Contains(".LISTBOX.", StringComparison.OrdinalIgnoreCase)) lists.Add(child);
                 return true;
             }, IntPtr.Zero);
+
+            if (string.IsNullOrEmpty(fileName))
+            {
+                return addresses.Count == 2 && addresses.TrueForAll(address =>
+                    MatchesText(address, GetText, new IntPtr(folder.Length + 2), folder));
+            }
 
             foreach (IntPtr list in lists)
             {
@@ -97,7 +103,7 @@ $tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTemp
 $fixture = Join-Path $tempRoot "pairfinder-send-to-$id"
 $appFolder = Join-Path $fixture 'app files'
 $fixtureApp = Join-Path $appFolder ([IO.Path]::GetFileName($appPath))
-$fixtureWorker = Join-Path $appFolder ([IO.Path]::GetFileName($workerPath))
+$fixtureWorker = Join-Path $appFolder 'pairfinder-list.exe'
 $folder = Join-Path $fixture 'selected files'
 $source = Join-Path $folder "caf$([char]0x00e9) notes [1].txt"
 $sibling = Join-Path $folder 'another file.txt'
@@ -122,11 +128,29 @@ try {
     [IO.File]::WriteAllText($source, $content)
     [IO.File]::WriteAllText($sibling, $otherContent)
 
+    $launch = Start-Process -FilePath $fixtureApp -WorkingDirectory $folder -PassThru -NoNewWindow
+    try {
+        Write-Output "Started PairFinder process $($launch.Id) with no arguments from a different working directory."
+        $profile = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+        $deadline = [Diagnostics.Stopwatch]::StartNew()
+        $showedPanes = $false
+        while (!$showedPanes -and !$launch.HasExited -and $deadline.Elapsed.TotalSeconds -lt 15) {
+            $launch.Refresh()
+            $handle = $launch.MainWindowHandle
+            $showedPanes = $handle -ne [IntPtr]::Zero -and [PairFinder.SendToWindow]::ShowsFolder($handle, $profile, '')
+            if (!$showedPanes) { Start-Sleep -Milliseconds 100 }
+        }
+        if (!$showedPanes) { throw 'Launching PairFinder without arguments did not open both panes.' }
+        Write-Output 'Launching PairFinder without arguments opened both panes using the adjacent listing worker.'
+    } finally {
+        $launch.Dispose()
+    }
+
     $wsh = New-Object -ComObject WScript.Shell
     $shortcut = $wsh.CreateShortcut($stagedShortcut)
     $shortcut.TargetPath = $fixtureApp
-    $shortcut.Arguments = '"{0}" --select' -f $fixtureWorker
-    $shortcut.WorkingDirectory = $appFolder
+    $shortcut.Arguments = '--select'
+    $shortcut.WorkingDirectory = $folder
     $shortcut.Save()
     # The two-argument move will refuse to replace an existing Send To entry.
     [IO.File]::Move($stagedShortcut, $installedShortcut)
@@ -157,7 +181,7 @@ try {
             try {
                 $handle = $window.MainWindowHandle
                 if ($handle -ne [IntPtr]::Zero -and
-                    [PairFinder.SendToWindow]::HasSelection($handle, $folder, [IO.Path]::GetFileName($source))) {
+                    [PairFinder.SendToWindow]::ShowsFolder($handle, $folder, [IO.Path]::GetFileName($source))) {
                     $selectedBy = $window.Id
                 }
             } finally {
