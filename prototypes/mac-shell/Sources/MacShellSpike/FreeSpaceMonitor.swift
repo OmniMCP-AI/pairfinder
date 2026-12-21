@@ -372,7 +372,7 @@ struct FreeSpaceView: View {
                         .disabled(choosingFolder)
                     Button("Dismiss Suggestion") {
                         var history = reviewHistory
-                        history.dismiss(review.source)
+                        history.dismiss(review.source, on: review.volume)
                         saveReviewHistory(history)
                     }
                 }

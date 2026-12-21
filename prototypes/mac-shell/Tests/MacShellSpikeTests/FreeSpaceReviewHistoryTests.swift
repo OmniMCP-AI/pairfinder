@@ -14,8 +14,8 @@ final class FreeSpaceReviewHistoryTests: XCTestCase {
         XCTAssertEqual(history.suggestion(on: "startup"), startupReview)
         XCTAssertEqual(history.suggestion(on: "archive"), archiveReview)
 
-        history.dismiss(startupReview)
-        history.dismiss(archiveReview)
+        history.dismiss(startupReview, on: "startup")
+        history.dismiss(archiveReview, on: "archive")
         var relaunched = FreeSpaceReviewHistory(stored: try JSONEncoder().encode(history), legacyDismissal: "")
         XCTAssertNil(relaunched.suggestion(on: "startup"))
         XCTAssertNil(relaunched.suggestion(on: "archive"))
@@ -38,6 +38,25 @@ final class FreeSpaceReviewHistoryTests: XCTestCase {
         let relaunched = FreeSpaceReviewHistory(stored: try JSONEncoder().encode(dismissed), legacyDismissal: "")
         XCTAssertNil(relaunched.suggestion(on: "startup"))
         XCTAssertEqual(relaunched.suggestion(on: "archive"), archive)
+    }
+
+    func testDismissalAppliesOnlyToTheReviewedFolderIdentityAndVolume() throws {
+        let original = try approvedFixture("Downloads")
+        var history = FreeSpaceReviewHistory(stored: Data(), legacyDismissal: "")
+        history.record(original, on: "startup")
+        history.record(original, on: "archive")
+        history.dismiss(original, on: "startup")
+        let relaunched = FreeSpaceReviewHistory(stored: try JSONEncoder().encode(history), legacyDismissal: "")
+        XCTAssertNil(relaunched.suggestion(on: "startup"))
+        XCTAssertEqual(relaunched.suggestion(on: "archive"), original)
+
+        let folder = URL(fileURLWithPath: original.path, isDirectory: true)
+        let files = FileManager.default
+        try files.moveItem(at: folder, to: folder.deletingLastPathComponent().appendingPathComponent("Previous"))
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        let replacement = try TagCollectionSource.approve(folder)
+        history.record(replacement, on: "startup")
+        XCTAssertEqual(history.suggestion(on: "startup"), replacement)
     }
 
     private func approvedFixture(_ name: String) throws -> TagCollectionSource {

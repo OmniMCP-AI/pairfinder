@@ -54,9 +54,9 @@ Enable **Remember the last review on each volume** to see a previously reviewed 
 a warning. The monitor remembers the most recent completed review launched from its window for
 each volume. It checks that the folder remains accessible, has the same identity and is still
 on the warned volume. A missing or replaced folder leaves the generic **Review a Folder** action
-available. **Dismiss Suggestion** persists across relaunch. Review always asks you to choose a
-folder and uses that selection for the scan. Turn the setting off or clear history to forget
-these suggestions and dismissals.
+available. **Dismiss Suggestion** persists for that folder and volume across relaunch. Review
+always asks you to choose a folder and uses that selection for the scan. Turn the setting off or
+clear history to forget these suggestions and dismissals.
 
 Open **Cleanup Advice** from the Spring Cleaning preview launched by **Review a Folder** or
 **Review Folder Growth**. A completed Disk Usage comparison shows the folder's measured growth
