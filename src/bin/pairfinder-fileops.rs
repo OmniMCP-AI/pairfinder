@@ -36,7 +36,7 @@ pairfinder-fileops --protect-journal DIR capture-rename-sources SOURCE ...
 pairfinder-fileops --protect-journal DIR review-rename SOURCE DESTINATION ORIGINAL
 pairfinder-fileops --journal DIR rename-reviewed SOURCE DESTINATION REVIEW
 pairfinder-fileops --journal DIR history
-pairfinder-fileops --journal DIR undo ID [RECOVERY]
+pairfinder-fileops --journal DIR undo ID [[--root-identity IDENTITY_JSON] RECOVERY]
 pairfinder-fileops --protect-journal DIR COMMAND ...
 
 On Unix, use copy --cancel-stdin --skip|--keep-both SOURCE DESTINATION
@@ -138,14 +138,14 @@ fn protected_operation(args: &[std::ffi::OsString], journal: &Path) -> io::Resul
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn journal_operation(args: &[std::ffi::OsString], journal: &OperationJournal) -> io::Result<()> {
+    use pairfinder_core::recovery::{Recovery, RecoveryIdentity};
     use serde_json::json;
     let recovery_path = |root: &std::ffi::OsStr| {
         let root = mutable_path(Path::new(root))?;
         journal.protect(&root)?;
         Ok::<_, io::Error>(root)
     };
-    let open_recovery =
-        |root: &std::ffi::OsStr| pairfinder_core::recovery::Recovery::open(recovery_path(root)?);
+    let open_recovery = |root: &std::ffi::OsStr| Recovery::open(recovery_path(root)?);
     match args {
         [action, source, destination, review] if action == "rename-reviewed" => {
             let source = mutable_path(Path::new(source))?;
@@ -160,7 +160,7 @@ fn journal_operation(args: &[std::ffi::OsString], journal: &OperationJournal) ->
         }
         [action, root, source, destination] if action == "review-replace" => {
             let recovery_path = recovery_path(root)?;
-            let recovery = pairfinder_core::recovery::Recovery::open(&recovery_path)?;
+            let recovery = Recovery::open(&recovery_path)?;
             let source = mutable_path(Path::new(source))?;
             let destination = mutable_path(Path::new(destination))?;
             let review = journal.review_replacement(&source, &destination, &recovery)?;
@@ -207,7 +207,7 @@ fn journal_operation(args: &[std::ffi::OsString], journal: &OperationJournal) ->
                 .collect();
             writeln!(io::stdout(), "{}", json!(items))
         }
-        [action, id, recovery @ ..] if action == "undo" && recovery.len() <= 1 => {
+        [action, id, recovery @ ..] if action == "undo" => {
             let id = id
                 .to_str()
                 .ok_or_else(|| io::Error::other("invalid operation ID"))?;
@@ -219,12 +219,27 @@ fn journal_operation(args: &[std::ffi::OsString], journal: &OperationJournal) ->
                     "recorded path now resolves to a different location",
                 ))
             };
-            let path = match recovery {
-                [root] => {
+            let recovery = match recovery {
+                [] => None,
+                [root] => Some(open_recovery(root)?),
+                [flag, identity, root] if flag == "--root-identity" => {
+                    let identity =
+                        serde_json::from_slice::<RecoveryIdentity>(identity.as_encoded_bytes())
+                            .map_err(|_| {
+                                io::Error::new(
+                                    io::ErrorKind::InvalidInput,
+                                    "invalid Recovery folder identity",
+                                )
+                            })?;
                     let recovery = open_recovery(root)?;
-                    journal.undo_with_recovery(id, &recovery, authorize)?
+                    recovery.verify_identity(&identity)?;
+                    Some(recovery)
                 }
-                _ => journal.undo(id, authorize)?,
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
+            };
+            let path = match recovery {
+                Some(recovery) => journal.undo_with_recovery(id, &recovery, authorize)?,
+                None => journal.undo(id, authorize)?,
             };
             write_outcome("undone", path)
         }

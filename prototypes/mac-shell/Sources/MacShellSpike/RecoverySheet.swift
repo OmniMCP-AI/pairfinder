@@ -221,7 +221,9 @@ struct RecoverySheet: View {
         .sheet(isPresented: $historyOpen, onDismiss: {
             load()
         }) {
-            ManualChangeHistorySheet(recoveryRoot: records == nil ? nil : folderPath, onFileChange: onFileChange)
+            ManualChangeHistorySheet(recoveryRoot: nil,
+                                     verifiedRecoveryFolder: records == nil ? nil : folderChoice,
+                                     onFileChange: onFileChange)
         }
         .onAppear {
             visible = true
