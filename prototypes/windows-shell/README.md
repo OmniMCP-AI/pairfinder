@@ -52,6 +52,8 @@ The interactive checks cover physical keyboard and mouse input, drag and drop be
 
 ## Interactive conformance for [PF-805](https://github.com/OmniMCP-AI/pairfinder/issues/38)
 
+On a disposable GitHub-hosted Windows Server 2025 Datacenter runner (build 26100, interactive session 2), OS input opened both fixture folders and navigated a subfolder with Enter. Ctrl+C and Ctrl+V copied the Unicode fixture file between panes. Native drag and drop copied files between panes and in both directions with a separate WinForms fixture process, preserving the source files and their contents. Delete moved the fixture file to private Recovery, and a fresh PairFinder process restored it. The check stopped the fixture processes and removed the temporary files. Explorer selection, visual menus, and file drag and drop with Explorer still need verification. [Hosted Windows gesture probe](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50749230357/job/156602067423)
+
 Record the Windows edition, version and build, for example with
 `Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber`.
 
