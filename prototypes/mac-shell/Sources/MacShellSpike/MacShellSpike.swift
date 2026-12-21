@@ -1315,7 +1315,7 @@ private struct ShellView: View {
             })
         }
         menu.addAction("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting(selected.map(\.fileURL)) }
-        if browserPreferences.showsShare {
+        if browserPreferences.showsShare, selected.allSatisfy(\.supportsFileHandoff) {
             menu.addAction("Share…") { share(selected.map(\.fileURL)) }
         }
         menu.addAction("Copy") { copy(selected, from: model) }

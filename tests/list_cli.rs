@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::process::Command;
 
@@ -26,18 +27,23 @@ fn adapter_preserves_non_utf8_path_bytes() -> std::io::Result<()> {
 }
 
 #[test]
-fn adapter_keeps_folder_types_and_reports_unavailable_link_targets() -> std::io::Result<()> {
+fn adapter_distinguishes_files_and_folders_from_unsupported_entries() -> std::io::Result<()> {
     let tree = tempfile::tempdir()?;
     let dangling = tree.path().join("dangling");
     let available = tree.path().join("available");
     let linked_directory = tree.path().join("linked-directory");
     let file = tree.path().join("regular-file");
     let linked_file = tree.path().join("linked-file");
+    let pipe = tree.path().join("named-pipe");
     std::os::unix::fs::symlink("missing", &dangling)?;
     std::fs::create_dir(&available)?;
     std::os::unix::fs::symlink("available", &linked_directory)?;
     std::fs::write(&file, b"")?;
     std::os::unix::fs::symlink("regular-file", &linked_file)?;
+    let pipe_path = CString::new(pipe.as_os_str().as_bytes())?;
+    if unsafe { libc::mkfifo(pipe_path.as_ptr(), 0o600) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
     let output = Command::new(env!("CARGO_BIN_EXE_pairfinder-list"))
         .arg(tree.path())
         .output()?;
@@ -50,9 +56,10 @@ fn adapter_keeps_folder_types_and_reports_unavailable_link_targets() -> std::io:
     let expected = [
         (b'd', available),
         (b'd', linked_directory),
-        (b'f', dangling),
         (b'f', linked_file),
         (b'f', file),
+        (b'u', dangling),
+        (b'u', pipe),
     ]
     .map(|(kind, path)| {
         let mut record = vec![kind];

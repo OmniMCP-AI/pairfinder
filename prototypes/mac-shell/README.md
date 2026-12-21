@@ -42,6 +42,13 @@ the native context menu selected that file in Finder. **Open With…** listed a
 compatible handler, and Escape closed the review without opening the file or
 changing its default handler.
 
+On the same Mac, a separate packaged build opened the native **Share…** picker
+for a disposable text file and displayed AirDrop, Messages, and Notes. Escape
+dismissed the picker without choosing a destination. The file contents,
+clipboard, and default file and folder handlers were unchanged. The file menu
+omitted Share and file Services for a named pipe, a broken symlink, and a
+selection containing both the text file and the named pipe.
+
 The row exposed no accessibility actions and rejected `AXShowMenu`. The
 check opened its context menu with a pointer click and invoked the menu items
 through accessibility. VoiceOver announcements and input-method composition

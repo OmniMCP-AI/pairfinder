@@ -1,11 +1,19 @@
 import Foundation
 
 public struct ListingRow: Identifiable, Hashable, Sendable {
+    enum Kind: UInt8, Sendable {
+        case directory = 100 // d
+        case file = 102 // f
+        case unsupported = 117 // u
+    }
+
     public let id: String
     public let path: Data
-    public let directory: Bool
+    let kind: Kind
     public let name: String
     public let rawName: Data
+    public var directory: Bool { kind == .directory }
+    public var supportsFileHandoff: Bool { kind != .unsupported }
 }
 
 struct ListingDecoder {
@@ -22,7 +30,8 @@ struct ListingDecoder {
             } ?? path
             let name = String(data: nameBytes, encoding: .utf8)
                 ?? "[non-UTF-8 name: \(nameBytes.map { String(format: "%02x", $0) }.joined())]"
-            return ListingRow(id: path.base64EncodedString(), path: path, directory: record.first == 100,
+            let kind = record.first.flatMap { ListingRow.Kind(rawValue: $0) } ?? .unsupported
+            return ListingRow(id: path.base64EncodedString(), path: path, kind: kind,
                               name: name, rawName: nameBytes)
         }
         partialRecord.removeSubrange(...end)
