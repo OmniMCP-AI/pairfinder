@@ -1676,6 +1676,30 @@ scrolled at 0.659–0.671 s. Two further diagnostic runs with macOS `sample`
 showed the main thread in SwiftUI and AppKit initial window construction
 during startup. The first-launch scroll miss remains open in #10.
 
+On 2026-12-21, commit `5237565bad5b2a95be3701980e445f6cad075912` ran on an
+Apple M4 Mac mini with 24 GiB RAM, macOS 27.2.1 (26B131), Swift 6.4, and an
+internal APFS SSD. The release build used Rust 1.98.0 and supplied its bundled
+LLVM library path to Cargo so debug-info stripping completed. Seven fresh app
+processes with separate temporary homes opened the same newly populated,
+cache-warm directory of 100,000 empty files. System caches were left intact.
+
+| Trials | First accessible window | First visible file | Scroll confirmed | All 100,000 rows |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1.321008 s | 1.384109 s | 1.394829 s | 1.813319 s |
+| 2–7 | 0.552920–0.672076 s | 0.609079–0.714129 s | 0.617118–0.722584 s | 0.723309–0.982729 s |
+
+All seven trials met the 1.5-second launch target. Six met the one-second
+scroll target. The first launch confirmed scrolling 73.821 ms after the
+window became accessible. The first-launch scroll target remains open in
+[#10](https://github.com/OmniMCP-AI/pairfinder/issues/10).
+
+The wrapper exited with status 1 during teardown when the fixture's empty
+preference plist remained on disk. The plist was removed manually. The fixture
+preferences, Launch Services registration, files, and processes were verified
+absent. A headless check reproduced the leftover plist after a successful
+`defaults delete`. The wrapper now checks for an empty plist after the delete
+attempt.
+
 ### Pane publication and main-queue work
 
 On December 21, the listing worker moved filename decoding off the main queue.
