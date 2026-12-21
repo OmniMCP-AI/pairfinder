@@ -101,6 +101,37 @@ final class TagCollectionTests: XCTestCase {
         XCTAssertTrue(result.files.isEmpty)
     }
 
+    func testRevokedNestedSourceIsExcludedFromItsApprovedParent() throws {
+        let root = try fixture()
+        let parent = try folder("Selected", in: root)
+        let nested = try folder("Restricted", in: parent)
+        let sibling = try folder("Restricted archive", in: parent)
+        let retained = try file("Visible report.txt", in: sibling, color: .red)
+        let revoked = try file("Private report.txt", in: nested, color: .red)
+        let savedFile = root.appendingPathComponent("collections.json")
+        let library = TagCollectionLibrary(file: savedFile)
+        let rule = try library.save(name: "Red reports", tag: "Review", color: .red, filenameContains: "report",
+                                    sources: [TagCollectionSource.approve(parent), TagCollectionSource.approve(nested)])
+        XCTAssertEqual(Set(try TagCollections.scan(rule.id, in: library).flatMap(\.files).map(\.lastPathComponent)),
+                       [retained.lastPathComponent, revoked.lastPathComponent])
+
+        try library.revokeAccess(in: rule.id, to: rule.sources[1].path)
+        let reopened = TagCollectionLibrary(file: savedFile)
+        let refreshed = try TagCollections.scan(rule.id, in: reopened)
+        XCTAssertEqual(refreshed.map(\.state), [.complete, .revoked])
+        XCTAssertEqual(refreshed.flatMap(\.files).map(\.lastPathComponent), [retained.lastPathComponent])
+        XCTAssertEqual(try reopened.list().first?.sources.map(\.path), rule.sources.map(\.path))
+
+        try reopened.restoreAccess(in: rule.id, to: TagCollectionSource.approve(nested))
+        XCTAssertEqual(Set(try TagCollections.scan(rule.id, in: reopened).flatMap(\.files).map(\.lastPathComponent)),
+                       [retained.lastPathComponent, revoked.lastPathComponent])
+
+        try reopened.revokeAccess(in: rule.id, to: rule.sources[0].path)
+        let parentRevoked = try TagCollections.scan(rule.id, in: reopened)
+        XCTAssertEqual(parentRevoked.map(\.state), [.revoked, .revoked])
+        XCTAssertTrue(parentRevoked.flatMap(\.files).isEmpty)
+    }
+
     private func fixture() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pairfinder-tag-collection-\(UUID())")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)

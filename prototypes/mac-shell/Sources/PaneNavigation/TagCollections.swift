@@ -15,9 +15,12 @@ public enum TagCollections {
     public static func scan(_ id: UUID, in library: TagCollectionLibrary,
                             entriesPerLocation: Int = 20_000) throws -> [Location] {
         let rule = try library.rule(id)
+        let revokedPaths = Set(rule.sources.filter { !$0.isGranted }.map(\.path))
         let locations = try rule.sources.map { source in
             try Task.checkCancellation()
-            guard source.isGranted else { return Location(path: source.path, state: .revoked, files: []) }
+            guard !revokedPaths.contains(where: { contains($0, source.path) }) else {
+                return Location(path: source.path, state: .revoked, files: [])
+            }
             let fd = source.openGrantedDirectory()
             guard fd >= 0 else { return Location(path: source.path, state: .unavailable, files: []) }
             var info = stat()
@@ -25,7 +28,8 @@ public enum TagCollections {
                 close(fd)
                 return Location(path: source.path, state: .unavailable, files: [])
             }
-            var scan = Scan(rule: rule, device: info.st_dev, remaining: min(max(0, entriesPerLocation), 20_000))
+            var scan = Scan(rule: rule, device: info.st_dev, revokedPaths: revokedPaths,
+                            remaining: min(max(0, entriesPerLocation), 20_000))
             guard scan.visit(fd, at: URL(fileURLWithPath: source.path, isDirectory: true), depth: 0) else {
                 return Location(path: source.path, state: .unavailable, files: [])
             }
@@ -37,16 +41,28 @@ public enum TagCollections {
         }
         try Task.checkCancellation()
         let current = try library.rule(id)
+        let currentRevokedPaths = Set(current.sources.filter { !$0.isGranted }.map(\.path))
+        let changedAccess = revokedPaths.symmetricDifference(currentRevokedPaths)
         return current.sources.map { source in
-            guard source.isGranted else { return Location(path: source.path, state: .revoked, files: []) }
+            guard !currentRevokedPaths.contains(where: { contains($0, source.path) }) else {
+                return Location(path: source.path, state: .revoked, files: [])
+            }
+            guard !changedAccess.contains(where: { contains(source.path, $0) || contains($0, source.path) }) else {
+                return Location(path: source.path, state: .partial, files: [])
+            }
             return zip(rule.sources, locations).first(where: { $0.0 == source })?.1
                 ?? Location(path: source.path, state: .partial, files: [])
         }
     }
 
+    private static func contains(_ directory: String, _ path: String) -> Bool {
+        directory == "/" || path == directory || path.hasPrefix(directory + "/")
+    }
+
     private struct Scan {
         let rule: TagCollectionRule
         let device: dev_t
+        let revokedPaths: Set<String>
         var remaining: Int
         var partial = false
         var files: [URL] = []
@@ -83,6 +99,9 @@ public enum TagCollections {
         }
 
         private mutating func inspect(_ name: String, in fd: Int32, at folder: URL, depth: Int) {
+            let folderPath = folder.path
+            let path = folderPath == "/" ? "/" + name : folderPath + "/" + name
+            guard !revokedPaths.contains(path) else { return }
             var info = stat()
             guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
                 partial = true
