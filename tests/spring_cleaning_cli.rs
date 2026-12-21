@@ -1631,21 +1631,36 @@ fn restart_after_interrupt_recovers_completed_moves_and_retains_a_later_edit() {
     use std::time::{Duration, Instant};
 
     let (_fixture, root, journal) = approval_fixture();
-    fs::create_dir(root.join("Acme")).unwrap();
+    let mut files = vec![("Acme proposal.docx".to_owned(), b"proposal".to_vec())];
     for index in 0..90 {
-        fs::write(
-            root.join(format!("Acme working {index:03}.docx")),
-            b"working",
-        )
-        .unwrap();
+        let name = format!("Acme working {index:03}.docx");
+        let contents = format!("working copy {index}").into_bytes();
+        fs::write(root.join(&name), &contents).unwrap();
+        files.push((name, contents));
     }
+
     let mut review = NativeReview::open(&root, &journal);
-    let selected = review
-        .moves()
+    let moves: Vec<_> = files
         .iter()
-        .map(|step| step["id"].clone())
+        .map(|(filename, _)| {
+            let proposal = review
+                .moves()
+                .iter()
+                .find(|step| step["source"] == serde_json::json!([filename]))
+                .unwrap();
+            let destination = serde_json::json!(["Acme", filename]);
+            assert_eq!(proposal["destination"], destination);
+            serde_json::json!({"id": proposal["id"], "destination": destination})
+        })
         .collect();
-    review.approval(selected);
+    let folders = serde_json::json!([["Handoff notes"]]);
+    review.request_folders(moves.into(), &folders);
+    let revised = review.next_message();
+    assert_eq!(revised["proposed_folders"], folders);
+    assert!(!root.join("Acme").exists());
+    assert!(!root.join("Handoff notes").exists());
+    review.approve_folders(&revised, &folders);
+
     let edited = root.join("Acme/Acme proposal.docx");
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -1661,16 +1676,99 @@ fn restart_after_interrupt_recovers_completed_moves_and_retains_a_later_edit() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(!review.child.wait().unwrap().success());
-    fs::write(&edited, b"later human edit").unwrap();
+
     let items = cleaning_history(&journal, None);
+    assert_eq!(items.as_array().unwrap().len(), 1);
     let batch = &items[0];
     let steps = batch["steps"].as_array().unwrap();
-    assert!(steps.iter().any(|step| step["status"] == "completed"));
+    assert_eq!(steps.len(), files.len() + 2);
+    assert!(
+        steps
+            .iter()
+            .filter(|step| step["status"] == "completed" && step["action"]["move"].is_object())
+            .count()
+            >= 3
+    );
     assert!(steps.iter().any(|step| step["status"] == "pending"));
+    assert_eq!(fs::read(root.join("Acme signed.pdf")).unwrap(), b"signed");
+
+    let creation_index = |folder| {
+        steps
+            .iter()
+            .position(|step| step["action"]["create"]["path"] == serde_json::json!([folder]))
+            .unwrap()
+    };
+    let acme = creation_index("Acme");
+    let handoff_notes = creation_index("Handoff notes");
+    for (index, folder) in [(acme, "Acme"), (handoff_notes, "Handoff notes")] {
+        assert_eq!(steps[index]["status"], "completed");
+        assert!(root.join(folder).is_dir());
+    }
+
+    let assert_location = |original: &Path, destination: &Path, contents: &[u8], moved| {
+        let (present, absent) = if moved {
+            (destination, original)
+        } else {
+            (original, destination)
+        };
+        assert_eq!(
+            fs::read(present).unwrap(),
+            contents,
+            "{}",
+            present.display()
+        );
+        assert!(!absent.exists(), "{}", absent.display());
+    };
+    let moves_on_disk: Vec<_> = files
+        .iter()
+        .map(|(filename, contents)| {
+            let index = steps
+                .iter()
+                .position(|step| step["action"]["move"]["source"] == serde_json::json!([filename]))
+                .unwrap();
+            let step = &steps[index];
+            assert_eq!(
+                step["action"]["move"]["destination"],
+                serde_json::json!(["Acme", filename])
+            );
+            let original = root.join(filename);
+            let destination = root.join("Acme").join(filename);
+            let moved = destination.exists();
+            match step["status"].as_str().unwrap() {
+                "completed" => assert!(moved),
+                "pending" => assert!(!moved),
+                "applying" => {}
+                status => panic!("Unexpected status for {filename}: {status}"),
+            }
+            assert_location(&original, &destination, contents, moved);
+            (index, original, destination, contents, moved)
+        })
+        .collect();
+
+    assert_eq!(steps[moves_on_disk[0].0]["status"], "completed");
+    fs::write(&edited, b"later human edit").unwrap();
     let result = cleaning_history(&journal, batch["id"].as_str());
-    let steps = result["steps"].as_array().unwrap();
-    assert!(steps.iter().any(|step| step["status"] == "undone"));
-    assert!(root.join("Acme signed.pdf").exists());
-    assert_eq!(fs::read(&edited).unwrap(), b"later human edit");
-    assert!(!root.join("Acme proposal.docx").exists());
+    let restored = result["steps"].as_array().unwrap();
+    assert_eq!(restored[handoff_notes]["status"], "undone");
+    assert!(!root.join("Handoff notes").exists());
+    assert_eq!(restored[acme]["status"], "completed");
+    assert_eq!(fs::read(root.join("Acme signed.pdf")).unwrap(), b"signed");
+
+    for (index, original, destination, contents, moved) in moves_on_disk {
+        let status = steps[index]["status"].as_str().unwrap();
+        let (expected_status, expected_contents, still_moved) = if destination == edited {
+            assert!(restored[index]["message"].is_string());
+            ("completed", b"later human edit".as_slice(), true)
+        } else if status == "completed" {
+            ("undone", contents.as_slice(), false)
+        } else {
+            (status, contents.as_slice(), moved)
+        };
+        assert_eq!(restored[index]["status"], expected_status);
+        assert_location(&original, &destination, expected_contents, still_moved);
+    }
+    assert_eq!(
+        cleaning_history(&journal, None),
+        serde_json::json!([result])
+    );
 }
