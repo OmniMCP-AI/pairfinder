@@ -24,7 +24,7 @@ internal static class WindowSmokeCheck
                 switch (stage)
                 {
                     case "open":
-                        Open(window, fixture);
+                        await Open(window, fixture);
                         break;
                     case "explorer":
                         await Reveal(window, fixture);
@@ -68,7 +68,7 @@ internal static class WindowSmokeCheck
         return (entries, source);
     }
 
-    private static void Open(BrowserWindow window, string fixture)
+    private static async Task Open(BrowserWindow window, string fixture)
     {
         var (entries, source) = SelectAssociatedFile(window, fixture);
         string receipt = Path.Combine(fixture, "received.txt");
@@ -80,7 +80,10 @@ internal static class WindowSmokeCheck
         Expect(!File.Exists(receipt), "The receiver must not run before Open.");
         Key(entries, Keys.Enter);
         var status = Find<StatusStrip>(window, _ => true);
-        Expect(SpinWait.SpinUntil(() => File.Exists(receipt), TimeSpan.FromSeconds(10)),
+        var deadline = Stopwatch.StartNew();
+        while (!File.Exists(receipt) && deadline.Elapsed < TimeSpan.FromSeconds(10))
+            await Task.Delay(50);
+        Expect(File.Exists(receipt),
             $"The Windows default handler did not acknowledge Open. PairFinder status: {status.Items[0].Text}");
         var arguments = File.ReadAllLines(receipt);
         Expect(arguments is [var pid, var openedPath] && int.TryParse(pid, out _) && openedPath == source,
