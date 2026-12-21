@@ -12,7 +12,7 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -29,6 +29,10 @@ const READ_ONLY_REMOTE: &str = "This Google Drive remote is configured for read-
 const SOURCE: &str = "Choose an accessible regular file directly on a mounted SMB share. If the file changed, review it again.";
 const LOCAL_STAGE: &str =
     "Can’t stage the SMB file. Check the share connection and available space on this Mac.";
+pub(super) const CREATE_HELPER_UNAVAILABLE: &str =
+    "The reviewed create-only Google Drive upload helper is unavailable. Check its configured path.";
+const CONFIG_PATH: &str =
+    "PairFinder couldn’t find the rclone configuration for the create-only upload.";
 const STAGE_EXISTS: &str = "This reviewed copy is already being sent or has temporary files from an interrupted relay. Check Drive before reviewing it again.";
 const COLLISION: &str =
     "The reviewed copy name already exists in Google Drive. Review again to create a new name.";
@@ -58,6 +62,11 @@ struct DriveFile {
     sha256_checksum: Option<String>,
     #[serde(default)]
     properties: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct RclonePaths {
+    config: PathBuf,
 }
 
 // A saved Drive path is resolved to a plain object ID one component at a time. A
@@ -134,6 +143,7 @@ impl Bridge {
         source: &str,
         nonce: &str,
     ) -> Result<Value, &'static str> {
+        let create_only = self.relay_create_helper()?.is_some();
         let name = copy_name(source, nonce)?;
         let mut bytes = Vec::new();
         let command = self.source_worker(&["__relay-source", source])?;
@@ -147,7 +157,7 @@ impl Bridge {
         self.relay_destination(remote, folder, Some(id)).await?;
         self.check_copy_name(remote, id, &name).await?;
         Ok(
-            json!({"copyName": name, "sourceIdentity": info.identity, "size": info.size, "maxUpload": MAX_UPLOAD}),
+            json!({"copyName": name, "sourceIdentity": info.identity, "size": info.size, "maxUpload": MAX_UPLOAD, "createOnly": create_only}),
         )
     }
 
@@ -177,6 +187,7 @@ impl Bridge {
         identity: &str,
         size: u64,
     ) -> Result<Value, &'static str> {
+        let helper = self.relay_create_helper()?.map(Path::to_owned);
         let name = copy_name(source, nonce)?;
         if size > MAX_UPLOAD || !valid_hash(identity) {
             return Err(SOURCE);
@@ -226,42 +237,17 @@ impl Bridge {
         self.check_relay_write_scope(remote).await?;
         self.relay_destination(remote, folder, Some(id)).await?;
         self.check_copy_name(remote, id, &name).await?;
-        let command = self.relay_command(&[
-            "copyto",
-            path.to_str().ok_or(LOCAL_STAGE)?,
-            &format!("{remote}:{name}"),
-            "--drive-root-folder-id",
-            id,
-            "--ignore-existing",
-            "--error-on-no-transfer",
-            "--immutable",
-            "--inplace",
-            // A retryable error can leave a committed copy. Both rclone
-            // retry layers can repeat the upload and resolve the name again.
-            "--retries=1",
-            "--low-level-retries=1",
-            "--stats=0",
-            "--metadata",
-            "--metadata-set",
-            &format!("{TRANSFER_PROPERTY}={transfer_id}"),
-            // rclone's standard path encoding as the Drive encoding passes
-            // the reviewed UTF-8 filename through unchanged.
-            "--drive-encoding=Slash,Ctl,Del,Dot",
-            // Shared and starred views replace the parent-ID predicate on a
-            // root lookup. The transfer must search the same live namespace
-            // as the exact-name check above, regardless of remote settings.
-            "--drive-shared-with-me=false",
-            "--drive-starred-only=false",
-            "--drive-trashed-only=false",
-            "--drive-skip-shortcuts",
-            "--drive-skip-gdocs",
-            "--drive-import-formats=",
-        ]);
+        let command = if let Some(helper) = &helper {
+            self.create_only_command(helper, remote, id, &name, transfer_id, path)
+                .await?
+        } else {
+            self.stock_upload_command(remote, id, &name, transfer_id, path)?
+        };
         let (_, status) = self
             .run_command(command, None, 0, &mut io::sink(), TRANSFER_TIMEOUT, None)
             .await
             .map_err(unconfirmed)?;
-        let skipped = status.code() == Some(RCLONE_NO_TRANSFER);
+        let skipped = helper.is_none() && status.code() == Some(RCLONE_NO_TRANSFER);
         if !status.success() && !skipped {
             return Err(UNCERTAIN);
         }
@@ -303,6 +289,82 @@ impl Bridge {
             return Err(UNCERTAIN);
         }
         Ok(json!({"uploaded": name}))
+    }
+
+    pub(super) fn relay_create_helper(&self) -> Result<Option<&Path>, &'static str> {
+        match self.create_helper.as_deref() {
+            Some(path) if !path.is_absolute() || !path.is_file() => Err(CREATE_HELPER_UNAVAILABLE),
+            helper => Ok(helper),
+        }
+    }
+
+    async fn create_only_command(
+        &mut self,
+        helper: &Path,
+        remote: &str,
+        id: &str,
+        name: &str,
+        transfer_id: &str,
+        path: &Path,
+    ) -> Result<Command, &'static str> {
+        // Discover the selected rclone installation’s actual config path,
+        // including a portable rclone.conf next to its executable.
+        let mut bytes = Vec::new();
+        let command = self.relay_command(&["rc", "--loopback", "config/paths"]);
+        self.read_drive_check(command, &mut bytes, CONFIG_PATH)
+            .await?;
+        let paths: RclonePaths = serde_json::from_slice(&bytes).map_err(|_| CONFIG_PATH)?;
+        if !paths.config.is_absolute() {
+            return Err(CONFIG_PATH);
+        }
+        let mut command = Command::new(helper);
+        command
+            .arg(paths.config)
+            .args([remote, id, name, transfer_id])
+            .arg(path);
+        isolate_relay_environment(&mut command);
+        Ok(command)
+    }
+
+    fn stock_upload_command(
+        &self,
+        remote: &str,
+        id: &str,
+        name: &str,
+        transfer_id: &str,
+        path: &Path,
+    ) -> Result<Command, &'static str> {
+        Ok(self.relay_command(&[
+            "copyto",
+            path.to_str().ok_or(LOCAL_STAGE)?,
+            &format!("{remote}:{name}"),
+            "--drive-root-folder-id",
+            id,
+            "--ignore-existing",
+            "--error-on-no-transfer",
+            "--immutable",
+            "--inplace",
+            // A retryable error can leave a committed copy. Both rclone
+            // retry layers can repeat the upload and resolve the name again.
+            "--retries=1",
+            "--low-level-retries=1",
+            "--stats=0",
+            "--metadata",
+            "--metadata-set",
+            &format!("{TRANSFER_PROPERTY}={transfer_id}"),
+            // rclone's standard path encoding as the Drive encoding passes
+            // the reviewed UTF-8 filename through unchanged.
+            "--drive-encoding=Slash,Ctl,Del,Dot",
+            // Shared and starred views replace the parent-ID predicate on a
+            // root lookup. The transfer must search the same live namespace
+            // as the exact-name check above, regardless of remote settings.
+            "--drive-shared-with-me=false",
+            "--drive-starred-only=false",
+            "--drive-trashed-only=false",
+            "--drive-skip-shortcuts",
+            "--drive-skip-gdocs",
+            "--drive-import-formats=",
+        ]))
     }
 
     async fn check_copy_name(
@@ -401,19 +463,7 @@ impl Bridge {
 
     pub(super) fn relay_command(&self, args: &[&str]) -> Command {
         let mut command = self.rclone_command(args);
-        // Inherited filters, dry-run, metadata and transforms must not change the
-        // reviewed operation. rclone still loads the user's selected config file.
-        for (key, _) in env::vars_os() {
-            if key.to_str().is_some_and(|key| {
-                key.starts_with("RCLONE_")
-                    && !matches!(
-                        key,
-                        "RCLONE_CONFIG" | "RCLONE_CONFIG_PASS" | "RCLONE_PASSWORD_COMMAND"
-                    )
-            }) {
-                command.env_remove(key);
-            }
-        }
+        isolate_relay_environment(&mut command);
         command
     }
 
@@ -424,6 +474,22 @@ impl Bridge {
         let mut command = Command::new(executable);
         command.args(args);
         Ok(command)
+    }
+}
+
+fn isolate_relay_environment(command: &mut Command) {
+    // Strip inherited filters, dry-run, metadata and transforms while keeping
+    // the user's selected rclone configuration and password mechanism.
+    for (key, _) in env::vars_os() {
+        if key.to_str().is_some_and(|key| {
+            key.starts_with("RCLONE_")
+                && !matches!(
+                    key,
+                    "RCLONE_CONFIG" | "RCLONE_CONFIG_PASS" | "RCLONE_PASSWORD_COMMAND"
+                )
+        }) {
+            command.env_remove(key);
+        }
     }
 }
 

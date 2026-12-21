@@ -31,6 +31,7 @@ struct ProviderRelaySheet: View {
         let sourceIdentity: String
         let size: UInt64
         let maximum: UInt64
+        let createOnly: Bool
     }
 
     var body: some View {
@@ -46,9 +47,18 @@ struct ProviderRelaySheet: View {
                 LabeledContent("Transfer size") { Text("\(approval.size) bytes") }
                 LabeledContent("File limit") { Text("\(approval.maximum / 1_048_576) MiB") }
                 LabeledContent("Time limit") { Text("5 minutes each for staging and upload") }
-                Text("Route: SMB share → private temporary storage on this Mac → Google Drive over rclone.")
+                LabeledContent("Route") {
+                    Text(approval.createOnly
+                         ? "SMB share → private temporary storage on this Mac → Google Drive (create only)"
+                         : "SMB share → private temporary storage on this Mac → Google Drive over rclone")
+                }
                 Text("The copy uses up to the file size in temporary local storage and counts toward applicable network and Drive quotas. Provider and data-plan charges may apply.")
-                Text("PairFinder checks the folder and copy name before uploading. If a same-named file appears during upload, Drive can keep both files or rclone can overwrite the other file’s contents. A moved destination folder can receive the copy at its new location.")
+                if approval.createOnly {
+                    Text("The upload creates a new Drive file. If a same-named file appears during upload, Drive can keep both files and PairFinder reports the collision when both are visible.")
+                } else {
+                    Text("If a same-named file appears during upload, Drive can keep both files or rclone can overwrite the other file’s contents.")
+                }
+                Text("PairFinder checks the folder and copy name before uploading. A moved destination folder can receive the copy at its new location.")
                 Text("The original stays on the SMB share. Interrupted copies can’t be resumed or undone in PairFinder. You can check the reviewed name here after a failure or cancellation. Your Drive permissions govern manual cleanup.")
             }
             if let result { Text(result).textSelection(.enabled) }
@@ -94,13 +104,16 @@ struct ProviderRelaySheet: View {
                 result = "PairFinder couldn’t review the SMB file and destination."
                 return
             }
-            approval = Approval(name: name, sourceIdentity: identity, size: size, maximum: maximum)
+            approval = Approval(name: name, sourceIdentity: identity, size: size, maximum: maximum,
+                                createOnly: reply.createOnly ?? false)
         }
     }
 
     private func upload(_ approval: Approval) {
         step = .upload
-        browser.run(["relay-upload"] + request.arguments + [approval.sourceIdentity, String(approval.size)],
+        var arguments = ["relay-upload"] + request.arguments + [approval.sourceIdentity, String(approval.size)]
+        if approval.createOnly { arguments.append("--create-only") }
+        browser.run(arguments,
                     activity: "Copying and verifying…",
                     interrupted: "The upload could not be confirmed. Check Google Drive for the reviewed copy name.") { reply in
             if reply.uploaded == approval.name {
