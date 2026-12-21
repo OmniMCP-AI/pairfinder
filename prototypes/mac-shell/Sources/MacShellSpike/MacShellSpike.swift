@@ -27,6 +27,10 @@ private struct RecoveryRequest: Identifiable {
 
 final class PaneModel: ObservableObject {
     private static let initialBatchSize = 64
+    private struct ListingTimeout: LocalizedError {
+        var errorDescription: String? { "The folder listing stopped responding." }
+    }
+
     @Published private(set) var tabState: PaneTabs
     @Published private(set) var items: [Item] = []
     @Published private var filteredItems: [Item] = []
@@ -45,6 +49,9 @@ final class PaneModel: ObservableObject {
     private var filterScannedRows = 0
     private let worker = ListingWorker()
     private let listingExecutable: String
+    private let listingIdleTimeout: TimeInterval
+    private var listingIdleDeadline = DispatchTime.now()
+    private var listingWatchdog: DispatchWorkItem?
     private var unmountedVolumes: [MountedVolumePath: String] = [:]
     @Published private var smbConnection: SMBPaneConnection?
 
@@ -85,8 +92,10 @@ final class PaneModel: ObservableObject {
         }
     }
 
-    init(path: Data, listingExecutable: String = AdapterLocator.executable("pairfinder-list", override: "PAIRFINDER_LIST")) {
+    init(path: Data, listingExecutable: String = AdapterLocator.executable("pairfinder-list", override: "PAIRFINDER_LIST"),
+         listingIdleTimeout: TimeInterval = 10) {
         self.listingExecutable = listingExecutable
+        self.listingIdleTimeout = listingIdleTimeout
         tabState = PaneTabs(navigation: PaneNavigation(rawPath: path))
         reload()
     }
@@ -152,28 +161,29 @@ final class PaneModel: ObservableObject {
     }
 
     func stop() {
-        generation += 1
-        sorting?.cancel()
-        invalidateFilter()
-        publication?.cancel()
-        publication = nil
-        unpublishedItems.removeAll()
+        cancelListingUpdates()
         worker.cancel()
     }
 
     private func resetListing() {
-        generation += 1
-        sorting?.cancel()
-        invalidateFilter()
-        publication?.cancel()
-        publication = nil
-        unpublishedItems.removeAll()
+        cancelListingUpdates()
         error = nil
         listingError = nil
         rowOrder += 1
         items = []
         filteredItems = []
         selection = []
+    }
+
+    private func cancelListingUpdates() {
+        generation += 1
+        sorting?.cancel()
+        invalidateFilter()
+        listingWatchdog?.cancel()
+        listingWatchdog = nil
+        publication?.cancel()
+        publication = nil
+        unpublishedItems.removeAll()
     }
 
     func reload() {
@@ -187,28 +197,53 @@ final class PaneModel: ObservableObject {
         }
         let request = generation
         loading = true
+        listingIdleDeadline = .now() + listingIdleTimeout
+        watchListingProgress(request: request)
         waiting = worker.submitListing(executable: listingExecutable, rawPath: navigation.rawPath, onStart: { [weak self] in
             guard let self, self.generation == request else { return }
             self.waiting = false
+            self.listingIdleDeadline = .now() + self.listingIdleTimeout
         }, onRows: { [weak self] rows in
             guard let self, self.generation == request else { return }
+            self.listingIdleDeadline = .now() + self.listingIdleTimeout
             self.unpublishedItems.append(contentsOf: rows)
             self.publishSoon(request: request)
         }) { [weak self] result in
+            self?.finishListing(result, request: request)
+        }
+    }
+
+    private func watchListingProgress(request: Int) {
+        // Advance the deadline as rows arrive without scheduling work for every batch.
+        let watchdog = DispatchWorkItem { [weak self] in
             guard let self, self.generation == request else { return }
-            self.waiting = false
-            self.publication?.cancel()
-            self.publication = nil
-            if case .failure(let error) = result { self.listingError = "Incomplete listing: \(error.localizedDescription)" }
-            let items = self.items + self.unpublishedItems
-            self.unpublishedItems.removeAll()
-            self.sorting = Task.detached(priority: .userInitiated) { [weak self, items] in
-                guard let sorted = try? items.sorted(by: { first, second in
-                    try Task.checkCancellation()
-                    return first.rawName.lexicographicallyPrecedes(second.rawName)
-                }) else { return }
-                await self?.finishSorting(sorted, request: request)
+            if DispatchTime.now() < self.listingIdleDeadline {
+                self.watchListingProgress(request: request)
+            } else {
+                self.worker.cancel()
+                self.finishListing(.failure(ListingTimeout()), request: request)
             }
+        }
+        listingWatchdog = watchdog
+        DispatchQueue.main.asyncAfter(deadline: listingIdleDeadline, execute: watchdog)
+    }
+
+    private func finishListing(_ result: Result<Void, Error>, request: Int) {
+        guard generation == request else { return }
+        waiting = false
+        listingWatchdog?.cancel()
+        listingWatchdog = nil
+        publication?.cancel()
+        publication = nil
+        if case .failure(let error) = result { listingError = "Incomplete listing: \(error.localizedDescription)" }
+        let items = items + unpublishedItems
+        unpublishedItems.removeAll()
+        sorting = Task.detached(priority: .userInitiated) { [weak self, items] in
+            guard let sorted = try? items.sorted(by: { first, second in
+                try Task.checkCancellation()
+                return first.rawName.lexicographicallyPrecedes(second.rawName)
+            }) else { return }
+            await self?.finishSorting(sorted, request: request)
         }
     }
 
