@@ -699,6 +699,17 @@ original folders and save the pair again to change its settings or locations.
 **Copy Results** marks interrupted attempts for inspection. A stopped helper can
 leave a private `.pairfinder-copy-…` staging folder beside its reviewed destination.
 
+On macOS 27.2.1 (26B131), the production `pairfinder-compare` helper at
+`0d7c69a` completed the first reviewed copy in a saved pair. The fixture paused
+the second copy after staging 7 MiB of a 512 MiB file, before the final rename,
+then force-unmounted and detached the disposable APFS image. On resuming, the
+helper reported that the saved destination folder was unavailable and stopped.
+After remounting the same volume, the second destination was absent and the
+sources and an occupied destination were byte-for-byte unchanged. The partial
+stage was still present with owner-only permissions. The fixture inspected and
+removed it. Manual Change History held one Undo, which moved the first copy into
+Recovery with matching bytes.
+
 Set `PAIRFINDER_COMPARE` to use a custom adapter path.
 
 Right-click a single local UTF-8 `.txt` file up to 2 MiB and choose
