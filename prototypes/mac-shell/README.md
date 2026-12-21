@@ -663,9 +663,23 @@ Choose a copy direction and select eligible regular files, then choose
 **Review Copies…** to check their full destinations. The receiving parent
 folder must already exist. Each approved copy rechecks the reviewed file and
 folders and publishes only to an empty destination. Compare shows occupied
-destinations, and **Copy Results** keeps the outcome for each attempted item.
-Use **Undo…** on an unchanged copy to move it into an owner-only Recovery
-folder on the receiving volume.
+destinations, and **Copy Results** shows which files were copied, cancelled,
+or skipped. Choose **Cancel** to close the review before copying. Use **Stop
+Copying** during the batch to cancel the active file before publication and
+skip the rest. PairFinder shows **Stopping copies…** until the helper reports
+the active file's outcome. Use **Undo…** on an unchanged copy to move it into
+an owner-only Recovery folder on the receiving volume.
+
+On macOS 27.2.1 (26B131), the packaged app at `43cb77a` showed the full paths
+for three left-to-right copies and flagged an occupied destination. Cancelling
+the review created no copies. In a second approval, the fixture briefly paused
+the bundled helper after it staged 8 MiB of the second file. The native **Stop
+Copying** button showed **Stopping copies…** before the fixture resumed the
+helper. **Copy Results** showed one completed copy, one cancelled copy, and
+one skipped copy. The staging folder was removed, the cancelled and skipped
+destinations stayed empty, and the sources and occupied destination retained
+their original bytes. **Undo…** moved the completed copy into the disposable
+Recovery folder, where its bytes matched the source.
 
 For an eligible occupied counterpart, choose **Review Replacement…** on that
 row and select a private Recovery folder on the destination's volume. Review
