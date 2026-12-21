@@ -44,7 +44,7 @@ final class ScheduledReviewsModel: ObservableObject {
         let notifications = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
             observers.append(notifications.addObserver(forName: name, object: nil, queue: .main) { [weak self] event in
-                let path = (event.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.standardizedFileURL.path
+                let path = Self.volumePath(in: event)
                 let unmounted = event.name == NSWorkspace.didUnmountNotification
                 Task { @MainActor in
                     if let path { self?.volumeChanged(path, unmounted: unmounted) }
@@ -53,6 +53,11 @@ final class ScheduledReviewsModel: ObservableObject {
             })
         }
         inspect()
+    }
+
+    nonisolated static func volumePath(in event: Notification) -> String? {
+        // Match the mount-table spelling, which can include /private/tmp.
+        (event.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.path
     }
 
     deinit {
