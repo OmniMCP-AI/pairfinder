@@ -484,12 +484,13 @@ adds the logical sizes of selected regular files. It skips folders and links and
 reports unavailable items. The size preview checks up to 20 rows. Once enabled,
 it checks the full selection. Both readouts can be enabled and managed independently.
 
-Choose **Export Field…** to share a saved status field as a JSON definition with
-its display name. In another PairFinder installation, select sample files and
-choose **Import Field…** in **Teach Interface…**. Review the imported field with
-those samples, then choose **Enable Field** or **Save Edit**. The definition
-contains only the supported field type and its name. A video field uses the
-video inspection preferences of the installation where it runs.
+Choose **Export Preview…** to share a field with your edited display name before
+enabling it. Use **Export Field…** to share a saved status field. In another
+PairFinder installation, select sample files and choose **Import Field…** in
+**Teach Interface…**. Review the imported field with those samples, then choose
+**Enable Field** or **Save Edit**. The JSON definition contains only the
+supported field type and its name. A video field uses the video inspection
+preferences of the installation where it runs.
 
 Choose **Browse ZIP Contents…** from a ZIP file's row menu to see member
 paths, sizes and modification times. Select a member and choose **Preview Text**
