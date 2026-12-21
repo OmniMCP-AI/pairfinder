@@ -29,15 +29,15 @@ enum ProtectedConversionRecipe {
     var outputExtension: String? {
         switch self {
         case .gzip: return "gz"
-        case .gunzip, .plistToJSON: return nil
-        default: return format.lowercased()
+        case .gunzip: return nil
+        case .textToRTF, .textToHTML, .plistToJSON: return format.lowercased()
         }
     }
     var setting: (label: String, defaultValue: String)? {
         switch self {
         case .gzip: return ("Level (1–9)", "6")
-        case .gunzip: return nil
-        default: return ("Font size (pt)", "12")
+        case .gunzip, .plistToJSON: return nil
+        case .textToRTF, .textToHTML: return ("Font size (pt)", "12")
         }
     }
     var previewCommand: String {
