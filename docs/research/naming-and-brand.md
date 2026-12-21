@@ -64,6 +64,29 @@ The search should cover similar registered and pending marks, unregistered uses 
 services, including software in Class 9 and relevant Class 42 services.
 [USPTO comprehensive clearance guidance](https://www.uspto.gov/trademarks/search/comprehensive-clearance-search-similar-trademarks)
 
+### Similar U.S. software names
+
+On 2026-12-21, USPTO returned no marks for
+`FM:/(pair|pare|pear)[ -]*find(e|a)?r(s)?/` across all statuses and classes.
+A separate search for live marks containing `FINDER` returned 16 records when
+limited to classes 009 or 042 and goods or services with terms for files and
+management, browsing or organization.
+[USPTO field-tag search reference](https://tmsearch.uspto.gov/?page=help)
+
+```text
+FM:/.*finder.*/ AND LD:true AND IC:(009 OR 042) AND GS:(file* AND (manag* OR brows* OR organiz*))
+```
+
+| Record | Status and related goods or services |
+| --- | --- |
+| Apple FINDER | Active U.S. registration for software that includes organizing, managing and browsing files. [USPTO 77523707](https://tmsearch.uspto.gov/search/search-results/77523707) |
+| WebMinds EASYDUPLICATEFINDER | Active U.S. registration for software for managing computer files. Include it in the review of PairFinder's duplicate-file workflow and copy. [USPTO 86137694](https://tmsearch.uspto.gov/search/search-results/86137694) |
+| QNAP QFINDER | Pending U.S. application covering computer utilities and network administration. Include it in the review of PairFinder's network-share workflow and copy. [USPTO 50208030](https://tmsearch.uspto.gov/search/search-results/50208030) |
+
+The searches cover selected U.S. federal wordmark fields. The formal review
+still needs to consider the complete names, artwork, relevant unregistered
+uses and intended markets. [USPTO clearance guidance](https://www.uspto.gov/trademarks/search/comprehensive-clearance-search-similar-trademarks)
+
 ### Branding guardrails
 
 1. Use original two-pane artwork. Avoid the Finder face, a face-derived “F,” and Finder-like colors
