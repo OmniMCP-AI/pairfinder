@@ -205,6 +205,14 @@ of the member from the Xcode archive remain under review in issue 2.
 · [Source license](https://github.com/swiftlang/llvm-project/blob/903b9faaae5c43ecc9b7e33f8db9c94c7429374a/compiler-rt/LICENSE.TXT)
 · [Runtime comparison](https://github.com/OmniMCP-AI/pairfinder/issues/2#compiler-runtime-source-comparison)
 
+A hosted check verified the signature and Apple notarization of the official
+Swift.org 6.4.0 package and extracted its arm64 runtime member without
+installing the toolchain. The extracted object and the linked Xcode 27.0
+object had different SHA-256 digests. The applicable terms of the linked
+Xcode object remain part of the release review.
+[Hosted comparison](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50848943647/job/156940536406)
+· [Runtime digests](https://github.com/OmniMCP-AI/pairfinder/issues/2#signed-swiftorg-package-comparison)
+
 Repeat the release build with `CARGO_NET_OFFLINE=true`. Run `file` over the
 app's contents and `vtool -show-build` and `otool -l` on each executable. For
 the static inputs, collect a map per executable during packaging using a
