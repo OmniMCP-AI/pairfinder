@@ -1186,6 +1186,13 @@ It skips links and nested contents. An offline folder is retried at the approved
 location. A replaced folder or a permission denial expires its grant. File
 changes still require a separate manual action or the native approval flow.
 
+A macOS test with disposable APFS disk images exercised the production
+review model and actual workspace notifications. Detaching and remounting
+the original volume triggered offline and arrival reviews before the polling
+interval for both an approved child folder and the mount root. The review
+kept the root grant while the mount point exposed its backing directory and
+expired it when a different APFS volume mounted there.
+
 **Pause** and **Resume** control the schedule. **Stop All Scheduled Reviews**
 overrides the schedule until re-enabled. **Revoke Access** clears the grant and
 keeps the history. The grant, pause and stop state, and last 100 outcomes stay
