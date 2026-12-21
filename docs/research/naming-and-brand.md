@@ -212,3 +212,17 @@ side-by-side pane outlines. The search covers one design code and selected
 federal records. The launch review still needs a broader design and name
 comparison, including relevant unregistered uses and the intended launch
 markets. [USPTO clearance guidance](https://www.uspto.gov/trademarks/search/comprehensive-clearance-search-similar-trademarks)
+
+### Published macOS file manager icons
+
+The vendor-published artwork checked on 2026-12-21 provides two comparisons in
+the same product category as PairFinder.
+
+| Product | Published artwork | Relevance to the review |
+| --- | --- | --- |
+| Marta | A fox in front of a rounded tile divided into orange-red and yellow halves. The developer also documented a past design drawn as a split-pane file manager. [Current download artwork](https://marta.sh/download/) · [Earlier design announcement](https://marta.sh/blog/lots-of-updates/) | Compare the current central divide and the earlier literal two-pane motif with PairFinder's outlined panes and cyan seam. |
+| Path Finder | A dark compass dial with a white pointer over a blue folder. [Cocoatech product page](https://cocoatech.io/) | Include the complete brand in the formal review given the shared `Finder` wording and overlapping dual-pane file-management use. |
+
+The review should cover the PairFinder name with the complete icon as they
+would appear together in the Dock, download page, and store listing.
+[PairFinder icon master](../../assets/brand/pairfinder-icon-v2-dark.svg)
