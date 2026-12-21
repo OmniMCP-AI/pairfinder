@@ -62,6 +62,21 @@ jobs:
             Remove-Item -LiteralPath $fixture -Recurse -Force
             if (Test-Path -LiteralPath $fixture) { throw "Could not remove fixture $fixture" }
           }
+  linux-desktop:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install GTK desktop test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends at-spi2-core dbus-daemon desktop-file-utils \
+            gir1.2-atspi-2.0 gir1.2-gtk-4.0 libglib2.0-bin python3-gi xauth xvfb
+      - name: Build the Linux shell helpers
+        run: cargo build --no-default-features --bin pairfinder-list --bin pairfinder-recovery
+      - name: Check that the installed folder handler opens PairFinder panes
+        timeout-minutes: 2
+        run: sh prototypes/linux-shell/check-desktop.sh target/debug
   test:
     strategy:
       matrix:
