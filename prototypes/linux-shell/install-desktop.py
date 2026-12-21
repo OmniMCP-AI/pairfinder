@@ -3,6 +3,8 @@
 import argparse
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 
@@ -35,6 +37,9 @@ def main():
     applications = Path(data) / "applications"
     if not applications.is_absolute():
         parser.error("XDG_DATA_HOME must be an absolute path")
+    update_database = shutil.which("update-desktop-database")
+    if not update_database:
+        parser.error("Install desktop-file-utils to register the folder handler.")
     entry = applications / DESKTOP_ID
     try:
         command = " ".join([exec_argument(sys.executable), exec_argument(launcher),
@@ -50,9 +55,14 @@ def main():
             )
             desktop.flush()
             os.link(desktop.name, entry)
+        try:
+            subprocess.run([update_database, str(applications)], check=True)
+        except (OSError, subprocess.CalledProcessError):
+            entry.unlink()
+            raise
     except FileExistsError:
         parser.error(f"A desktop entry already exists at {entry}. Remove it before reinstalling.")
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
     print(entry)
 
