@@ -178,6 +178,58 @@ fn safe_delete_and_restore_across_cli_invocations() {
 }
 
 #[test]
+fn remembered_recovery_reopens_only_the_selected_folder() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("Recovery");
+    let disconnected = fixture.path().join("Disconnected Recovery");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let identity = review_identity(&root);
+    let remembered = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pairfinder-recovery"));
+        command.args(["--root-identity", &identity]).arg(&root);
+        command
+    };
+    let source = fixture.path().join("previous.txt");
+    fs::write(&source, b"previous").unwrap();
+    let receipt = json_output(remembered().arg("move").arg(&source).output().unwrap());
+    let id = receipt["id"].as_str().unwrap();
+
+    fs::rename(&root, &disconnected).unwrap();
+    assert!(!remembered().arg("list").output().unwrap().status.success());
+    assert!(!root.exists());
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let rejected = remembered().arg("list").output().unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("Recovery folder has changed"));
+    let new_source = fixture.path().join("new.txt");
+    fs::write(&new_source, b"new").unwrap();
+    assert!(!remembered()
+        .arg("move")
+        .arg(&new_source)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(fs::read(&new_source).unwrap(), b"new");
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+
+    fs::remove_dir(&root).unwrap();
+    fs::rename(&disconnected, &root).unwrap();
+    let recovered = json_output(remembered().arg("list").output().unwrap());
+    assert_eq!(recovered[0]["id"], id);
+    json_output(
+        remembered()
+            .args(["restore", id])
+            .arg(&source)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fs::read(source).unwrap(), b"previous");
+}
+
+#[test]
 fn reviewed_safe_delete_skips_replacements_and_allows_edits_to_the_same_file() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().join("recovery");

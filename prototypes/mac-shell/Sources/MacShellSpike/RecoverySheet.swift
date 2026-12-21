@@ -20,7 +20,7 @@ private struct RecoveryReceipt: Decodable {
     let id: String
 }
 
-private struct RecoverySelectionIdentity: Encodable {
+private struct RecoverySelectionIdentity: Codable {
     let device: UInt64
     let inode: UInt64
     let kind: UInt32
@@ -34,6 +34,34 @@ private struct RecoverySelectionIdentity: Encodable {
     }
 }
 
+struct RecoveryFolderChoice: Codable {
+    private static let key = "PairFinder.verifiedRecoveryFolder"
+    let path: Data
+    private let identity: RecoverySelectionIdentity
+
+    init?(path: Data) {
+        guard path.first == 47, !path.contains(0), let identity = FinderTransfer.movableIdentity(at: path),
+              identity.kind == S_IFDIR else { return nil }
+        self.path = path
+        self.identity = RecoverySelectionIdentity(identity)
+    }
+
+    static func remembered(in defaults: UserDefaults = .standard) -> Self? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }
+
+    func remember(in defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(self) {
+            defaults.set(data, forKey: Self.key)
+        }
+    }
+
+    func adapterArguments() throws -> [Data] {
+        [Data("--root-identity".utf8), try JSONEncoder().encode(identity), path]
+    }
+}
+
 struct RecoverySheet: View {
     let selectedItems: [Data]
     @Binding var root: Data?
@@ -42,6 +70,8 @@ struct RecoverySheet: View {
     @State private var worker = ListingWorker()
     @State private var visible = false
     @State private var historyOpen = false
+    @State private var folderPath: Data?
+    @State private var folderChoice: RecoveryFolderChoice?
     @State private var records: [RecoveryRecord]?
     @State private var selectedIDs = Set<String>()
     @State private var alternate = ""
@@ -75,12 +105,12 @@ struct RecoverySheet: View {
             Text("Recovery").font(.headline)
             HStack {
                 Button("Choose Recovery Folder…", action: chooseRoot)
-                Button("Refresh", action: load).disabled(root == nil)
+                Button("Refresh") { load() }.disabled(folderPath == nil)
                 Button("Manual Change History…") { historyOpen = true }
             }
             .disabled(progress != nil)
-            if let root {
-                Text(display(root)).textSelection(.enabled)
+            if let folderPath {
+                Text(display(folderPath)).textSelection(.enabled)
             } else {
                 Text("Choose an existing private folder on the same volume as the items.")
                     .foregroundStyle(.secondary)
@@ -189,13 +219,18 @@ struct RecoverySheet: View {
         .frame(minWidth: 570, minHeight: 400)
         .interactiveDismissDisabled(mutating)
         .sheet(isPresented: $historyOpen, onDismiss: {
-            if root != nil { load() }
+            load()
         }) {
-            ManualChangeHistorySheet(recoveryRoot: records == nil ? nil : root, onFileChange: onFileChange)
+            ManualChangeHistorySheet(recoveryRoot: records == nil ? nil : folderPath, onFileChange: onFileChange)
         }
         .onAppear {
             visible = true
-            if root != nil { load() }
+            if folderPath == nil {
+                let remembered = RecoveryFolderChoice.remembered()
+                folderPath = root ?? remembered?.path
+                if remembered?.path == folderPath { folderChoice = remembered }
+            }
+            load()
         }
         .task { await reviewSelection() }
         .onDisappear {
@@ -207,8 +242,8 @@ struct RecoverySheet: View {
             Button("Cancel", role: .cancel) {}
             Button("Move to Recovery", action: moveSelection)
         } message: {
-            if let root {
-                Text("PairFinder will move the selected items and any folder contents to \(display(root)). The contents stay on this volume, so moving them reclaims 0 bytes of their space.")
+            if let folderPath {
+                Text("PairFinder will move the selected items and any folder contents to \(display(folderPath)). The contents stay on this volume, so moving them reclaims 0 bytes of their space.")
             }
         }
     }
@@ -267,31 +302,41 @@ struct RecoverySheet: View {
                 pointer.map { Data(bytes: $0, count: strlen($0)) }
             }
             guard let path else { return }
-            root = path
+            folderPath = path
+            folderChoice = nil
             records = nil
             selectedIDs = []
             notice = nil
             results = []
-            load()
+            load(remember: true)
         }
     }
 
-    private func submit(root: Data, _ arguments: [Data], completion: @escaping (Result<Data, Error>) -> Void) {
+    private func submit(folder: RecoveryFolderChoice, _ arguments: [Data], completion: @escaping (Result<Data, Error>) -> Void) {
         let executable = AdapterLocator.executable("pairfinder-recovery", override: "PAIRFINDER_RECOVERY")
         do {
             let journal = try FileOperations.journalURL()
             let storage = journal.deletingLastPathComponent().appendingPathComponent("PairFinder", isDirectory: true)
             let protected = [Data("--protect".utf8), Data(journal.path.utf8),
                              Data("--protect".utf8), Data(storage.path.utf8)]
-            worker.submit(executable: executable, arguments: protected + [root] + arguments, completion: completion)
+            worker.submit(executable: executable, arguments: protected + (try folder.adapterArguments()) + arguments,
+                          completion: completion)
         } catch { completion(.failure(error)) }
     }
 
-    private func load() {
-        guard let root else { return }
+    private func load(remember: Bool = false) {
+        guard let folderPath else { return }
+        guard let choice = folderChoice ?? RecoveryFolderChoice(path: folderPath) else {
+            listingError = "The Recovery folder is unavailable. Reconnect the volume or choose a private Recovery folder."
+            progress = nil
+            records = nil
+            selectedIDs = []
+            return
+        }
+        folderChoice = choice
         progress = "Reading Recovery…"
         listingError = nil
-        submit(root: root, [Data("list".utf8)]) { result in
+        submit(folder: choice, [Data("list".utf8)]) { result in
             guard visible else { return }
             progress = nil
             do {
@@ -300,6 +345,10 @@ struct RecoverySheet: View {
                 let loaded = try decoder.decode([RecoveryRecord].self, from: result.get())
                 records = loaded
                 selectedIDs.formIntersection(loaded.map(\.id))
+                if remember {
+                    choice.remember()
+                    root = choice.path
+                }
             } catch {
                 records = nil
                 selectedIDs = []
@@ -314,15 +363,15 @@ struct RecoverySheet: View {
     }
 
     private func change(_ action: String, steps: [RecoveryStep]) {
-        guard let root, progress == nil, !steps.isEmpty else { return }
+        guard let folderChoice, progress == nil, records != nil, !steps.isEmpty else { return }
         mutating = true
         notice = nil
         results = []
         stopRequested = false
-        changeNext(action, root: root, steps: steps, index: 0)
+        changeNext(action, folder: folderChoice, steps: steps, index: 0)
     }
 
-    private func changeNext(_ action: String, root: Data, steps: [RecoveryStep], index: Int) {
+    private func changeNext(_ action: String, folder: RecoveryFolderChoice, steps: [RecoveryStep], index: Int) {
         guard visible else { return }
         guard !stopRequested, index < steps.count else {
             mutating = false
@@ -335,7 +384,7 @@ struct RecoverySheet: View {
         let step = steps[index]
         let moving = action == "move-reviewed"
         progress = "\(moving ? "Moving to Recovery" : "Restoring"): \(index + 1) of \(steps.count)…"
-        submit(root: root, [Data(action.utf8)] + step.arguments) { result in
+        submit(folder: folder, [Data(action.utf8)] + step.arguments) { result in
             guard visible else { return }
             do {
                 let receipt = try JSONDecoder().decode(RecoveryReceipt.self, from: result.get())
@@ -345,7 +394,7 @@ struct RecoverySheet: View {
                 results.append("\(display(step.path)): \(error.localizedDescription) Check Recovery and this path before retrying.")
             }
             DispatchQueue.main.async {
-                changeNext(action, root: root, steps: steps, index: index + 1)
+                changeNext(action, folder: folder, steps: steps, index: index + 1)
             }
         }
     }

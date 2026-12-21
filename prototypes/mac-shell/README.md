@@ -949,8 +949,10 @@ confirms the active pane's selected file or folder and shows the recovery ID
 after moving it. With multiple items selected, review the paths and move the selection.
 The review records each item's identity when the sheet opens. A replacement at
 the same path stays in place and can be selected in a new review.
-Reopen the same Recovery folder to restore one or more saved items to their
-original locations. Select one record to enter an alternate absolute path. Stop
+Recovery remembers the last folder it verified after you chose it. Open **Recovery**
+after relaunch to restore one or more items to their original locations. If the
+folder is unavailable or has changed, reconnect the original volume or choose a
+private Recovery folder. Select one record to enter an alternate absolute path. Stop
 a batch after the active item and check each result in the sheet. Restore preserves any
 file already at the destination. Set `PAIRFINDER_RECOVERY` to use a custom adapter path. See
 [Safe Delete and Recovery](../../docs/recovery.md) for setup and filesystem

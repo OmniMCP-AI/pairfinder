@@ -1,5 +1,5 @@
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use pairfinder_core::recovery::{AmbiguousOutcome, Recovery, RecoveryStatus};
+use pairfinder_core::recovery::{AmbiguousOutcome, Recovery, RecoveryIdentity, RecoveryStatus};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use serde_json::{json, Value};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -20,7 +20,8 @@ const USAGE: &str = "Usage:
 
 ROOT, SOURCE and DESTINATION must be absolute paths.
 Choose an existing private ROOT on the same volume as the item.
-Pass --protect PATH before ROOT to exclude protected locations.";
+Pass --protect PATH before ROOT to exclude protected locations.
+Pass --root-identity IDENTITY_JSON before ROOT to require the same Recovery folder.";
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn main() {
@@ -42,11 +43,24 @@ fn main() {
 fn run(mut args: &[std::ffi::OsString]) -> io::Result<()> {
     use pairfinder_core::operation_journal::protect_journal_path;
     let mut protected = Vec::new();
-    while let [flag, path, rest @ ..] = args {
-        if flag != "--protect" {
+    let mut root_identity = None;
+    while let [flag, value, rest @ ..] = args {
+        if flag == "--protect" {
+            protected.push(std::path::absolute(value)?);
+        } else if flag == "--root-identity" && root_identity.is_none() {
+            root_identity = Some(
+                serde_json::from_slice::<RecoveryIdentity>(value.as_os_str().as_bytes()).map_err(
+                    |_| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "invalid Recovery folder identity",
+                        )
+                    },
+                )?,
+            );
+        } else {
             break;
         }
-        protected.push(std::path::absolute(path)?);
         args = rest;
     }
     let validate = |requested: &std::ffi::OsStr| {
@@ -64,11 +78,18 @@ fn run(mut args: &[std::ffi::OsString]) -> io::Result<()> {
         }
         Ok(())
     };
+    let open = |root: &std::ffi::OsStr| -> io::Result<Recovery> {
+        let recovery = Recovery::open(root)?;
+        if let Some(identity) = &root_identity {
+            recovery.verify_identity(identity)?;
+        }
+        Ok(recovery)
+    };
     let result = match args {
         [root, action, source] if action == "move" => {
             validate(root)?;
             validate(source)?;
-            let id = Recovery::open(root)?.move_item(source)?;
+            let id = open(root)?.move_item(source)?;
             json!({ "id": id })
         }
         [root, action, source, identity] if action == "move-reviewed" => {
@@ -78,12 +99,12 @@ fn run(mut args: &[std::ffi::OsString]) -> io::Result<()> {
                 serde_json::from_slice(identity.as_os_str().as_bytes()).map_err(|_| {
                     io::Error::new(io::ErrorKind::InvalidInput, "invalid reviewed identity")
                 })?;
-            let id = Recovery::open(root)?.move_reviewed_item(source, identity)?;
+            let id = open(root)?.move_reviewed_item(source, identity)?;
             json!({ "id": id })
         }
         [root, action] if action == "list" => {
             validate(root)?;
-            let mut items = Recovery::open(root)?.items()?;
+            let mut items = open(root)?.items()?;
             items.sort_unstable_by(|a, b| a.id.cmp(&b.id));
             let entries: Vec<Value> = items
                 .into_iter()
@@ -115,7 +136,7 @@ fn run(mut args: &[std::ffi::OsString]) -> io::Result<()> {
             let id = id.to_str().ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid recovery id")
             })?;
-            Recovery::open(root)?.restore(id, destination)?;
+            open(root)?.restore(id, destination)?;
             json!({ "id": id })
         }
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
