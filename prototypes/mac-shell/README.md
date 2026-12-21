@@ -21,6 +21,32 @@ run outside the UI process; failures appear in the affected pane. A newer reques
 supersedes a slower result. Filenames that cannot be represented as UTF-8 are
 shown in hexadecimal; their original bytes are retained for opening and history.
 
+### Native pane and file command check
+
+On an Apple M4 Mac mini running macOS 27.2.1 (26B131), a packaged build
+based on `6dd0744` browsed two disposable local trees. Tab moved the accent
+outline, **Active** heading and native keyboard focus between the panes.
+Up and Down moved the selected row in each pane while preserving the other
+selection. Command-O and Return opened child folders. Interleaved Back and
+Forward shortcuts changed only the active pane's path. A permission-denied
+listing appeared on the right while the left still listed and navigated.
+Separate loopback SMB checks covered disconnect, remount, and continued
+keyboard response during a stalled listing. [Stalled SMB check](#stalled-smb-check)
+
+The macOS accessibility tree exposed named Left and Right tables with
+readable filenames and selected rows. The original path fields both reported
+“Location path.” The retest exposed distinct names for the two fields and
+confirmed that Command-L focused the named field in the active pane. Space
+opened and closed the selected text file's preview. **Reveal in Finder** in
+the native context menu selected that file in Finder. **Open With…** listed a
+compatible handler, and Escape closed the review without opening the file or
+changing its default handler.
+
+The row exposed no accessibility actions and rejected `AXShowMenu`. The
+check opened its context menu with a pointer click and invoked the menu items
+through accessibility. VoiceOver announcements and input-method composition
+still need separate checks.
+
 ## Open folders from macOS
 
 Build a self-contained local app in an existing directory. The build places the
@@ -1219,9 +1245,8 @@ remain blocked, the newest preview waits while pane navigation remains usable. Q
 Look support depends on macOS and installed preview providers. Quick Look is
 created only while preview is open and may perform its own provider work.
 
-The shell choice remains provisional. Real-device checks are still needed for
-focus, VoiceOver, keyboard navigation, Finder handoffs and a disconnected share,
-as well as the large-directory performance targets in issue #3. Rows arrive in
+The shell choice remains provisional pending VoiceOver, input-method composition
+and the large-directory performance targets in issue #3. Rows arrive in
 filesystem order while listing continues. A background sort orders the rows by
 filename once the listing finishes. A loading indicator marks incomplete results,
 and a failure keeps received rows visible with an incomplete-listing error. If an

@@ -1170,7 +1170,7 @@ private struct ShellView: View {
                 focusPane(pane)
             }
             .padding(.horizontal, 8)
-            PathField(path: model.navigation.path,
+            PathField(paneTitle: title, path: model.navigation.path,
                       editablePath: String(data: model.navigation.rawPath, encoding: .utf8),
                       focus: $pathFocus, pane: pane,
                       onOpen: model.open,
@@ -1613,6 +1613,7 @@ struct WindowReader: NSViewRepresentable {
 }
 
 private struct PathField: View {
+    let paneTitle: String
     let path: String
     let editablePath: String?
     let focus: FocusState<PreviewPaneFocus.Pane?>.Binding
@@ -1628,7 +1629,7 @@ private struct PathField: View {
             text = path
             onDone()
         })
-            .accessibilityLabel("Location path")
+            .accessibilityLabel("\(paneTitle) pane location path")
             .focused(focus, equals: pane)
             .onExitCommand { text = path; onDone() }
             .onAppear { text = path }
