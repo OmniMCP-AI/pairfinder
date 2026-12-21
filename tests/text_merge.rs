@@ -127,3 +127,46 @@ fn keeps_agreed_line_changes_next_to_a_one_sided_change() -> io::Result<()> {
     assert_eq!(merged, "agreed\nleft-only\n");
     Ok(())
 }
+
+#[test]
+fn combines_overlapping_deletions_from_both_sides() -> io::Result<()> {
+    use pairfinder_core::text_merge::{merge_files, MergeChunk, TextMerge};
+    use std::sync::atomic::AtomicBool;
+
+    let fixture = tempfile::tempdir()?;
+    let base = fixture.path().join("base");
+    let left = fixture.path().join("left");
+    let right = fixture.path().join("right");
+    for (original, first, second, expected) in [
+        (
+            "prefix\nfirst\nshared\nlast\nsuffix\n",
+            "prefix\nlast\nsuffix\n",
+            "prefix\nfirst\nsuffix\n",
+            "prefix\nsuffix\n",
+        ),
+        ("first\nshared\nlast\n", "", "first\n", ""),
+    ] {
+        fs::write(&base, original)?;
+        fs::write(&left, first)?;
+        fs::write(&right, second)?;
+        for (first, second) in [(&left, &right), (&right, &left)] {
+            let TextMerge::Compared { chunks } =
+                merge_files(&base, first, second, &AtomicBool::new(false))
+            else {
+                panic!("expected a complete comparison");
+            };
+            let merged: String = chunks
+                .into_iter()
+                .map(|chunk| match chunk {
+                    MergeChunk::Unchanged { text }
+                    | MergeChunk::Change {
+                        text: Some(text), ..
+                    } => text,
+                    _ => panic!("overlapping deletions should merge without a conflict"),
+                })
+                .collect();
+            assert_eq!(merged, expected);
+        }
+    }
+    Ok(())
+}
