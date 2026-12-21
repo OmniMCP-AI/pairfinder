@@ -1464,17 +1464,22 @@ draft refinement, cancellation and stale-input refusal through the shipped
 adapter. A separate Undo invocation restored the approved draft and preserved
 a later edit to a moved file.
 
-The packaged app's native Space preview showed file metadata for a PDF and
-updated when selection changed to a text file, PNG, and MP4. An unrecognized
-extension showed the fallback. Closing the preview with Space restored the
-left and right panes to their starting widths of 450 and 449 points. This run
-measured selection and layout through accessibility controls.
+On macOS 27.2.1, a packaged build at `6262e0b` aborted in Quick Look when Space
+closed a preview after rapid row changes. The build at `b9decba` passed the
+same keyboard sequence twice. Quick Look rendered the text, PNG, PDF page and
+MP4 frame. The two-second video showed 320 × 180 dimensions, the WAV showed a
+one-second duration, and the unrecognized file showed size, modification time
+and an unavailable message. A six-arrow burst through a 256 MiB sparse text
+fixture ended on the PNG, which stayed visible. Space restored the pane widths
+from 339 and 339 points to their original 450 and 449 points. The second run
+completed eight close cycles, and both runs preserved all fixture bytes.
+The preview-worker tests separately cover stalled lookups and stale results.
 
 - Repeat cold folder-open tests against the timing targets. Measure both
   100,000-entry panes in use together and check failure, retry, and reconnect
   against a production SMB share. The benchmark records the local and
   loopback results.
-- Verify VoiceOver navigation, input methods, and Quick Look rendering fidelity.
+- Verify VoiceOver navigation, input methods, and other Quick Look providers.
   The native hidden-window fixture verified the primary frame and divider
   after reopening in the same process and after relaunch. A second open window
   kept its own layout. The cold and warm desktop fixture verified independent
