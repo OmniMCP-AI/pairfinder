@@ -213,6 +213,50 @@ Xcode object remain part of the release review.
 [Hosted comparison](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50848943647/job/156940536406)
 · [Runtime digests](https://github.com/OmniMCP-AI/pairfinder/issues/2#signed-swiftorg-package-comparison)
 
+#### Public-source runtime link experiment
+
+At `8d2c0d6`, an arm64 release link supplied the version-check object from
+public Swift LLVM source at `903b9faaae5c43ecc9b7e33f8db9c94c7429374a`.
+Xcode 27.0 (27A266a), Swift 6.4 and Clang 21.0.0 built both variants with a
+macOS 13 deployment target. The stock link map assigned the live
+`___isPlatformVersionAtLeast` symbol to `libclang_rt.osx.a(os_version_check.c.o)`.
+The alternate assigned it to `os_version_check.public.o`. The alternate
+Swift link map listed zero static archive members. Both builds listed the
+same dynamic libraries. Separate baseline and alternate command-line probes
+agreed on Swift `#available`, Clang `__builtin_available`, and direct calls
+to the two other compiler-rt version-check entry points on macOS 27.2.1.
+
+To repeat the alternate link, copy the two pinned upstream files into a
+temporary build directory and check their SHA-256 digests with
+`shasum -a 256`. Compile the C file using
+`xcrun --sdk macosx clang -target arm64-apple-macos13.0 -isysroot <sdk> -O2 -c os_version_check.c -o os_version_check.public.o`.
+Pass `-Xlinker <absolute-path-to-os_version_check.public.o>` and
+`-Xlinker -map -Xlinker <absolute-path-to-link-map>` to the release
+`swift build --product MacShellSpike` invocation. Match the index in the
+map's live symbol table to the index in its object table and compare
+`otool -L` against a stock link from the same toolchain.
+
+| Pinned compiler-rt file | SHA-256 |
+| --- | --- |
+| `lib/builtins/os_version_check.c` | `37accdfb259f9228c1e5049e8bc3dcc2c996fa17c7fda542eed977237af71a9e` |
+| `LICENSE.TXT` | `1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d` |
+
+The normal release assembly also ran with a temporary Swift wrapper supplying
+that object and map. The packaged executable resolved the same live symbol
+to the public object with no static archive members in the Swift map. The
+bundle had 18 Rust helpers and the exact PairFinder license. The experiment
+added the pinned license at `Contents/Resources/LLVM-Compiler-RT/LICENSE.TXT`,
+verified its bytes, validated the plist and verified a strict ad hoc signature
+on the assembled test app. The local Rust 1.98 install also reported a debug
+stripping warning and lacked the two matching compiler-builtins notice files.
+
+The source carries Apache-2.0 with the LLVM exception. The default packager
+still uses its stock Swift link. Issue 2 tracks review of the actual release
+bundle, its notices, and the applicable Apple terms.
+[Pinned source](https://github.com/swiftlang/llvm-project/blob/903b9faaae5c43ecc9b7e33f8db9c94c7429374a/compiler-rt/lib/builtins/os_version_check.c)
+· [Pinned license](https://github.com/swiftlang/llvm-project/blob/903b9faaae5c43ecc9b7e33f8db9c94c7429374a/compiler-rt/LICENSE.TXT)
+· [PairFinder distribution terms](https://github.com/OmniMCP-AI/pairfinder/issues/2)
+
 Repeat the release build with `CARGO_NET_OFFLINE=true`. Run `file` over the
 app's contents and `vtool -show-build` and `otool -l` on each executable. For
 the static inputs, collect a map per executable during packaging using a
