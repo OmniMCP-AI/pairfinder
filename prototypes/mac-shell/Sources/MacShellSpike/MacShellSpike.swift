@@ -1562,20 +1562,30 @@ struct QuickLookView: NSViewRepresentable {
     let url: URL
     var style: QLPreviewViewStyle = .normal
 
+    final class Coordinator {
+        var isClosed = false
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeNSView(context: Context) -> QLPreviewView {
         let view = QLPreviewView(frame: .zero, style: style)!
+        // Let dismantleNSView close Quick Look after SwiftUI finishes with the view.
+        view.shouldCloseWithWindow = false
         if style == .compact { view.autostarts = false }
         return view
     }
     func updateNSView(_ view: QLPreviewView, context: Context) {
+        guard !context.coordinator.isClosed else { return }
         if (view.previewItem as? NSURL) != url as NSURL {
             view.previewItem = url as NSURL
         }
     }
 
-    static func dismantleNSView(_ view: QLPreviewView, coordinator: ()) {
-        // Quick Look closes with its window. SwiftUI can remove an already deactivated preview.
-        view.previewItem = nil
+    static func dismantleNSView(_ view: QLPreviewView, coordinator: Coordinator) {
+        guard !coordinator.isClosed else { return }
+        coordinator.isClosed = true
+        view.close()
     }
 }
 
