@@ -146,6 +146,35 @@ final class ScheduledFolderReviewTests: XCTestCase {
         XCTAssertNil(review.folder)
     }
 
+    func testDetachedMountRootRemainsAuthorizedWhileItsBackingDirectoryExists() throws {
+        let folder = try makeFolder("Mount", in: fixture())
+        try Data().write(to: folder.appendingPathComponent("Backing volume file"))
+        let start = Date(timeIntervalSince1970: 1000)
+        var review = ScheduledFolderReview()
+        try review.authorize(folder, at: start)
+        let approvedPath = try XCTUnwrap(review.folder)
+        review = try savedReviewWithDifferentVolume(review, mountPath: folder.path)
+
+        try review.inspect(at: start)
+        try review.inspect(at: start.addingTimeInterval(10))
+
+        XCTAssertEqual(review.history.map(\.outcome), [.offline])
+        XCTAssertEqual(review.folder, approvedPath)
+    }
+
+    func testDifferentVolumeAtTheApprovedMountPathExpiresTheGrant() throws {
+        let folder = try makeFolder("Selected", in: fixture())
+        let start = Date(timeIntervalSince1970: 1000)
+        var review = ScheduledFolderReview()
+        try review.authorize(folder, at: start)
+        review = try savedReviewWithDifferentVolume(review, mountPath: mountPath(for: folder))
+
+        try review.inspect(at: start)
+
+        XCTAssertEqual(review.history.map(\.outcome), [.expired])
+        XCTAssertNil(review.folder)
+    }
+
     func testPauseGlobalStopAndRevocationHoldAcrossRelaunch() throws {
         let root = try fixture()
         let folder = try makeFolder("Selected", in: root)
@@ -212,6 +241,18 @@ final class ScheduledFolderReviewTests: XCTestCase {
 
     private func reloaded(_ review: ScheduledFolderReview) throws -> ScheduledFolderReview {
         try JSONDecoder().decode(ScheduledFolderReview.self, from: JSONEncoder().encode(review))
+    }
+
+    private func savedReviewWithDifferentVolume(_ review: ScheduledFolderReview, mountPath: String) throws -> ScheduledFolderReview {
+        let data = try JSONEncoder().encode(review)
+        var state = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var grant = try XCTUnwrap(state["grant"] as? [String: Any])
+        grant["mountPath"] = mountPath
+        var uuid = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(grant["volumeUUID"] as? String)))
+        uuid[0] ^= 0x01
+        grant["volumeUUID"] = uuid.base64EncodedString()
+        state["grant"] = grant
+        return try JSONDecoder().decode(ScheduledFolderReview.self, from: JSONSerialization.data(withJSONObject: state))
     }
 
     private func fixture() throws -> URL {

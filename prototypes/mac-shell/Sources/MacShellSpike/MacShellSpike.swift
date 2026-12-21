@@ -30,7 +30,7 @@ private final class NetworkFolderSelection: NSObject, NSOpenSavePanelDelegate {
 
     init(path: Data) { self.path = path }
 
-    func matches(_ url: URL) -> Bool { CachedMounts.comparablePath(url.path) == path }
+    func matches(_ url: URL) -> Bool { MountedVolumePath.comparablePath(url.path) == path }
 
     func panel(_ sender: Any, validate url: URL) throws {
         guard matches(url) else {
@@ -1231,7 +1231,7 @@ private struct ShellView: View {
     }
 
     private func chooseNetworkFolder(_ folder: URL, in model: PaneModel) {
-        guard let window, window.attachedSheet == nil, let path = CachedMounts.comparablePath(folder.path),
+        guard let window, window.attachedSheet == nil, let path = MountedVolumePath.comparablePath(folder.path),
               CachedMounts.isNetworkFolder(folder) else { return }
         let generation = model.generation
         let selection = NetworkFolderSelection(path: path)

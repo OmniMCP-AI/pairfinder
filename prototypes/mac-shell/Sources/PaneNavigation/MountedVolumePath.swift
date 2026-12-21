@@ -10,6 +10,17 @@ public struct MountedVolumePath: Hashable {
         root = bytes
     }
 
+    public static func comparablePath(_ path: String) -> Data? {
+        guard path.first == "/" else { return nil }
+        var parts = path.split(separator: "/").filter { $0 != "." }
+        // Resolving ".." across symlinks could read an unresponsive filesystem.
+        guard !parts.contains("..") else { return nil }
+        if parts.count >= 2, parts[0] == "private", ["etc", "tmp", "var"].contains(parts[1]) {
+            parts.removeFirst()
+        }
+        return Data(("/" + parts.joined(separator: "/")).utf8)
+    }
+
     public func contains(_ path: Data) -> Bool {
         let prefix = root.last == 47 ? root : root + Data([47])
         return path == root || path.starts(with: prefix)

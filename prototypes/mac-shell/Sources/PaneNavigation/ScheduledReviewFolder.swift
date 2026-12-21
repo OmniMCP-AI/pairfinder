@@ -151,8 +151,23 @@ struct ScheduledReviewFolder: Codable, Sendable {
             close(fd)
             throw Access.unavailable
         }
-        guard let volume = Self.localVolume(of: fd), volume.uuid == volumeUUID, Identity(info) == identity else {
+        guard let volume = Self.localVolume(of: fd) else {
             close(fd)
+            throw Access.expired
+        }
+        guard volume.uuid == volumeUUID, Identity(info) == identity else {
+            defer { close(fd) }
+            // A detached mount root can expose a directory on its parent's filesystem.
+            var parent = stat()
+            if volume.uuid != volumeUUID,
+               let approved = MountedVolumePath.comparablePath(mountPath),
+               MountedVolumePath.comparablePath(path) == approved,
+               let current = MountedVolumePath.comparablePath(volume.mountPath),
+               current != approved,
+               fstatat(fd, "..", &parent, AT_SYMLINK_NOFOLLOW) == 0,
+               parent.st_dev == info.st_dev {
+                throw Access.unavailable
+            }
             throw Access.expired
         }
         return (fd, info)

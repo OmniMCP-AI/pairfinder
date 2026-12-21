@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import PaneNavigation
 
 enum CachedMounts {
     static func read() -> ArraySlice<statfs> {
@@ -14,26 +15,15 @@ enum CachedMounts {
         return mounts.prefix(max(0, filled))
     }
 
-    static func comparablePath(_ path: String) -> Data? {
-        guard path.first == "/" else { return nil }
-        var parts = path.split(separator: "/").filter { $0 != "." }
-        // Resolving ".." across symlinks could read an unresponsive filesystem.
-        guard !parts.contains("..") else { return nil }
-        if parts.count >= 2, parts[0] == "private", ["etc", "tmp", "var"].contains(parts[1]) {
-            parts.removeFirst()
-        }
-        return Data(("/" + parts.joined(separator: "/")).utf8)
-    }
-
     static func isNetworkFolder(_ folder: URL) -> Bool {
-        guard let path = comparablePath(folder.path) else { return false }
+        guard let path = MountedVolumePath.comparablePath(folder.path) else { return false }
         var closest = 0
         var network = false
         for mount in read() {
             let name = withUnsafeBytes(of: mount.f_mntonname) {
                 String(bytes: $0.prefix { $0 != 0 }, encoding: .utf8)
             }
-            guard let name, let root = comparablePath(name), root.count > closest,
+            guard let name, let root = MountedVolumePath.comparablePath(name), root.count > closest,
                   path == root || path.starts(with: root.last == 47 ? root : root + Data([47])) else { continue }
             closest = root.count
             network = mount.f_flags & UInt32(MNT_LOCAL) == 0
