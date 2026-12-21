@@ -1267,6 +1267,7 @@ private struct ShellView: View {
                 rowHeight: browserPreferences.experience.rowHeight,
                 wantsFocus: focus == pane && pathFocus == nil && filterFocus == nil,
                 focusRequest: workspaceFocusRequest,
+                showsThumbnails: model.smbShare == nil,
                 onFocus: { focusPane(pane) },
                 onSelect: { model.selection = $0 },
                 onOpen: { item in

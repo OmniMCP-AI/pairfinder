@@ -11,6 +11,7 @@ struct PaneTable: NSViewRepresentable {
     let rowHeight: CGFloat
     let wantsFocus: Bool
     var focusRequest = 0
+    var showsThumbnails = true
     let onFocus: () -> Void
     let onSelect: (Set<Item.ID>) -> Void
     let onOpen: (Item) -> Void
@@ -67,6 +68,12 @@ struct PaneTable: NSViewRepresentable {
         context.coordinator.update(self, table: table)
     }
 
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        if let table = scroll.documentView as? FileTable {
+            coordinator.cancelThumbnails(in: table)
+        }
+    }
+
     @MainActor
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         var view: PaneTable
@@ -79,20 +86,33 @@ struct PaneTable: NSViewRepresentable {
         private let cellID = NSUserInterfaceItemIdentifier("File")
         private let folderIcon = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
         private let fileIcon = NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
+        private var thumbnailQueue: OperationQueue?
 
         init(_ view: PaneTable) { self.view = view }
 
+        deinit { thumbnailQueue?.cancelAllOperations() }
+
+        func cancelThumbnails(in table: NSTableView) {
+            guard let thumbnailQueue else { return }
+            thumbnailQueue.cancelAllOperations()
+            table.enumerateAvailableRowViews { row, _ in
+                (row.view(atColumn: 0) as? FileCell)?.cancelThumbnail()
+            }
+        }
+
         func update(_ view: PaneTable, table: FileTable) {
+            let thumbnailsChanged = self.view.showsThumbnails != view.showsThumbnails
             self.view = view
             updatingSelection = true
             defer { updatingSelection = false }
 
             let oldCount = rows.count
-            if order != view.order {
+            if order != view.order || thumbnailsChanged {
                 let first = table.rows(in: table.visibleRect).location
                 let anchor = first > 0 && rows.indices.contains(first) ? rows[first].id : nil
                 rows = view.rows
                 order = view.order
+                cancelThumbnails(in: table)
                 table.reloadData()
                 if let anchor, let row = rows.firstIndex(where: { $0.id == anchor }) {
                     table.scrollRowToVisible(row)
@@ -138,14 +158,29 @@ struct PaneTable: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             let item = rows[row]
-            let cell = tableView.makeView(withIdentifier: cellID, owner: nil) as? NSTableCellView ?? makeCell()
+            let cell = tableView.makeView(withIdentifier: cellID, owner: nil) as? FileCell ?? makeCell()
+            cell.cancelThumbnail()
             cell.imageView?.image = item.directory ? folderIcon : fileIcon
             cell.textField?.stringValue = item.name
+            if view.showsThumbnails, FileThumbnail.supports(item) {
+                if thumbnailQueue == nil {
+                    let queue = OperationQueue()
+                    queue.name = "PairFinder.paneThumbnails"
+                    queue.qualityOfService = .utility
+                    queue.maxConcurrentOperationCount = 2
+                    thumbnailQueue = queue
+                }
+                if let thumbnailQueue { cell.loadThumbnail(for: item, on: thumbnailQueue) }
+            }
             return cell
         }
 
-        private func makeCell() -> NSTableCellView {
-            let cell = NSTableCellView()
+        func tableView(_ tableView: NSTableView, didRemove rowView: NSTableRowView, forRow row: Int) {
+            (rowView.view(atColumn: 0) as? FileCell)?.cancelThumbnail()
+        }
+
+        private func makeCell() -> FileCell {
+            let cell = FileCell()
             cell.identifier = cellID
             let icon = NSImageView()
             let name = NSTextField(labelWithString: "")
@@ -214,6 +249,32 @@ struct PaneTable: NSViewRepresentable {
         private func dropMode(_ info: NSDraggingInfo) -> FinderTransfer.DropMode? {
             FinderTransfer.dropMode(modifiers: NSEvent.modifierFlags, operations: info.draggingSourceOperationMask,
                                     sourceIsPane: info.draggingSource is FileTable)
+        }
+    }
+
+    private final class FileCell: NSTableCellView {
+        private var thumbnail: BlockOperation?
+
+        deinit { thumbnail?.cancel() }
+
+        func cancelThumbnail() {
+            thumbnail?.cancel()
+            thumbnail = nil
+        }
+
+        func loadThumbnail(for item: Item, on queue: OperationQueue) {
+            let request = BlockOperation()
+            request.addExecutionBlock { [weak self, weak request] in
+                guard let request,
+                      let image = FileThumbnail.load(item.path, isCancelled: { request.isCancelled }) else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.thumbnail === request, !request.isCancelled else { return }
+                    self.thumbnail = nil
+                    self.imageView?.image = NSImage(cgImage: image, size: .zero)
+                }
+            }
+            thumbnail = request
+            queue.addOperation(request)
         }
     }
 

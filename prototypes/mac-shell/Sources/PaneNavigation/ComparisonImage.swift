@@ -52,10 +52,32 @@ public struct ComparisonImage: Sendable {
     }
 
     static func load(_ url: URL, thumbnailLimit: Int, localOnly: Bool = false) throws -> Self {
-        try Task.checkCancellation()
+        try load(url, thumbnailLimit: thumbnailLimit, localOnly: localOnly,
+                 checkCancellation: { try Task.checkCancellation() })
+    }
+
+    public static func localThumbnail(at path: String, checkCancellation: () throws -> Void) throws -> CGImage {
+        try checkCancellation()
+        // The worker borrows a thread. Restore its policy even if a file is unavailable.
+        let kind = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
+        let policy = getiopolicy_np(kind, IOPOL_SCOPE_THREAD)
+        guard policy >= 0, setiopolicy_np(kind, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0 else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        defer { _ = setiopolicy_np(kind, IOPOL_SCOPE_THREAD, policy) }
+
+        let url = URL(fileURLWithPath: path, isDirectory: false)
+        return try load(url, thumbnailLimit: 32, localOnly: true, automaticThumbnail: true,
+                        checkCancellation: checkCancellation).image
+    }
+
+    private static func load(_ url: URL, thumbnailLimit: Int, localOnly: Bool, automaticThumbnail: Bool = false,
+                             checkCancellation: () throws -> Void) throws -> Self {
+        try checkCancellation()
         guard url.isFileURL else { throw ImageLoadError.reason("Select a regular image file.") }
+        let openFlags = automaticThumbnail ? O_NOFOLLOW_ANY : O_NOFOLLOW
         let descriptor = url.withUnsafeFileSystemRepresentation { path in
-            path.map { open($0, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) } ?? -1
+            path.map { open($0, O_RDONLY | openFlags | O_NONBLOCK | O_CLOEXEC) } ?? -1
         }
         guard descriptor >= 0 else { throw ImageLoadError.reason("Can’t open the selected image file.") }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
@@ -70,25 +92,28 @@ public struct ComparisonImage: Sendable {
                 throw ImageLoadError.reason("Photo review requires files on a local volume.")
             }
         }
-        let limit = 32 * 1024 * 1024
+        let maximumMiB = automaticThumbnail ? 8 : 32
+        let limit = maximumMiB * 1024 * 1024
         guard info.st_size <= limit else {
-            throw ImageLoadError.reason("Choose an image smaller than 32 MiB.")
+            throw ImageLoadError.reason("Choose an image smaller than \(maximumMiB) MiB.")
         }
         var bytes = Data()
         while bytes.count <= limit {
-            try Task.checkCancellation()
+            try checkCancellation()
             let next = try handle.read(upToCount: min(64 * 1024, limit + 1 - bytes.count))
             guard let next, !next.isEmpty else { break }
             bytes.append(next)
         }
         guard bytes.count <= limit else {
-            throw ImageLoadError.reason("Choose an image smaller than 32 MiB.")
+            throw ImageLoadError.reason("Choose an image smaller than \(maximumMiB) MiB.")
         }
-        return try decode(bytes, thumbnailLimit: thumbnailLimit)
+        return try decode(bytes, thumbnailLimit: thumbnailLimit, cacheImmediately: automaticThumbnail,
+                          checkCancellation: checkCancellation)
     }
 
-    static func decode(_ bytes: Data, thumbnailLimit: Int, acceptedTypes: Set<UTType>? = nil) throws -> Self {
-        try Task.checkCancellation()
+    static func decode(_ bytes: Data, thumbnailLimit: Int, acceptedTypes: Set<UTType>? = nil,
+                       cacheImmediately: Bool = false, checkCancellation: () throws -> Void = { try Task.checkCancellation() }) throws -> Self {
+        try checkCancellation()
         let settings = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(bytes as CFData, settings),
               let kind = CGImageSourceGetType(source),
@@ -103,11 +128,12 @@ public struct ComparisonImage: Sendable {
         guard width <= 80_000_000 / height else {
             throw ImageLoadError.reason("Choose an image smaller than 80 megapixels.")
         }
-        try Task.checkCancellation()
+        try checkCancellation()
         let options = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: thumbnailLimit,
             kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: cacheImmediately,
         ] as CFDictionary
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
             throw ImageLoadError.reason("The image could not be decoded. Try exporting it as PNG.")
