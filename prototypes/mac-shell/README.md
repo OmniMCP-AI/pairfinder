@@ -292,6 +292,16 @@ its descendants. Folder Memory shows the saved rule and source path. Later
 reviews use the saved rule even if the source file changes. Choose **Forget
 Principle** at the folder where you saved it to remove it. Folder instructions
 have no effect on access or approval requirements.
+
+In a packaged macOS check at `d5defd7d289a1901ab78806ed9303d732d8ea7aa`,
+the native picker showed the exact source path and rule. Canceling the review
+left the draft move proposed. After explicit trust, editing the source file
+and relaunching, the child folder showed the inherited rule and kept its draft
+in place. The sibling still proposed moving its draft. Other proposed moves
+still required file approval. Forgetting the principle in the parent restored
+the child's draft move proposal. The previews and canceled approvals left the
+fixture files in place.
+
 Browse the original and proposed trees independently. The review keeps signed
 and editable versions, marks draft archive candidates and leaves ambiguous
 files in place. Select a proposed file and use **Keep selected file in place**
