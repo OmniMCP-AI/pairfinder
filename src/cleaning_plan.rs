@@ -258,26 +258,27 @@ impl Plan {
                 let Some(destination) = entry.proposed.as_ref() else {
                     continue;
                 };
-                let reason = if !valid(&entry.path) || !valid(destination) {
-                    Some("The filename is protected or unsupported.")
-                } else if stat.st_nlink != 1 {
-                    Some("Multiple hard links refer to this file.")
+                let checked = if !valid(&entry.path) || !valid(destination) {
+                    Err(failure("The filename is protected or unsupported."))
                 } else {
-                    None
+                    checked_regular_state(stat)
                 };
-                if let Some(reason) = reason {
-                    plan.skipped.push(ExcludedMove {
-                        source: entry.path.clone(),
-                        reason: reason.into(),
-                    });
-                    continue;
-                }
+                let checked = match checked {
+                    Ok(checked) => checked,
+                    Err(error) => {
+                        plan.skipped.push(ExcludedMove {
+                            source: entry.path.clone(),
+                            reason: error.to_string(),
+                        });
+                        continue;
+                    }
+                };
                 plan.moves.push(ProposedMove {
                     id: plan.moves.len(),
                     source: entry.path.clone(),
                     destination: destination.clone(),
                     creates: vec![],
-                    checked: FileState::of(stat)?,
+                    checked,
                 });
             }
             for step in &mut plan.moves {
@@ -804,12 +805,12 @@ fn file_birth(stat: &fs::Stat) -> (i64, i64) {
     (stat.st_birthtime, stat.st_birthtime_nsec as i64)
 }
 
-#[cfg(target_os = "macos")]
-fn checked_tag_state(stat: &fs::Stat) -> io::Result<FileState> {
+fn checked_regular_state(stat: &fs::Stat) -> io::Result<FileState> {
     let state = FileState::of(stat)?;
     if stat.st_nlink != 1 {
         return Err(failure("Multiple hard links refer to this file."));
     }
+    #[cfg(target_os = "macos")]
     if has_protected_flags(stat) {
         return Err(failure(
             "The file is protected, locked or needs to be downloaded.",
@@ -835,7 +836,7 @@ pub(crate) fn has_protected_flags(stat: &fs::Stat) -> bool {
 #[cfg(target_os = "macos")]
 fn open_tag_file(dir: &File, leaf: &str) -> io::Result<(File, FileState, (i64, i64))> {
     let stat = stat_at(dir, leaf)?.ok_or_else(stale)?;
-    let expected = checked_tag_state(&stat)?;
+    let expected = checked_regular_state(&stat)?;
     let leaf = CString::new(leaf)?;
     let file = File::from(fs::openat(
         dir,
@@ -844,7 +845,7 @@ fn open_tag_file(dir: &File, leaf: &str) -> io::Result<(File, FileState, (i64, i
         Mode::empty(),
     )?);
     let current = fs::fstat(&file)?;
-    if checked_tag_state(&current)? != expected || file_birth(&current) != file_birth(&stat) {
+    if checked_regular_state(&current)? != expected || file_birth(&current) != file_birth(&stat) {
         return Err(stale());
     }
     if crate::is_finder_alias(&file)? {
@@ -1007,7 +1008,8 @@ impl Batch {
         }
         let from = self.open(parent(source))?;
         writable(&from)?;
-        if file_at(&from, name(source))? != *before {
+        let source_stat = stat_at(&from, name(source))?.ok_or_else(stale)?;
+        if checked_regular_state(&source_stat)? != *before {
             return Err(stale());
         }
         if let Some(to) = self.locate(parent(destination), true)? {
