@@ -8,6 +8,8 @@
     <string>PairFinder</string>
     <key>CFBundleExecutable</key>
     <string>PairFinder</string>
+    <key>CFBundleIconFile</key>
+    <string>PairFinder.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
