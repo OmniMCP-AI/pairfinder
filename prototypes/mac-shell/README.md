@@ -86,6 +86,8 @@ open -a "$PWD/target/macos/PairFinder.app" "$PWD/docs" "$PWD/prototypes"
 
 Pass `--release` before the destination directory to build an optimized app
 and optimized Rust adapters for performance checks.
+For the optimized Apple Silicon build with the public compiler runtime and
+required notices, use the [release candidate mode](#public-source-runtime-release-candidate).
 
 The packager copies the [project license](../../LICENSE) to `Contents/Resources/LICENSE`.
 
@@ -263,12 +265,32 @@ the bundle, owned processes and registrations, temporary preferences and the
 `rust-src` component installed for this run.
 [Hosted bundle and launch receipt](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50875339498/job/157032686521)
 
-The source carries Apache-2.0 with the LLVM exception. The default packager
-still uses its stock Swift link. Issue 2 tracks review of the actual release
-bundle, its notices, and the applicable Apple terms.
-[Pinned source](https://github.com/swiftlang/llvm-project/blob/903b9faaae5c43ecc9b7e33f8db9c94c7429374a/compiler-rt/lib/builtins/os_version_check.c)
-· [Pinned license](https://github.com/swiftlang/llvm-project/blob/903b9faaae5c43ecc9b7e33f8db9c94c7429374a/compiler-rt/LICENSE.TXT)
-· [PairFinder distribution terms](https://github.com/OmniMCP-AI/pairfinder/issues/2)
+#### Public-source runtime release candidate
+
+On Apple Silicon, use a Rust build toolchain with the matching `rust-src`
+component and standard-library copyright and license files. Download the
+two pinned Swift LLVM inputs to a local directory and pass it to the packager.
+
+```sh
+mkdir -p ./target/compiler-rt ./target/macos-candidate
+upstream=https://raw.githubusercontent.com/swiftlang/llvm-project/903b9faaae5c43ecc9b7e33f8db9c94c7429374a/compiler-rt
+curl -fLSs "$upstream/lib/builtins/os_version_check.c" -o ./target/compiler-rt/os_version_check.c
+curl -fLSs "$upstream/LICENSE.TXT" -o ./target/compiler-rt/LICENSE.TXT
+bash prototypes/mac-shell/build-app.sh --release-candidate ./target/compiler-rt ./target/macos-candidate
+```
+
+`--release-candidate` selects the optimized build and checks both input
+digests before compiling the runtime for macOS 13. The packager publishes
+`PairFinder.app` only after the Swift link map assigns the live
+`___isPlatformVersionAtLeast` symbol to the public object, shows zero static
+archive members, and the build has included all eight Rust toolchain notices.
+The verified runtime license is in `Contents/Resources/LLVM-Compiler-RT/LICENSE.TXT`.
+Add `--with-drive-create` to include the optional Go helper and its notices.
+
+Use plain `--release` for the stock Swift link and the local Rust notice
+warnings described above. Issue 2 tracks review of the release bundle,
+its notices, and applicable Apple terms.
+[PairFinder distribution terms](https://github.com/OmniMCP-AI/pairfinder/issues/2)
 
 Repeat the release build with `CARGO_NET_OFFLINE=true`. Run `file` over the
 app's contents and `vtool -show-build` and `otool -l` on each executable. For
