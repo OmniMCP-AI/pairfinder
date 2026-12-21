@@ -100,11 +100,26 @@ and text in the file and keep the crate entries in `LC_ALL=C` order. Check the
 default graph for both `aarch64-apple-darwin` and `x86_64-apple-darwin` using
 `cargo tree --locked --edges normal,build --target <target>`.
 
-Distribution review separately covers the Rust standard library notices for
-the toolchain used to build the release and the Apple SDK terms raised by the
-pinned objc2 sources. Issue 2 tracks that review and the project license decision.
+The packager asks Cargo for the sysroot it used to build the helpers. It copies
+Rust's `COPYRIGHT-library.html` and the Apache-2.0, BSD-2-Clause, MIT, Unicode-3.0,
+and LLVM-exception texts into `Contents/Resources/Rust-Standard-Library/`. The
+official Rust compiler component supplies these files. If the selected toolchain
+lacks them, the packager warns and completes the local build.
+
+Before distributing the app, run `rustc --version --verbose` with the same
+compiler Cargo used and record its output. Compare the bundled Rust notices byte
+for byte with the files in the build sysroot's `share/doc/rust/`. Review the notice
+set when the toolchain changes.
 [Rust copyright notices](https://github.com/rust-lang/rust/blob/main/COPYRIGHT)
-· [objc2 licensing](https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md)
+
+The Rust 1.98 Apple Silicon helpers also linked `compiler_builtins`. Review
+`library/compiler-builtins/LICENSE.txt` at the recorded Rust commit for
+component-specific attributions, including the compiler-rt copyright notice.
+[Rust 1.98 compiler-builtins license](https://github.com/rust-lang/rust/blob/1.98.0/library/compiler-builtins/LICENSE.txt)
+
+Issue 2 tracks the Apple SDK terms raised by the pinned objc2 sources and the
+project license decision.
+[objc2 licensing](https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md)
 · [Xcode and Apple SDKs agreement](https://www.apple.com/legal/sla/docs/xcode.pdf)
 · [PairFinder distribution terms](https://github.com/OmniMCP-AI/pairfinder/issues/2)
 

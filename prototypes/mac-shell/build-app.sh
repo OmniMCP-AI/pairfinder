@@ -47,6 +47,27 @@ iconutil -c icns "$iconset" -o "$contents/Resources/PairFinder.icns"
     cargo tree --locked --offline --edges normal,build --prefix none --no-dedupe \
         --format '{p} | {l}' |
         sed '1d' | LC_ALL=C sort -u > "$scratch/cargo-inventory"
+
+    # Query the same compiler and flags Cargo used to build the helpers.
+    if ! rust_sysroot="$(cargo rustc --quiet --locked --offline --profile "$cargo_profile" \
+        --bin pairfinder-list -- --print sysroot)" || [[ "$rust_sysroot" != /* ]]; then
+        printf 'Could not locate Rust standard-library notices. Verify notices before distribution.\n' >&2
+        exit 0
+    fi
+    rust_docs="$rust_sysroot/share/doc/rust"
+    rust_copyright="$rust_docs/COPYRIGHT-library.html"
+    rust_licenses=("$rust_docs/licenses/"{Apache-2.0,BSD-2-Clause,LLVM-exception,MIT,Unicode-3.0}.txt)
+    for notice in "$rust_copyright" "${rust_licenses[@]}"; do
+        if [[ ! -f "$notice" || ! -r "$notice" || ! -s "$notice" ]]; then
+            printf 'Rust standard-library notices are incomplete in the build sysroot. Check %s before distribution.\n' \
+                "${notice##*/}" >&2
+            exit 0
+        fi
+    done
+    rust_notices="$contents/Resources/Rust-Standard-Library"
+    mkdir -p "$rust_notices/licenses"
+    cp "$rust_copyright" "$rust_notices/"
+    cp "${rust_licenses[@]}" "$rust_notices/licenses/"
 )
 sed -n 's/^Crate: //p' "$notices" > "$scratch/notice-inventory"
 if ! diff -u "$scratch/notice-inventory" "$scratch/cargo-inventory"; then
