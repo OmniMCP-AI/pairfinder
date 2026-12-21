@@ -133,6 +133,56 @@ project license decision.
 · [Xcode and Apple SDKs agreement](https://www.apple.com/legal/sla/docs/xcode.pdf)
 · [PairFinder distribution terms](https://github.com/OmniMCP-AI/pairfinder/issues/2)
 
+### Apple inputs in the macOS developer bundle
+
+An offline `build-app.sh --release` build at
+`98fe2310d972a82e3f8b69ffff9cd4cca2973915` used Xcode 27.0 (27A266a),
+macOS SDK 27.0 (26A425), Apple Swift 6.4, Apple Clang 21.0.0, and
+Cargo and Rust 1.98.0 on arm64 macOS 27.2.1 (26B131). The bundle contained
+the Swift app, 18 Rust helper executables, the plist, the icon, the Cargo
+notices, and six Rust notice files. The build sysroot lacked `rust-src` and
+the packager warned that the two compiler-builtins notice files were missing.
+The bundle contained no standalone SDK files, frameworks, libraries, or archives.
+
+All 19 Mach-O executables were arm64 and recorded the `MACOS` platform and
+linker version 27037.1 in `LC_BUILD_VERSION`. The Swift executable recorded
+`minos 13.0` and `sdk 13.0`, and Swift compilation used the installed 27.0 SDK.
+Every Rust helper recorded `minos 11.0` and `sdk 27.0`.
+
+All direct dylib install names used absolute macOS system paths. Each binary
+recorded `/usr/lib/dyld` as its loader.
+
+- The Swift app loads AVFoundation, AppKit, AudioToolbox, CFNetwork, Combine,
+  CoreFoundation, CoreGraphics, CoreMedia, CoreTransferable, CryptoKit,
+  Foundation, ImageIO, NetFS, QuickLookUI, SwiftUI, and Vision from
+  `/System/Library/Frameworks`. It also loads `libSystem.B.dylib` and
+  `libobjc.A.dylib` from `/usr/lib`.
+- Under `/usr/lib/swift`, the Swift app loads `libswiftAVFoundation`,
+  `libswiftCore`, `libswiftCoreFoundation`, `libswiftCoreMedia`, `libswiftDarwin`,
+  `libswiftDispatch`, `libswiftObjectiveC`, `libswiftUniformTypeIdentifiers`,
+  `libswift_Concurrency`, `libswift_StringProcessing`, and `libswiftos` dylibs.
+  It weak-links `libswiftAccelerate`, `libswiftCompression`, `libswiftCoreAudio`,
+  `libswiftCoreImage`, `libswiftCoreMIDI`, `libswiftIOKit`, `libswiftMetal`,
+  `libswiftOSLog`, `libswiftQuartzCore`, `libswiftQuickLookUI`, `libswiftSpatial`,
+  `libswiftXPC`, and `libswiftsimd` from that directory.
+- All 18 Rust helpers load CoreFoundation, CoreGraphics, Foundation, PDFKit,
+  and Vision, plus `/usr/lib/libSystem.B.dylib`, `/usr/lib/libiconv.2.dylib`,
+  and `/usr/lib/libobjc.A.dylib`.
+
+The Swift app recorded `LC_RPATH` entries for `/usr/lib/swift`, `@loader_path`,
+and `usr/lib/swift-6.2/macosx` under the local Xcode toolchain. Its link map
+recorded one statically linked Xcode runtime object,
+`os_version_check.c.o` from `usr/lib/clang/21/lib/darwin/libclang_rt.osx.a`
+in the Xcode toolchain. The Rust helpers' link maps listed SDK text stubs
+and showed no statically linked Xcode or Apple SDK objects.
+
+Repeat the release build with `CARGO_NET_OFFLINE=true`. Run `file` over the
+app's contents and `vtool -show-build` and `otool -l` on each executable. For
+the static inputs, collect a map per executable during packaging using a
+temporary Swift wrapper that adds `-Xlinker -map -Xlinker <map>` and a Cargo
+linker wrapper that passes `-Wl,-map,<map>` to Clang. Review each map's object
+file table.
+
 With PairFinder installed in Applications, select one or two folders in
 Finder and choose **Services → Open in PairFinder**. One folder opens a
 browser and two start a comparison in Finder's supplied order. Finder can
