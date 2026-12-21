@@ -461,6 +461,7 @@ struct EvidenceLocation {
 struct FieldValue {
     value: String,
     citation: Citation,
+    alternate_in_same_source: Option<Citation>,
     disagreement: Option<Citation>,
 }
 
@@ -771,11 +772,19 @@ impl Scanner<'_> {
             revision: revision.to_owned(),
         };
         if let Some(previous) = self.fields.get_mut(&field) {
-            if previous.disagreement.is_none()
-                && previous.citation.path != path.as_os_str().as_bytes()
-                && previous.value != value
-            {
+            if previous.disagreement.is_some() {
+                return;
+            }
+            if previous.citation.path == path.as_os_str().as_bytes() {
+                if previous.value != value && previous.alternate_in_same_source.is_none() {
+                    previous.alternate_in_same_source = Some(citation());
+                }
+            } else if previous.value != value {
                 previous.disagreement = Some(citation());
+            } else if let Some(alternate) = previous.alternate_in_same_source.take() {
+                // This file confirms the first value, so it disagrees with the alternate.
+                previous.citation = citation();
+                previous.disagreement = Some(alternate);
             }
         } else if self.fields.len() < MAX_CONFLICT_FIELDS {
             self.fields.insert(
@@ -783,6 +792,7 @@ impl Scanner<'_> {
                 FieldValue {
                     value,
                     citation: citation(),
+                    alternate_in_same_source: None,
                     disagreement: None,
                 },
             );

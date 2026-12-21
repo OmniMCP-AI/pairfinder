@@ -893,6 +893,49 @@ fn reports_conflicting_values_beyond_the_top_citations() {
 }
 
 #[test]
+fn reports_disagreement_when_a_source_also_contains_the_other_sources_value() {
+    use serde_json::json;
+
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("internal.md");
+    let second = root.path().join("public.txt");
+    let shared = "Launch date: 12 June";
+    let differing = "Launch date: 19 June";
+    let both = format!("{shared}\n{differing}\n");
+    fs::write(&first, &both).unwrap();
+    let grant = json(query("scope", root.path(), &[]));
+    let mut session = TextSession::start(root.path(), grant.as_str().unwrap());
+    let question = json!({"question": "What is the launch date?"});
+    assert_eq!(
+        session.request(question.clone())["result"]["conflicts"],
+        json!([])
+    );
+
+    // Give each file the two values in turn, preserving both directory entries.
+    for (mixed, single) in [(&first, &second), (&second, &first)] {
+        fs::write(mixed, &both).unwrap();
+        fs::write(single, shared).unwrap();
+        let response = session.request(question.clone());
+        let conflicts = response["result"]["conflicts"].as_array().unwrap();
+        assert_eq!(conflicts.len(), 1, "{response}");
+        assert_eq!(conflicts[0]["field"], "launch date");
+        for (file, line, text) in [(mixed, 2, differing), (single, 1, shared)] {
+            let name = file.file_name().unwrap().as_encoded_bytes();
+            let citation = conflicts[0]["citations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|citation| citation["path"] == json!(name))
+                .unwrap();
+            assert_eq!(citation["line"], line);
+            assert_eq!(citation["text"], text);
+            let passage = session.request(json!({"citation": citation}));
+            assert_eq!(passage["result"]["lines"][line - 1], text);
+        }
+    }
+}
+
+#[test]
 fn stops_at_the_source_limit_and_discloses_partial_coverage() {
     let root = tempfile::tempdir().unwrap();
     for index in 0..130 {
