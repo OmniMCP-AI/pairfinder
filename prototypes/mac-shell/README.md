@@ -1008,10 +1008,15 @@ account separately in rclone with the Google Drive read-only scope. Use
 names that identify the account and location, such as `Personal Drive`
 and `Work Team Drive`. For a restricted team folder, configure a Shared Drive
 remote with the team account and set its root folder ID to the authorized
-folder. See the [rclone Google Drive setup guide](https://rclone.org/drive/).
+folder. Follow the [rclone Google Drive setup guide](https://rclone.org/drive/)
+and use your own [Google Drive OAuth client](https://rclone.org/drive/#making-your-own-client-id)
+when configuring the remote, as rclone recommends.
 PairFinder discovers configured Drive remote names through `rclone listremotes
 --json`. rclone handles sign-in and token refresh. PairFinder browses the chosen
 folder one level at a time and never synchronizes a drive.
+Set credentials and folder scope on each named remote. PairFinder ignores
+Drive-wide `RCLONE_DRIVE_*` environment defaults so they cannot reroute the
+selected account or widen its configured folder.
 
 Pick a remote, optionally enter a relative folder path, and choose **Browse**.
 The folder header identifies the configured location, such as My Drive or a
@@ -1039,8 +1044,11 @@ directory in the selected download folder.
 
 Use rclone 1.68 or later in `PATH`, `/opt/homebrew/bin`, or `/usr/local/bin`. Set
 `PAIRFINDER_RCLONE` to an absolute executable path for another installation.
-`PAIRFINDER_CLOUD` can point to a custom PairFinder adapter. Tests use a local
-fixture for account switching, revoked access, and interrupted downloads.
+`PAIRFINDER_CLOUD` can point to a custom PairFinder adapter. The adapter was
+checked with rclone v1.76.0 and two synthetic accounts on a local HTTPS fixture.
+The check covered personal and restricted Shared Drive listings, cross-account
+selection rejection, verified preview and download, revoked access, and a
+truncated transfer. Live Google Drive sign-in and permissions remain unverified.
 
 To copy from a mounted SMB share to Google Drive, configure a separate rclone
 Drive remote with upload access. For a team drive, select that Shared Drive in
