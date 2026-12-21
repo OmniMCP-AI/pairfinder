@@ -53,6 +53,7 @@ private struct ArchiveMatch: Decodable, Identifiable {
     let package: String
     let source: String
     let createdAt: TimeInterval
+    let retirementAvailable: Bool?
 
     var id: Key { Key(version: version, path: path) }
     var name: String { URL(fileURLWithPath: path).lastPathComponent }
@@ -60,6 +61,7 @@ private struct ArchiveMatch: Decodable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case version = "id"
         case createdAt = "created_at"
+        case retirementAvailable = "retirement_available"
         case path, kind, package, source
     }
 }
@@ -100,8 +102,8 @@ struct ColdStorageSheet: View {
     @State private var destination: Data?
     @State private var preview: ArchivePreview?
     @State private var receipt: ArchiveReceipt?
-    @State private var reviewingRetirement = false
-    @State private var retiredID: String?
+    @State private var retirementReview: ArchiveReceipt?
+    @State private var retired: [String: (id: String, folder: Data)] = [:]
     @State private var query = ""
     @State private var matches: ArchiveSearch?
     @State private var selected: ArchiveMatch.Key?
@@ -121,8 +123,15 @@ struct ColdStorageSheet: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .disabled(progress != nil)
-            if mode == .create { createView } else { catalogView }
+            .disabled(progress != nil || retirementReview != nil)
+            if let retirementReview {
+                retirementView(retirementReview)
+                Spacer()
+            } else if mode == .create {
+                createView
+            } else {
+                catalogView
+            }
 
             if let progress { ProgressView(progress) }
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
@@ -146,7 +155,6 @@ struct ColdStorageSheet: View {
             notice = nil
             error = nil
             restoreTarget = nil
-            reviewingRetirement = false
             if newMode == .browse { search() }
         }
         .onDisappear {
@@ -185,7 +193,18 @@ struct ColdStorageSheet: View {
                     Button("Create Verified Archive") { create(preview) }
                         .disabled(progress != nil)
                 } else if let receipt {
-                    retirementView(receipt)
+                    Text("Verified archive saved at \(receipt.package).")
+                        .textSelection(.enabled)
+                    if let result = retired[receipt.package] {
+                        Text("Original moved to \(display(result.folder)). Recovery ID \(result.id).")
+                            .textSelection(.enabled)
+                    } else {
+                        Text("Originals remain in place.")
+                        if receipt.retirement != nil {
+                            Button("Review Original Retirement…") { retirementReview = receipt }
+                                .disabled(progress != nil)
+                        }
+                    }
                     Spacer()
                 } else {
                     Spacer()
@@ -196,41 +215,30 @@ struct ColdStorageSheet: View {
 
     private func retirementView(_ receipt: ArchiveReceipt) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Verified archive saved at \(receipt.package).")
-                .textSelection(.enabled)
-            if let retiredID {
-                Text("Original moved to Recovery. Restore it from Recovery using ID \(retiredID).")
-                    .textSelection(.enabled)
+            Text("Archive  \(receipt.package)").textSelection(.enabled)
+            if let original = receipt.retirementOriginal, let approval = receipt.retirement {
+                Text("Original to move  \(original)").textSelection(.enabled)
                 if let recoveryFolder {
                     Text("Recovery folder  \(display(recoveryFolder))").textSelection(.enabled)
                 }
-            } else if let approval = receipt.retirement, let original = receipt.retirementOriginal {
-                if reviewingRetirement {
-                    Text("Original to move  \(original)").textSelection(.enabled)
-                    if let recoveryFolder {
-                        Text("Recovery folder  \(display(recoveryFolder))").textSelection(.enabled)
-                    }
-                    Text("You can restore the original from Recovery. The move keeps its contents on this volume and reclaims no file space.")
-                    HStack {
-                        Button("Choose Recovery Folder…") {
-                            chooseFolder("Choose a private Recovery folder on the original’s volume", canCreate: false) {
-                                recoveryFolder = $0
-                            }
+                Text("PairFinder rechecks the archive and original before moving. Recovery keeps the original on this volume so you can restore it.")
+                HStack {
+                    Button("Choose Recovery Folder…") {
+                        chooseFolder("Choose a private Recovery folder on the original’s volume", canCreate: false) {
+                            recoveryFolder = $0
                         }
-                        Button("Cancel Review") { reviewingRetirement = false }
-                        Button("Move Original to Recovery") {
-                            if let recoveryFolder { retire(approval, to: recoveryFolder) }
-                        }
-                        .disabled(recoveryFolder == nil)
                     }
-                    .disabled(progress != nil)
-                } else {
-                    Text("The original remains in place.")
-                    Button("Review Original Retirement…") { reviewingRetirement = true }
-                        .disabled(progress != nil)
+                    Button("Cancel Review") {
+                        retirementReview = nil
+                        error = nil
+                        notice = nil
+                    }
+                    Button("Move Original to Recovery") {
+                        if let recoveryFolder { retire(approval, package: receipt.package, to: recoveryFolder) }
+                    }
+                    .disabled(recoveryFolder == nil)
                 }
-            } else {
-                Text("Originals remain in place.")
+                .disabled(progress != nil)
             }
         }
     }
@@ -265,7 +273,7 @@ struct ColdStorageSheet: View {
             }
             HStack {
                 Button("Choose Restore Folder…") {
-                    guard let match = matches?.matches.first(where: { $0.id == selected }) else { return }
+                    guard let match = selectedMatch else { return }
                     chooseFolder("Choose where to restore \(match.name)") { folder in
                         restore(RestoreTarget(match: match, folder: folder), policy: "skip")
                     }
@@ -275,8 +283,17 @@ struct ColdStorageSheet: View {
                     Button("Keep Both") { restore(restoreTarget, policy: "keep-both") }
                         .disabled(progress != nil)
                 }
+                if let match = selectedMatch, match.retirementAvailable == true,
+                   retired[match.package] == nil {
+                    Button("Review Original Retirement…") { reviewRetirement(match) }
+                        .disabled(progress != nil)
+                }
             }
         }
+    }
+
+    private var selectedMatch: ArchiveMatch? {
+        matches?.matches.first { $0.id == selected }
     }
 
     private func display(_ path: Data) -> String {
@@ -369,8 +386,6 @@ struct ColdStorageSheet: View {
     private func review(_ folder: Data) {
         preview = nil
         receipt = nil
-        retiredID = nil
-        reviewingRetirement = false
         do {
             let catalog = try catalogURL()
             try prepareCatalog(catalog, destination: folder)
@@ -397,7 +412,19 @@ struct ColdStorageSheet: View {
         } catch { self.error = error.localizedDescription }
     }
 
-    private func retire(_ approval: String, to recovery: Data) {
+    private func reviewRetirement(_ match: ArchiveMatch) {
+        do {
+            let catalog = try catalogURL()
+            restoreTarget = nil
+            submit([Data("review-retirement".utf8), Data(catalog.path.utf8),
+                    Data(match.version.utf8), Data(match.path.utf8)],
+                   progress: "Opening retirement review…") { (receipt: ArchiveReceipt) in
+                retirementReview = receipt
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func retire(_ approval: String, package: String, to recovery: Data) {
         do {
             let journal = try FileOperations.journalURL()
             let storage = journal.deletingLastPathComponent().appendingPathComponent("PairFinder", isDirectory: true)
@@ -405,8 +432,11 @@ struct ColdStorageSheet: View {
                     Data(journal.path.utf8), Data(storage.path.utf8)],
                    progress: "Rechecking the archive and original…", writing: true, cancellable: true,
                    cancellationNotice: "Retirement cancelled. The original is still in place.") { (result: ArchiveRetirement) in
-                retiredID = result.id
-                reviewingRetirement = false
+                retired[package] = (result.id, recovery)
+                retirementReview = nil
+                if mode == .browse {
+                    notice = "Original moved to \(display(recovery)). Recovery ID \(result.id)."
+                }
                 didWrite()
             }
         } catch { self.error = error.localizedDescription }

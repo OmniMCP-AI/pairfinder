@@ -272,8 +272,49 @@ fn a_same_volume_archive_cannot_authorize_retirement() {
     let fixture = Fixture::new();
     let receipt = fixture.archive_one();
     assert!(receipt.get("retirement").is_none());
+    failing(
+        review_retirement(&fixture, &receipt, "draft.txt"),
+        "No retirement review is available",
+    );
     assert_eq!(
         fs::read(fixture.source.join("draft.txt")).unwrap(),
+        b"draft\n"
+    );
+}
+
+#[test]
+fn malformed_retirement_data_leaves_archive_search_and_restore_available() {
+    let fixture = Fixture::new();
+    let receipt = fixture.archive_one();
+    let id = receipt["id"].as_str().unwrap();
+    let path = fixture.catalog.join(format!("{id}.json"));
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["retirement"] = serde_json::json!("incomplete receipt");
+    fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    let report = json(
+        cli("search")
+            .arg(&fixture.catalog)
+            .arg("draft.txt")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(report["matches"][0]["path"], "draft.txt");
+    assert_eq!(report["matches"][0]["retirement_available"], false);
+    failing(
+        review_retirement(&fixture, &receipt, "draft.txt"),
+        "No retirement review is available",
+    );
+    let restored = json(restore(
+        &fixture,
+        &receipt,
+        "draft.txt",
+        "draft.txt",
+        "skip",
+    ));
+    assert_eq!(restored["status"], "restored");
+    assert_eq!(
+        fs::read(fixture.restore.join("draft.txt")).unwrap(),
         b"draft\n"
     );
 }
@@ -297,6 +338,14 @@ fn retire(recovery: &Path, receipt: &Value) -> Command {
     command
 }
 
+fn review_retirement(fixture: &Fixture, archive: &Value, item: &str) -> Output {
+    cli("review-retirement")
+        .arg(&fixture.catalog)
+        .args([archive["id"].as_str().unwrap(), item])
+        .output()
+        .unwrap()
+}
+
 fn recovery_command(recovery: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_pairfinder-recovery"));
     command.arg(recovery);
@@ -314,6 +363,19 @@ fn an_independent_archive_can_be_retired_to_recovery_and_restored() {
     let receipt = fixture.archive_one();
     assert_eq!(fs::read(&original).unwrap(), b"draft\n");
     let package = Path::new(receipt["package"].as_str().unwrap());
+    let results = json(
+        cli("search")
+            .arg(&fixture.catalog)
+            .arg("draft.txt")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(results["matches"][0]["retirement_available"], true);
+    let reviewed = json(review_retirement(&fixture, &receipt, "draft.txt"));
+    assert_eq!(reviewed["retirement_original"], original.to_str().unwrap());
+    assert_eq!(reviewed["package"], receipt["package"]);
+    assert_eq!(fs::read(&original).unwrap(), b"draft\n");
+    assert_eq!(fs::read_dir(recovery.path()).unwrap().count(), 0);
     let cancelled = cli("--cancel-stdin")
         .arg("retire")
         .arg(recovery.path())
@@ -325,7 +387,7 @@ fn an_independent_archive_can_be_retired_to_recovery_and_restored() {
     assert_eq!(fs::read(&original).unwrap(), b"draft\n");
     assert_eq!(fs::read_dir(recovery.path()).unwrap().count(), 0);
 
-    let retired = json(retire(recovery.path(), &receipt).output().unwrap());
+    let retired = json(retire(recovery.path(), &reviewed).output().unwrap());
     assert!(!original.exists());
     assert_eq!(
         fs::read(package.join("files/draft.txt")).unwrap(),
@@ -416,6 +478,7 @@ fn retirement_preserves_the_original_after_verification_or_permission_failures()
         fixture.archive = archive_folder.path().canonicalize().unwrap();
         let original = fixture.source.join("draft.txt");
         let receipt = fixture.archive_one();
+        let reviewed = json(review_retirement(&fixture, &receipt, "draft.txt"));
         let package = Path::new(receipt["package"].as_str().unwrap());
         let copy = package.join("files/draft.txt");
         let mut expected = &b"draft\n"[..];
@@ -446,7 +509,7 @@ fn retirement_preserves_the_original_after_verification_or_permission_failures()
             }
             _ => unreachable!(),
         }
-        let output = retire(recovery.path(), &receipt).output().unwrap();
+        let output = retire(recovery.path(), &reviewed).output().unwrap();
         assert!(
             !output.status.success(),
             "retirement was allowed after {failure}"
