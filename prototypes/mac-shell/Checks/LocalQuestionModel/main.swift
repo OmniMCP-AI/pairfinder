@@ -23,6 +23,17 @@ private final class ModelFixture: URLProtocol {
         let schema = definition["schema"] as! [String: Any]
         precondition(format["type"] as? String == "json_schema" && definition["strict"] as? Bool == true)
         let question = messages[1]["content"]
+        if definition["name"] as? String == "pairfinder_selection_status_field" {
+            let properties = schema["properties"] as! [String: [String: Any]]
+            let actions = properties["action"]?["enum"] as? [String]
+            guard Set(actions ?? []) == ["video_duration", "file_size", "file_count", "unsupported"],
+                  question == "Give me a tally of the regular files in this selection." else {
+                client?.urlProtocol(self, didFailWithError: URLError(.cannotParseResponse))
+                return
+            }
+            respond(#"{"action":"file_count"}"#, from: url)
+            return
+        }
         if definition["name"] as? String == "pairfinder_draft_grouping" {
             let properties = schema["properties"] as! [String: [String: Any]]
             precondition(schema["additionalProperties"] as? Bool == false && schema["required"] as? [String] == ["action"])
@@ -103,6 +114,10 @@ struct ModelChecks {
     static func main() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ModelFixture.self]
+        let field = try await LocalQuestionModel.selectionField(
+            description: "Give me a tally of the regular files in this selection.", model: "fixture-model", configuration: config
+        )
+        precondition(field == .fileCount)
         func group(_ refinement: String) async throws -> Bool {
             try await LocalQuestionModel.draftsWithCustomers(refinement: refinement, model: "fixture-model", configuration: config)
         }
