@@ -826,8 +826,9 @@ struct SpringCleaningSheet: View {
     private func runReview(id: UUID, recording grouping: DraftGrouping?) {
         let storage = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("PairFinder").path
+        let reviewedGrouping: DraftGrouping = draftsWithCustomers ? .customer : .together
         guard var arguments = request.reviewArguments(
-            folderApproved: folderApproved, draftsWithCustomers: draftsWithCustomers,
+            folderApproved: folderApproved, draftsWithCustomers: reviewedGrouping.draftsWithCustomers,
             exclusions: exclusions, purposeStorage: storage
         ) else { return }
         let pipe: Pipe?
@@ -843,11 +844,12 @@ struct SpringCleaningSheet: View {
             output.append(data)
             if report == nil, !batchRunning, let end = output.firstIndex(of: 10) {
                 do {
-                    report = try CleaningCommands.decode(CleaningReport.self, from: Data(output[..<end]))
+                    let reviewed = try CleaningCommands.decode(CleaningReport.self, from: Data(output[..<end]))
+                    report = reviewed
                     output.removeSubrange(...end)
                     loading = false
-                    if let scope = preferenceScope, let grouping {
-                        groupingPreferences.observe(grouping, in: scope, visit: correctionVisit)
+                    if request.skill == nil, let scope = preferenceScope, grouping != nil || reviewed.plan != nil {
+                        groupingPreferences.observe(reviewedGrouping, in: scope, visit: correctionVisit, isCorrection: grouping != nil)
                     }
                     refreshSuggestions()
                     onReview()

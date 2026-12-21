@@ -122,6 +122,41 @@ func fixture() throws {
     try expect(reopened.workflowSuggestion(in: recurring, visit: second) == nil, "Opting out should hide pending workflow offers.")
     try expect(reopened.suggestion(in: recurring, visit: second) == .customer,
                "Opting out of workflow offers should preserve the local grouping suggestion.")
+
+    let remembered = Data("/fixtures/remembered-workflow".utf8)
+    store.observe(.customer, in: remembered, visit: first)
+    store.observe(.customer, in: remembered, visit: second)
+    store.remember(.customer, in: remembered, visit: second)
+    store.workflowOffersEnabled = true
+
+    let firstUse = UUID(), secondUse = UUID()
+    store.observe(.customer, in: remembered, visit: firstUse, isCorrection: false)
+    store.observe(.customer, in: remembered, visit: firstUse, isCorrection: false)
+    try expect(store.workflowSuggestion(in: remembered, visit: firstUse) == nil,
+               "Refreshing one review with a remembered grouping should not count twice.")
+    reopened.observe(.customer, in: remembered, visit: secondUse, isCorrection: false)
+    try expect(reopened.workflowSuggestion(in: remembered, visit: secondUse) == .customer,
+               "Using a remembered grouping on a second visit should offer to save the workflow.")
+    try expect(reopened.suggestion(in: remembered, visit: secondUse) == nil,
+               "Using the remembered grouping should not ask to remember it again.")
+    store.workflowOffersEnabled = false
+    store.workflowOffersEnabled = true
+    let afterOptOut = UUID(), nextUse = UUID()
+    reopened.observe(.customer, in: remembered, visit: afterOptOut, isCorrection: false)
+    try expect(reopened.workflowSuggestion(in: remembered, visit: afterOptOut) == nil,
+               "Opting out should clear past use of a remembered workflow.")
+    reopened.observe(.customer, in: remembered, visit: nextUse, isCorrection: false)
+    reopened.dismissWorkflowSuggestion(.customer, in: remembered, visit: nextUse)
+    store.observe(.customer, in: remembered, visit: firstUse, isCorrection: false)
+    store.observe(.customer, in: remembered, visit: secondUse, isCorrection: false)
+    try expect(store.workflowSuggestion(in: remembered, visit: secondUse) == nil,
+               "A dismissed workflow should stay quiet when the remembered grouping is used again.")
+
+    let builtIn = Data("/fixtures/built-in-grouping".utf8)
+    store.observe(.together, in: builtIn, visit: firstUse, isCorrection: false)
+    store.observe(.together, in: builtIn, visit: secondUse, isCorrection: false)
+    try expect(store.workflowSuggestion(in: builtIn, visit: secondUse) == nil,
+               "Using the built-in default should not trigger an offer to save a workflow.")
 }
 
 do {
