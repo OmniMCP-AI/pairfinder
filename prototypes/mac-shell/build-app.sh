@@ -25,6 +25,7 @@ fi
 scratch="$(mktemp -d "$destination/.pairfinder-build.XXXXXX")"
 trap 'find "$scratch" -depth -delete' EXIT
 contents="$scratch/Contents"
+notices="$shell_root/CARGO-THIRD-PARTY-NOTICES.txt"
 mkdir -p "$contents/MacOS" "$contents/Resources/Helpers"
 
 icon_source="$project_root/assets/brand/pairfinder-icon-v2-dark-1024.png"
@@ -40,13 +41,24 @@ iconutil -c icns "$iconset" -o "$contents/Resources/PairFinder.icns"
 
 (
     cd "$project_root"
-    CARGO_TARGET_DIR="$scratch/rust" cargo build --locked --profile "$cargo_profile" --bins
+    export CARGO_TARGET_DIR="$scratch/rust"
+    cargo build --locked --profile "$cargo_profile" --bins
+    # Compare the default build graph with the crate entries in the notice file.
+    cargo tree --locked --offline --edges normal,build --prefix none --no-dedupe \
+        --format '{p} | {l}' |
+        sed '1d' | LC_ALL=C sort -u > "$scratch/cargo-inventory"
 )
+sed -n 's/^Crate: //p' "$notices" > "$scratch/notice-inventory"
+if ! diff -u "$scratch/notice-inventory" "$scratch/cargo-inventory"; then
+    printf 'Update %s for the locked macOS Cargo build.\n' "$notices" >&2
+    exit 1
+fi
 swift build --package-path "$shell_root" --scratch-path "$scratch/swift" --configuration "$configuration" --product MacShellSpike
 swift_products="$(swift build --package-path "$shell_root" --scratch-path "$scratch/swift" --configuration "$configuration" --show-bin-path)"
 
 cp "$shell_root/Info.plist" "$contents/Info.plist"
 cp "$swift_products/MacShellSpike" "$contents/MacOS/PairFinder"
+cp "$notices" "$contents/Resources/"
 for helper in "$scratch/rust/$configuration"/pairfinder-*; do
     if [[ -f "$helper" && -x "$helper" ]]; then
         cp "$helper" "$contents/Resources/Helpers/"
