@@ -75,6 +75,7 @@ struct ManualChangeHistorySheet: View {
     }
 
     let recoveryRoot: Data?
+    var verifiedRecoveryFolder: RecoveryFolderChoice? = nil
     let onFileChange: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var worker = ListingWorker()
@@ -88,7 +89,7 @@ struct ManualChangeHistorySheet: View {
     @State private var chosenRecoveryRoot: Data?
 
     private var busy: Bool { running || batchUndo != nil }
-    private var undoRecoveryRoot: Data? { chosenRecoveryRoot ?? recoveryRoot }
+    private var undoRecoveryRoot: Data? { chosenRecoveryRoot ?? verifiedRecoveryFolder?.path ?? recoveryRoot }
 
     private let chooseRecovery = "Choose a private Recovery folder on the same volume, then review the change again."
 
@@ -267,11 +268,16 @@ struct ManualChangeHistorySheet: View {
 
     private func submitUndo(_ item: ManualChange, completion: @escaping (Result<Data, Error>) -> Void) {
         var arguments = [Data("undo".utf8), Data(item.id.utf8)]
-        if item.needsRecoverySelection, let undoRecoveryRoot {
-            arguments.append(undoRecoveryRoot)
-        }
         undoErrors[item.id] = nil
-        submit(arguments, completion: completion)
+        do {
+            if item.needsRecoverySelection, let undoRecoveryRoot {
+                let verifiedFolder = chosenRecoveryRoot == nil ? verifiedRecoveryFolder : nil
+                arguments += try verifiedFolder?.adapterArguments() ?? [undoRecoveryRoot]
+            }
+            submit(arguments, completion: completion)
+        } catch {
+            completion(.failure(error))
+        }
     }
 
     private func chooseRecoveryFolder() {

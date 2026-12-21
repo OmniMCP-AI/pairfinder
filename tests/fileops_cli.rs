@@ -4,7 +4,7 @@ use std::{
     fs,
     io::{self, Write},
     os::fd::OwnedFd,
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     os::unix::net::UnixStream,
     path::Path,
     process::{Command, Stdio},
@@ -580,6 +580,57 @@ fn undo_recovers_only_the_new_keep_both_file_after_restart() -> io::Result<()> {
     let path = tree.path().canonicalize()?.join("notes (2).txt");
     recovery.restore(&items[0].id, &path)?;
     assert_eq!(fs::read(path)?, b"");
+    Ok(())
+}
+
+#[test]
+fn undo_with_a_remembered_recovery_folder_checks_the_selected_identity() -> io::Result<()> {
+    let tree = tempfile::tempdir()?;
+    let root = tree.path();
+    let selected = root.join("selected");
+    let other = root.join("other");
+    for folder in [&selected, &other] {
+        fs::DirBuilder::new().mode(0o700).create(folder)?;
+    }
+    let metadata = fs::metadata(&selected)?;
+    #[cfg(target_os = "macos")]
+    let birth = {
+        let stat = rustix::fs::stat(&selected)?;
+        Some([stat.st_birthtime, stat.st_birthtime_nsec])
+    };
+    #[cfg(target_os = "linux")]
+    let birth: Option<[i64; 2]> = None;
+    let identity = serde_json::json!({
+        "device": metadata.dev(),
+        "inode": metadata.ino(),
+        "kind": metadata.mode() & u32::from(libc::S_IFMT),
+        "birth": birth,
+    })
+    .to_string();
+    let created = journal_command(root, &["create", "--skip", "notes.txt"])?;
+    assert!(created.status.success(), "{:?}", created.stderr);
+    let id = completed_operation_id(root)?;
+
+    let rejected = journal_command(root, &["undo", &id, "--root-identity", &identity, "other"])?;
+    assert!(!rejected.status.success());
+    let message = String::from_utf8_lossy(&rejected.stderr);
+    assert!(message.contains("Recovery folder has changed"), "{message}");
+    assert!(root.join("notes.txt").is_file());
+    assert_eq!(fs::read_dir(other)?.count(), 0);
+    assert_eq!(completed_operation_id(root)?, id);
+
+    let undone = journal_command(
+        root,
+        &["undo", &id, "--root-identity", &identity, "selected"],
+    )?;
+    assert!(
+        undone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&undone.stderr)
+    );
+    assert!(!root.join("notes.txt").exists());
+    let recovery = pairfinder_core::recovery::Recovery::open(selected.canonicalize()?)?;
+    assert_eq!(recovery.items()?.len(), 1);
     Ok(())
 }
 
