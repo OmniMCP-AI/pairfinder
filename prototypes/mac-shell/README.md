@@ -89,11 +89,19 @@ and optimized Rust adapters for performance checks.
 
 The default developer bundle builds without Go. To enable new Google Drive relay
 copies in a local developer bundle, add `--with-drive-create` and build with Go
-1.26 or later. The packager
-builds the pinned helper into `Contents/Resources/Helpers/` and PairFinder finds
-it there automatically. Running the resulting bundle requires no Go toolchain.
-Before distributing a bundle that includes the Drive helper, audit and include
-the Go toolchain and dependency notices separately from the Cargo notices.
+1.26 or later. The packager builds the pinned helper into
+`Contents/Resources/Helpers/` and PairFinder finds it there automatically.
+Running the resulting bundle requires no Go toolchain.
+
+The opt-in bundle also includes `Contents/Resources/Go-Drive-Create/`.
+`BUILD-INFO.txt` records the helper's toolchain and linked module versions and
+checksums. `modules/` holds license and notice files from those verified module
+sources by path and version. `toolchain/` holds the matching Go license and
+patent grant, the selected standard-library vendor notices, and identified
+source-header attributions. The Go 1.26.0 Apple Silicon build records 60 of the
+61 module requirements. The remaining entry is the Linux procfs module.
+Review this inventory and embedded third-party content before distribution,
+and audit the notice set when the Go toolchain or module versions change.
 [PairFinder distribution terms](https://github.com/OmniMCP-AI/pairfinder/issues/2)
 
 The bundle includes `Contents/Resources/CARGO-THIRD-PARTY-NOTICES.txt` for
