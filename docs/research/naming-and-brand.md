@@ -30,6 +30,11 @@ Checked against crates.io, the npm registry, domain registration and public trad
   Apple's **FINDER**, registration 3759798, with status `REGISTERED`.
   [USPTO Full Mark search help](https://tmsearch.uspto.gov/?page=help),
   [USPTO positive-control record](https://tmsearch.uspto.gov/search/search-results/77523707)
+- On the same date, the WIPO Global Brand Database returned no results using **Match exact expression**
+  for `PairFinder`, `Pair Finder` and `Pair-Finder`, with no office, designation or class filters.
+  The control `FINDER` returned records through the same interface.
+  [WIPO Global Brand Database](https://branddb.wipo.int/en/similarname) ·
+  [Database coverage](https://branddb.wipo.int/en/coverage)
 - Apple lists **Finder®** as operating system software. The USPTO records Apple's **FINDER** as an
   active standard-character U.S. registration (serial 77523707, registration 3759798, renewed in 2019).
   Its Class 9 goods include file organization, management and browsing software, which overlaps with
@@ -52,7 +57,7 @@ Checked against crates.io, the npm registry, domain registration and public trad
   [Simplified Media](https://simplifiedmedia.net/index.html),
   [TinyNinza Pair Finder](https://tinyninza.com/games/pairfinder/)
 
-The exact-name U.S. federal search is one part of screening. Before public release, have trademark
+The exact-name U.S. and WIPO searches are part of screening. Before public release, have trademark
 counsel assess the name and final icon in the intended markets, including the similar names and
 third-party uses above.
 The search should cover similar registered and pending marks, unregistered uses and related goods and

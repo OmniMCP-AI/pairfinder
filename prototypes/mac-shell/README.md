@@ -195,6 +195,16 @@ recorded one statically linked Xcode runtime object,
 in the Xcode toolchain. The Rust helpers' link maps listed SDK text stubs
 and showed no statically linked Xcode or Apple SDK objects.
 
+The Xcode 27.0 arm64 runtime member and a build of the public Swift 6.4.0
+LLVM source had the same 15 imported symbol names, three exported symbol
+names and 409-byte string section. The rebuilt machine-code section differed.
+The public source uses Apache-2.0 with the LLVM exception. The comparison
+identifies a source candidate. The exact provenance and distribution terms
+of the member from the Xcode archive remain under review in issue 2.
+[Pinned source](https://github.com/swiftlang/llvm-project/blob/903b9faaae5c43ecc9b7e33f8db9c94c7429374a/compiler-rt/lib/builtins/os_version_check.c)
+· [Source license](https://github.com/swiftlang/llvm-project/blob/903b9faaae5c43ecc9b7e33f8db9c94c7429374a/compiler-rt/LICENSE.TXT)
+· [Runtime comparison](https://github.com/OmniMCP-AI/pairfinder/issues/2#compiler-runtime-source-comparison)
+
 Repeat the release build with `CARGO_NET_OFFLINE=true`. Run `file` over the
 app's contents and `vtool -show-build` and `otool -l` on each executable. For
 the static inputs, collect a map per executable during packaging using a
@@ -1783,6 +1793,23 @@ with a 5 ms polling interval. The script removes its processes, temporary
 Launch Services registration, fixture preferences and files when it exits.
 The benchmark bundle uses a unique identifier with Finder Services and URL
 scheme registrations removed.
+
+The stock optimized bundle at `27331bf` ran on hosted macOS 26.7.3 on a
+virtual Apple M1 with three vCPUs, 7 GiB of RAM and local APFS. With a
+cache-warm 100,000-entry folder, seven fresh processes opened the exact
+folder, moved to a different visible filename on scroll and exposed all
+100,000 rows. First use took 3.789 seconds to the accessible window and
+4.090 seconds to confirmed scroll. One trial met the 1.5-second window
+target. All seven exceeded one second to first scroll.
+[Stock hosted benchmark](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50813854928/job/156818633199)
+
+A separate instrumented build on the same hosted macOS version measured
+2.289 seconds from Swift entry to window attachment on first use, compared
+with 0.828–1.047 seconds on repeats. Attachment to the first accessibility
+observation of the window took 1.098–1.685 seconds. The instrumentation and
+accessibility observation affect timing. The stock run remains the
+acceptance result, and issue 10 remains open.
+[Hosted startup phase diagnostic](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50818805995/job/156835673889)
 
 On 2026-12-21, commit `de608c2bf74a4d8ca2ceed8301ffdb99aaf85a3d` ran with
 the isolated benchmark bundle on an Apple M4 Mac mini with 24 GiB RAM, macOS
