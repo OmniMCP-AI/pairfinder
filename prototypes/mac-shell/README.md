@@ -581,7 +581,8 @@ Use separate operations when a rename needs the original name of another item
 in the batch.
 The app runs the batch in order and lists each result, including failures.
 **Cancel Batch** requests cancellation of the active file or folder copy before
-it is published and leaves later items unprocessed. An unresponsive drive or
+it is published, including while it waits for Manual Change History, and leaves
+later items unprocessed. An unresponsive drive or
 share can delay cancellation. Copies that have begun publishing report their
 actual result. **Stop After Current** lets the active operation finish. Recorded
 batches stay grouped after restart in **Recovery → Manual Change History**. Review the listed
