@@ -224,7 +224,7 @@ missing, repeated or extra fields, and refuses links to files, packages,
 unavailable folders and any other action.
 [Apple’s custom URL scheme documentation](https://developer.apple.com/documentation/xcode/defining-a-custom-url-scheme-for-your-app)
 
-The primary browser participates in SwiftUI external-event routing on macOS 26.
+The primary browser uses SwiftUI external-event routing on macOS 15 and 26.
 On hosted macOS 26.7.3, both the standard and isolated bundles finished a cold
 folder launch without displaying a browser when every scene opted out.
 Enabling the same routing on a physical Mac running macOS 27.2.1 created two
@@ -243,9 +243,24 @@ The first-scroll timing target remains open.
 [Hosted routing check](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50771541729/job/156675200493)
 · [First-scroll timing](https://github.com/OmniMCP-AI/pairfinder/issues/10)
 
+On hosted arm64 macOS 15.8.3 (24H241) with Xcode 16.4, the release build at
+`8a5ce18` showed one browser on plain launch and zero after a 15-second cold
+folder open. The fix at `2609fa0` passed all four Launch Services cases.
+Plain and cold opens each showed one accessible, onscreen browser, with the
+exact 100,000-entry folder in the cold browser's left pane. A warm single-folder
+open added one browser at the requested path. A warm two-folder open kept both
+browsers and added one comparison with both requested paths in order. The
+passing run verified cleanup of the processes, Launch Services registration,
+preferences and fixture files.
+[macOS 15 baseline](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50792671816/job/156746582252)
+· [macOS 15 verification](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50794041022/job/156751232965)
+
+The fix passed typechecking with the macOS 13 deployment target. Runtime
+behavior on macOS 13 and 14 remains unverified.
+
 Earlier packaged tests also exercised Finder Services, Open and Compare links
 with the app cold and running, and default-handler preservation. The
-cross-version run above exercised folder opens through Launch Services.
+cross-version checks above exercised folder opens through Launch Services.
 [Desktop integration evidence](https://github.com/OmniMCP-AI/pairfinder/issues/36)
 
 ## Browse and organize

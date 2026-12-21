@@ -367,8 +367,8 @@ struct MacShellSpike: App {
 
     var body: some Scene {
         let schedule = scheduledReviews
-        // DesktopFolderOpen handles the request. macOS 26 needs SwiftUI to
-        // open the initial browser; macOS 27 opens a duplicate if it matches.
+        // DesktopFolderOpen handles the request. SwiftUI opens the initial
+        // browser on macOS 15 and 26. On macOS 27, opting in opens a duplicate.
         WindowGroup("PairFinder", id: "browser", for: DesktopFolderRequest.self) { $request in
             BrowserScene(desktop: desktop, request: request)
                 .environmentObject(space)
@@ -449,7 +449,8 @@ extension SpringCleaningRequest {
 
 private struct BrowserScene: View {
     static let desktopFolderEvents: Set<String> =
-        ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26 ? ["file://", "pairfinder://"] : []
+        [15, 26].contains(ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
+            ? ["file://", "pairfinder://"] : []
 
     @Environment(\.openWindow) private var openWindow
     @State private var launchFolder: Data?
