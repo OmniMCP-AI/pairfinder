@@ -222,6 +222,26 @@ func checkIndependentSizeField(defaults: UserDefaults) throws {
     try expect(defaults.data(forKey: "PairFinder.selectionDurationField") == legacy, "Size changes preserve legacy duration settings.")
 }
 
+@MainActor
+func checkPortableCountField(defaults: UserDefaults) throws {
+    let preferences = BrowserPreferences(defaults: defaults)
+    let identifier = "pairfinder.selection-file-count.v1"
+    try expect(BrowserPreferences.suggestSelectionField("Show the total count of selected files.")?.rawValue == identifier,
+               "A request for the selected file count offers a count preview.")
+    try expect(BrowserPreferences.suggestSelectionField("How many files are selected?")?.rawValue == identifier,
+               "A conversational question offers the same count preview.")
+    try expect(BrowserPreferences.suggestSelectionField("Count selected PDF files.") == nil,
+               "The count field does not promise filtering to one file type.")
+    let imported = try SelectionFieldDefinition(data: Data(#"{"format":"pairfinder.selection-file-count.v1","label":"Files in Selection"}"#.utf8))
+    let preview = try SelectionFieldDefinition(data: imported.encoded())
+    try expect(preview.kind.rawValue == identifier && preview.label == "Files in Selection",
+               "A shared count field retains its type and name.")
+    try expect(preferences.selectionField(preview.kind) == nil, "Opening a count preview leaves the field off.")
+    preferences.applySelectionField(preview)
+    try expect(BrowserPreferences(defaults: defaults).selectionField(preview.kind)?.isEnabled == true,
+               "Explicitly enabling the count field persists across launch.")
+}
+
 do {
     try MainActor.assumeIsolated {
         try withDefaults(checkExperienceAndKeyboard)
@@ -229,6 +249,7 @@ do {
         try withDefaults(checkLearnedField)
         try withDefaults(checkPortableField)
         try withDefaults(checkIndependentSizeField)
+        try withDefaults(checkPortableCountField)
     }
     print("Browser preferences validation passed")
 } catch {

@@ -481,8 +481,10 @@ preserve the browser's existing preferences and access grants.
 
 For another field, try “Show the total size of selected files.” The size readout
 adds the logical sizes of selected regular files. It skips folders and links and
-reports unavailable items. The size preview checks up to 20 rows. Once enabled,
-it checks the full selection. Both readouts can be enabled and managed independently.
+reports unavailable items. For a count of regular files, try “How many files are
+selected?” The count skips the same items and reports unavailable rows. The size
+and count previews check up to 20 rows. Once enabled, their readouts check the full
+selection. Each status field can be enabled and managed independently.
 
 Choose **Export Preview…** to share a field with your edited display name before
 enabling it. Use **Export Field…** to share a saved status field. In another

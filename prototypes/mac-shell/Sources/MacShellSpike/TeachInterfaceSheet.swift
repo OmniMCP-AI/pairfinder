@@ -17,23 +17,23 @@ struct SelectionStatusInput: Identifiable {
         return SelectionDurationInput(samples: samples, count: count)
     }
 
-    var sizes: [SelectionFileSize.Sample] {
+    var fileSamples: [SelectionFileSize.Sample] {
         items.map { SelectionFileSize.Sample(name: $0.name, path: $0.path) }
     }
 }
 
-struct SelectionStatusReadout: View {
-    let kind: SelectionFieldKind
-    let label: String
+struct SelectionStatusReadouts: View {
+    let labels: [SelectionFieldKind: String]
     let selection: SelectionStatusInput
     var showsSampleDetails = false
 
     var body: some View {
-        switch kind {
-        case .videoDuration:
+        if let label = labels[.videoDuration] {
             SelectionDurationReadout(label: label, selection: selection.duration, showsSampleDetails: showsSampleDetails)
-        case .fileSize:
-            SelectionFileSizeReadout(label: label, samples: selection.sizes, showsSampleDetails: showsSampleDetails)
+        }
+        if labels[.fileSize] != nil || labels[.fileCount] != nil {
+            SelectionFileReadouts(sizeLabel: labels[.fileSize], countLabel: labels[.fileCount],
+                                  samples: selection.fileSamples, showsSampleDetails: showsSampleDetails)
         }
     }
 }
@@ -124,7 +124,7 @@ struct TeachInterfaceSheet: View {
                         }
                     }
                     if unsupportedRequest {
-                        Text("Teach supports status fields for total video duration and total selected file size. Export your request to share another feature idea.")
+                        Text("Teach supports status fields for total video duration, total selected file size, and selected file count. Export your request to share another feature idea.")
                             .foregroundStyle(.secondary)
                     }
                     if let generationError { Text(generationError).foregroundStyle(.red) }
@@ -135,8 +135,10 @@ struct TeachInterfaceSheet: View {
                         switch draft.kind {
                         case .videoDuration:
                             Text("This field totals video durations in the active pane using your video inspection preferences. It checks up to \(SelectionVideoDuration.limit) selected rows.")
-                        case .fileSize:
-                            Text("This field adds the logical sizes of selected regular files. Folders and links are skipped.")
+                        case .fileSize, .fileCount:
+                            Text(draft.kind == .fileSize
+                                 ? "This field adds the logical sizes of selected regular files. Folders and links are skipped."
+                                 : "This field counts selected regular files. Folders, links, and special files are skipped.")
                             if selection.count > selection.items.count {
                                 Text("The preview shows \(selection.items.count) of \(selection.count) selected rows. The enabled field checks the full selection.")
                                     .font(.caption).foregroundStyle(.secondary)
@@ -147,7 +149,7 @@ struct TeachInterfaceSheet: View {
                             Text("Enter a display name of up to \(SelectionFieldDefinition.maximumLabelLength) characters that fits in the 4 KB definition.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
-                        SelectionStatusReadout(kind: draft.kind, label: draft.label, selection: selection, showsSampleDetails: true)
+                        SelectionStatusReadouts(labels: [draft.kind: draft.label], selection: selection, showsSampleDetails: true)
                         HStack {
                             Button("Discard Preview") { self.draft = nil }
                             Button("Export Preview…") {

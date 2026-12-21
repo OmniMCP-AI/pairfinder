@@ -41,6 +41,7 @@ extension SelectionFieldKind {
         switch self {
         case .videoDuration: return "Video Duration"
         case .fileSize: return "Selected File Size"
+        case .fileCount: return "Selected File Count"
         }
     }
 
@@ -48,6 +49,7 @@ extension SelectionFieldKind {
         switch self {
         case .videoDuration: return "PairFinder.selectionDurationField"
         case .fileSize: return "PairFinder.selectionFileSizeField"
+        case .fileCount: return "PairFinder.selectionFileCountField"
         }
     }
 }
@@ -89,7 +91,7 @@ struct SelectionFieldDefinition {
             switch self {
             case .tooLarge: return "Status-field definitions must fit in 4 KB."
             case .invalidFile: return "Choose a PairFinder status-field definition exported as JSON."
-            case .unsupportedFormat: return "Choose a version 1 definition for video duration or selected file size."
+            case .unsupportedFormat: return "Choose a version 1 definition for a supported status field."
             case .invalidLabel: return "Use a display name of 1 to \(SelectionFieldDefinition.maximumLabelLength) characters that fits in the 4 KB definition."
             }
         }
@@ -176,7 +178,8 @@ final class BrowserPreferences: ObservableObject {
     }
 
     static func suggestSelectionField(_ description: String) -> SelectionFieldKind? {
-        let words = Set(description.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
+        let tokens = description.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        let words = Set(tokens.map(String.init))
         let videoWords = ["video", "videos", "clip", "clips", "footage", "mp4", "m4v", "mov"]
         let mentionsVideo = !words.isDisjoint(with: videoWords)
         let duration = mentionsVideo && !words.isDisjoint(with: ["duration", "runtime", "length"])
@@ -184,9 +187,15 @@ final class BrowserPreferences: ObservableObject {
         let size = !words.isDisjoint(with: ["size", "sizes", "bytes"])
             && !words.isDisjoint(with: ["selection", "selected"])
             && (mentionsVideo || !words.isDisjoint(with: ["file", "files", "items"]))
-        switch (duration, size) {
-        case (true, false): return .videoDuration
-        case (false, true): return .fileSize
+        let request = tokens.joined(separator: " ")
+        let count = request.wholeMatch(of: #/(?:(?:show(?: me)?|display|what is) )?(?:the )?(?:total )?(?:count|number) of (?:the )?selected (?:regular )?files/#) != nil
+            || request.wholeMatch(of: #/count (?:the )?selected (?:regular )?files/#) != nil
+            || request.wholeMatch(of: #/how many (?:regular )?files are selected/#) != nil
+            || request.wholeMatch(of: #/(?:(?:show(?: me)?|display) )?(?:the )?selected (?:regular )?file count/#) != nil
+        switch (duration, size, count) {
+        case (true, false, false): return .videoDuration
+        case (false, true, false): return .fileSize
+        case (false, false, true): return .fileCount
         default: return nil
         }
     }

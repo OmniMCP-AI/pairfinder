@@ -1,8 +1,9 @@
 import PaneNavigation
 import SwiftUI
 
-struct SelectionFileSizeReadout: View {
-    let label: String
+struct SelectionFileReadouts: View {
+    let sizeLabel: String?
+    let countLabel: String?
     let samples: [SelectionFileSize.Sample]
     var showsSampleDetails = false
 
@@ -12,7 +13,8 @@ struct SelectionFileSizeReadout: View {
     var body: some View {
         let report = result.flatMap { $0.0 == samples ? $0.1 : nil }
         VStack(alignment: .leading, spacing: 6) {
-            LabeledContent(label, value: summary(report))
+            if let sizeLabel { LabeledContent(sizeLabel, value: summary(report, showingSize: true)) }
+            if let countLabel { LabeledContent(countLabel, value: summary(report, showingSize: false)) }
             if showsSampleDetails, let report {
                 ForEach(Array(report.entries.prefix(Self.detailLimit).enumerated()), id: \.offset) { _, entry in
                     LabeledContent(entry.name, value: description(entry.result))
@@ -43,11 +45,14 @@ struct SelectionFileSizeReadout: View {
         }
     }
 
-    private func summary(_ report: SelectionFileSize.Report?) -> String {
-        guard !samples.isEmpty else { return "Select files to measure size." }
+    private func summary(_ report: SelectionFileSize.Report?, showingSize: Bool) -> String {
+        guard !samples.isEmpty else { return showingSize ? "Select files to measure size." : "Select files to count." }
         guard let report else { return "Checking selected files…" }
         var parts: [String] = []
-        if let total = report.total {
+        if !showingSize {
+            let noun = report.measuredCount == 1 ? "file" : "files"
+            parts.append("\(report.measuredCount.formatted()) regular \(noun)")
+        } else if let total = report.total {
             parts.append(size(total))
             parts.append("\(report.measuredCount) of \(samples.count) measured")
         } else {
@@ -64,7 +69,7 @@ struct SelectionFileSizeReadout: View {
 
     private func description(_ result: SelectionFileSize.Result) -> String {
         switch result {
-        case .size(let bytes): return size(bytes)
+        case .size(let bytes): return sizeLabel == nil ? "Regular file" : size(bytes)
         case .directory: return "Folder contents are skipped."
         case .unsupported: return "Requires a regular file."
         case .unavailable: return "File size unavailable."

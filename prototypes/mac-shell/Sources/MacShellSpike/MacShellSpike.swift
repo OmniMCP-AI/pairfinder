@@ -514,16 +514,17 @@ private struct ShellView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            let enabled = SelectionFieldKind.allCases.filter { browserPreferences.selectionField($0)?.isEnabled == true }
-            if !enabled.isEmpty {
-                let selection = statusSelection(limit: enabled.contains(.fileSize) ? nil : SelectionVideoDuration.limit)
+            let fields = SelectionFieldKind.allCases.compactMap { kind -> (SelectionFieldKind, String)? in
+                guard let field = browserPreferences.selectionField(kind), field.isEnabled else { return nil }
+                return (kind, field.label)
+            }
+            let labels = Dictionary(uniqueKeysWithValues: fields)
+            if !labels.isEmpty {
+                let needsFullSelection = labels[.fileSize] != nil || labels[.fileCount] != nil
+                let selection = statusSelection(limit: needsFullSelection ? nil : SelectionVideoDuration.limit)
                 VStack(spacing: 4) {
                     Divider()
-                    ForEach(enabled, id: \.self) { kind in
-                        if let field = browserPreferences.selectionField(kind) {
-                            SelectionStatusReadout(kind: kind, label: field.label, selection: selection)
-                        }
-                    }
+                    SelectionStatusReadouts(labels: labels, selection: selection)
                     .font(.caption)
                     .padding(.horizontal, 10)
                     .padding(.bottom, 5)
