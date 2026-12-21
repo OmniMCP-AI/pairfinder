@@ -7,7 +7,10 @@ use pairfinder_core::recovery::Recovery;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use pairfinder_core::reviewed_copy::{CompletedCopy, CopyConfirmation, ReviewedCopy};
 #[cfg(target_os = "macos")]
-use pairfinder_core::{recheck_saved_pair, reviewed_copy::SavedCopyPair};
+use pairfinder_core::{
+    recheck_saved_pair,
+    reviewed_copy::{CopyDirection, SavedCopyPair},
+};
 use pairfinder_core::{review_directory_copies, CompareOptions, CompareStatus};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod local_destination;
@@ -50,8 +53,8 @@ fn run() -> io::Result<()> {
         let other = args.next().ok_or_else(invalid)?;
         let direction = args.next().ok_or_else(invalid)?;
         let direction = match direction.to_str() {
-            Some("left_to_right") => pairfinder_core::reviewed_copy::CopyDirection::LeftToRight,
-            Some("right_to_left") => pairfinder_core::reviewed_copy::CopyDirection::RightToLeft,
+            Some("left_to_right") => CopyDirection::LeftToRight,
+            Some("right_to_left") => CopyDirection::RightToLeft,
             _ => return Err(invalid()),
         };
         if args.next().is_some() {
@@ -197,6 +200,29 @@ fn entry_output(
         "path": display_path(&entry.path),
         "status": status_label(entry.status),
     });
+    #[cfg(target_os = "macos")]
+    if let Some(pair) = saved.filter(|_| scheduled_preview) {
+        let (left, right) = pair.paths();
+        let (source_only, destination) = match pair.direction {
+            CopyDirection::LeftToRight => (CompareStatus::UniqueLeft, right),
+            CopyDirection::RightToLeft => (CompareStatus::UniqueRight, left),
+        };
+        if matches!(
+            entry.status,
+            CompareStatus::Differs
+                | CompareStatus::Newer
+                | CompareStatus::Older
+                | CompareStatus::Unverified
+        ) {
+            let destination = display_absolute(&destination.join(&entry.path));
+            output["copyIssue"] = json!(format!(
+                "Destination occupied at {destination}. Both entries are kept."
+            ));
+        }
+        if entry.status != source_only {
+            return output;
+        }
+    }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(candidate) = &entry.reviewed_copy {
         let details = (|| -> io::Result<Value> {

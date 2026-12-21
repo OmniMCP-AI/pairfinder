@@ -128,6 +128,70 @@ fn saved_pair_rechecks_direction_and_rejects_a_disconnected_or_replaced_root() -
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_scheduled_repeat_explains_an_occupied_destination_after_a_user_edit() -> std::io::Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let left = fixture.path().join("left");
+    let right = fixture.path().join("right");
+    fs::create_dir(&left)?;
+    fs::create_dir(&right)?;
+    let source = right.join("report.txt");
+    let destination = left.join("report.txt");
+    fs::write(&source, b"approved version")?;
+
+    let compare = env!("CARGO_BIN_EXE_pairfinder-compare");
+    let save = Command::new(compare)
+        .arg("--save-pair")
+        .arg(&left)
+        .arg(&right)
+        .arg("right_to_left")
+        .output()?;
+    assert!(
+        save.status.success(),
+        "{}",
+        String::from_utf8_lossy(&save.stderr)
+    );
+    let saved = String::from_utf8(save.stdout).unwrap();
+    let scheduled_recheck = || -> std::io::Result<Value> {
+        let preview = Command::new(compare)
+            .args(["--recheck-pair", saved.trim(), "--scheduled-preview"])
+            .output()?;
+        assert!(
+            preview.status.success(),
+            "{}",
+            String::from_utf8_lossy(&preview.stderr)
+        );
+        Ok(serde_json::from_slice(&preview.stdout)?)
+    };
+
+    let first = scheduled_recheck()?;
+    assert_eq!(first["entries"][0]["copy"]["direction"], "right_to_left");
+    assert!(!destination.exists());
+
+    fs::write(&destination, b"user edit")?;
+    fs::create_dir(left.join("left-only"))?;
+    let repeat = scheduled_recheck()?;
+    let conflict = &repeat["entries"][1];
+    assert_eq!(conflict["path"], "report.txt");
+    assert_eq!(conflict["status"], "Differs");
+    assert_eq!(
+        conflict["copyIssue"],
+        format!(
+            "Destination occupied at {}. Both entries are kept.",
+            destination.canonicalize()?.display()
+        )
+    );
+    assert!(conflict.get("copy").is_none());
+    assert!(conflict.get("replacements").is_none());
+    assert_eq!(repeat["entries"][0]["path"], "left-only");
+    assert!(repeat["entries"][0]["copy"].is_null());
+    assert!(repeat["entries"][0].get("copyIssue").is_none());
+    assert_eq!(fs::read(&source)?, b"approved version");
+    assert_eq!(fs::read(&destination)?, b"user edit");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_saved_pair_copy_can_be_recovered_from_history_without_its_process_output(
 ) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
