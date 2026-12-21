@@ -24,7 +24,7 @@ struct SpringCleaningPreferences {
         var path: String { String(decoding: folder, as: UTF8.self) }
     }
 
-    private struct Correction: Codable {
+    private struct GroupingReview: Codable {
         let grouping: DraftGrouping
         let visit: UUID
         let repeated: Bool
@@ -32,12 +32,13 @@ struct SpringCleaningPreferences {
 
     private struct Folder: Codable {
         var confirmed: DraftGrouping?
-        var correction: Correction?
+        var correction: GroupingReview?
+        var rememberedReview: GroupingReview?
         var dismissed: Set<DraftGrouping> = []
         var dismissedWorkflows: Set<DraftGrouping>?
 
         var isEmpty: Bool {
-            confirmed == nil && correction == nil && dismissed.isEmpty && dismissedWorkflows?.isEmpty != false
+            confirmed == nil && correction == nil && rememberedReview == nil && dismissed.isEmpty && dismissedWorkflows?.isEmpty != false
         }
     }
 
@@ -46,11 +47,12 @@ struct SpringCleaningPreferences {
         var workflowOffersEnabled: Bool?
         var folders: [Data: Folder] = [:]
 
-        mutating func clearUnusedCorrections() {
-            guard !offersEnabled, workflowOffersEnabled != true else { return }
+        mutating func clearUnusedReviews() {
+            guard workflowOffersEnabled != true else { return }
             folders = folders.compactMapValues { folder in
                 var folder = folder
-                folder.correction = nil
+                if !offersEnabled { folder.correction = nil }
+                folder.rememberedReview = nil
                 return folder.isEmpty ? nil : folder
             }
         }
@@ -78,7 +80,7 @@ struct SpringCleaningPreferences {
         nonmutating set {
             var updated = state
             updated.offersEnabled = newValue
-            updated.clearUnusedCorrections()
+            updated.clearUnusedReviews()
             state = updated
         }
     }
@@ -88,7 +90,7 @@ struct SpringCleaningPreferences {
         nonmutating set {
             var updated = state
             updated.workflowOffersEnabled = newValue
-            updated.clearUnusedCorrections()
+            updated.clearUnusedReviews()
             state = updated
         }
     }
@@ -124,23 +126,29 @@ struct SpringCleaningPreferences {
         return nil
     }
 
-    func observe(_ grouping: DraftGrouping, in path: Data, visit: UUID) {
+    func observe(_ grouping: DraftGrouping, in path: Data, visit: UUID, isCorrection: Bool = true) {
         var current = state
         var folder = current.folders[path] ?? Folder()
-        let currentGrouping = preference(for: path, in: current)?.grouping ?? .together
+        let rememberedGrouping = preference(for: path, in: current)?.grouping
         let offerGrouping = current.offersEnabled && !folder.dismissed.contains(grouping)
         let offerWorkflow = current.workflowOffersEnabled == true && folder.dismissedWorkflows?.contains(grouping) != true
-        if grouping == currentGrouping {
-            guard folder.correction?.visit == visit else { return }
-            folder.correction = nil
-            current.folders[path] = folder.isEmpty ? nil : folder
-            state = current
-            return
+        if grouping == (rememberedGrouping ?? .together) {
+            let reverted = isCorrection && folder.correction?.visit == visit
+            let usesRememberedGrouping = offerWorkflow && rememberedGrouping == grouping
+                && folder.rememberedReview?.visit != visit
+            guard reverted || usesRememberedGrouping else { return }
+            if reverted { folder.correction = nil }
+            if usesRememberedGrouping {
+                folder.rememberedReview = GroupingReview(
+                    grouping: grouping, visit: visit, repeated: folder.rememberedReview?.grouping == grouping
+                )
+            }
+        } else {
+            guard isCorrection, offerGrouping || offerWorkflow else { return }
+            if folder.correction?.visit == visit, folder.correction?.grouping == grouping { return }
+            folder.correction = GroupingReview(grouping: grouping, visit: visit, repeated: folder.correction?.grouping == grouping)
         }
-        guard offerGrouping || offerWorkflow else { return }
-        if folder.correction?.visit == visit, folder.correction?.grouping == grouping { return }
-        folder.correction = Correction(grouping: grouping, visit: visit, repeated: folder.correction?.grouping == grouping)
-        current.folders[path] = folder
+        current.folders[path] = folder.isEmpty ? nil : folder
         state = current
     }
 
@@ -154,10 +162,15 @@ struct SpringCleaningPreferences {
 
     func workflowSuggestion(in path: Data, visit: UUID) -> DraftGrouping? {
         let current = state
-        guard current.workflowOffersEnabled == true, let folder = current.folders[path], let correction = folder.correction,
-              correction.visit == visit, correction.repeated,
-              folder.dismissedWorkflows?.contains(correction.grouping) != true else { return nil }
-        return correction.grouping
+        guard current.workflowOffersEnabled == true, let folder = current.folders[path] else { return nil }
+        if let correction = folder.correction, correction.visit == visit, correction.repeated,
+           folder.dismissedWorkflows?.contains(correction.grouping) != true {
+            return correction.grouping
+        }
+        guard let review = folder.rememberedReview, review.visit == visit, review.repeated,
+              preference(for: path, in: current)?.grouping == review.grouping,
+              folder.dismissedWorkflows?.contains(review.grouping) != true else { return nil }
+        return review.grouping
     }
 
     func dismissWorkflowSuggestion(_ grouping: DraftGrouping, in path: Data, visit: UUID) {
@@ -174,6 +187,7 @@ struct SpringCleaningPreferences {
         var current = state
         var folder = current.folders[path] ?? Folder()
         folder.confirmed = grouping
+        folder.rememberedReview = nil
         if current.workflowOffersEnabled != true { folder.correction = nil }
         current.folders[path] = folder
         state = current
@@ -194,6 +208,7 @@ struct SpringCleaningPreferences {
         guard var folder = current.folders[path], folder.confirmed != nil else { return }
         folder.confirmed = grouping
         folder.correction = nil
+        folder.rememberedReview = nil
         current.folders[path] = folder
         state = current
     }
@@ -203,6 +218,7 @@ struct SpringCleaningPreferences {
         guard var folder = current.folders[path], folder.confirmed != nil else { return }
         folder.confirmed = nil
         folder.correction = nil
+        folder.rememberedReview = nil
         current.folders[path] = folder.isEmpty ? nil : folder
         state = current
     }
