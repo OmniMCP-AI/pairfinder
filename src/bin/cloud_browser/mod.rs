@@ -326,20 +326,18 @@ impl Bridge {
         remote: &str,
         relay: bool,
     ) -> Result<Option<DriveConfig>, &'static str> {
-        // Backend and remote environment options can override the file's scope.
-        // Relay commands already discard those overrides.
+        // Remote-specific environment options can override the file's scope.
+        // Relay commands discard those overrides as well.
         let settings = ["TEAM_DRIVE", "ROOT_FOLDER_ID", "SHARED_WITH_ME", "SCOPE"];
         if !relay
             && env::vars_os().any(|(key, _)| {
                 key.to_str().is_some_and(|key| {
-                    key.strip_prefix("RCLONE_DRIVE_")
-                        .is_some_and(|name| settings.contains(&name))
-                        || key.strip_prefix("RCLONE_CONFIG_").is_some_and(|name| {
-                            settings.iter().any(|setting| {
-                                name.strip_suffix(setting)
-                                    .is_some_and(|prefix| prefix.ends_with('_'))
-                            })
+                    key.strip_prefix("RCLONE_CONFIG_").is_some_and(|name| {
+                        settings.iter().any(|setting| {
+                            name.strip_suffix(setting)
+                                .is_some_and(|prefix| prefix.ends_with('_'))
                         })
+                    })
                 })
             })
         {
@@ -570,6 +568,16 @@ impl Bridge {
             .env_remove("RCLONE_FILES_FROM")
             .env_remove("RCLONE_FILES_FROM_RAW")
             .env_remove("RCLONE_FILES_FROM0");
+        // rclone applies backend-wide environment options before the selected
+        // remote's config. Keep credentials and the Drive view scoped to that remote.
+        for (key, _) in env::vars_os() {
+            if key
+                .to_str()
+                .is_some_and(|key| key.starts_with("RCLONE_DRIVE_"))
+            {
+                command.env_remove(key);
+            }
+        }
         command
     }
 

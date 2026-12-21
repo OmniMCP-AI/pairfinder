@@ -18,6 +18,15 @@ impl Fixture {
         fs::write(
             &executable,
             r#"#!/bin/sh
+if [ "${RCLONE_DRIVE_TOKEN:-}" = team-override ]; then
+    case "$1:$2" in
+    lsjson:'Personal:'|cat:'Personal:')
+        command=$1
+        shift 2
+        set -- "$command" 'Team Work:Reports' "$@"
+        ;;
+    esac
+fi
 case "$1:$2" in
 listremotes:--json)
     if [ "${RCLONE_CONFIG_EPHEMERAL_TYPE:-}" = drive ]; then
@@ -156,7 +165,10 @@ fn browses_only_the_selected_drive_and_folder() {
     assert!(team_reply.stderr.is_empty());
     let overridden = fixture
         .command(&["list", "Personal", ""], "")
-        .env("RCLONE_DRIVE_ROOT_FOLDER_ID", "an-explicit-override")
+        .env(
+            "RCLONE_CONFIG_PERSONAL_ROOT_FOLDER_ID",
+            "an-explicit-override",
+        )
         .output()
         .unwrap();
     let overridden: Value = serde_json::from_slice(&overridden.stdout).unwrap();
@@ -182,6 +194,68 @@ fn browses_only_the_selected_drive_and_folder() {
         .contains("complete folder listing"));
     assert!(partial.get("entries").is_none());
     assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn drive_wide_credentials_cannot_route_personal_requests_to_the_team_account() {
+    let fixture = Fixture::new();
+    let destination = fixture.0.path().join("destination");
+    fs::create_dir(&destination).unwrap();
+    let request = |args: &[&str]| {
+        let output = fixture
+            .command(args, "")
+            .env("RCLONE_DRIVE_TOKEN", "team-override")
+            .env("RCLONE_DRIVE_ROOT_FOLDER_ID", "team-folder")
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+
+    let personal = request(&["list", "Personal", ""]);
+    assert_eq!(personal["entries"][0]["name"], "Personal.txt");
+    assert_eq!(personal["location"], "my_drive");
+    let team = request(&["list", "Team Work", "Reports"]);
+    assert_eq!(team["entries"][0]["name"], "Status.txt");
+    assert_eq!(team["location"], "shared_drive_folder");
+
+    let folder = destination.to_str().unwrap();
+    let preview = request(&["preview", "Personal", "", "Status.txt", "team", DIGEST]);
+    assert!(preview["error"].is_string());
+    assert!(preview.get("preview").is_none());
+    let download = request(&[
+        "download",
+        "Personal",
+        "",
+        "Status.txt",
+        "team",
+        DIGEST,
+        folder,
+    ]);
+    assert!(download["error"].is_string());
+    assert!(download.get("downloaded").is_none());
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+
+    let preview = request(&[
+        "preview",
+        "Team Work",
+        "Reports",
+        "Status.txt",
+        "team",
+        DIGEST,
+    ]);
+    assert_eq!(preview["preview"], "hello");
+    let download = request(&[
+        "download",
+        "Team Work",
+        "Reports",
+        "Status.txt",
+        "team",
+        DIGEST,
+        folder,
+    ]);
+    let delivered = destination.canonicalize().unwrap().join("Status.txt");
+    assert_eq!(download["downloaded"], delivered.to_str().unwrap());
+    assert_eq!(fs::read(delivered).unwrap(), b"hello");
 }
 
 #[test]
