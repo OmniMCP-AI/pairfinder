@@ -65,7 +65,12 @@ enum DriveLocation {
     SharedWithMe,
 }
 
-impl DriveLocation {
+struct DriveConfig {
+    location: DriveLocation,
+    read_only: bool,
+}
+
+impl DriveConfig {
     fn from_redacted_config(remote: &str, config: &str, relay: bool) -> Option<Self> {
         let mut lines = config.lines();
         if lines.next()? != format!("[{remote}]") {
@@ -95,24 +100,30 @@ impl DriveLocation {
             (false, "true") => true,
             _ => return None,
         };
-        let app_folder = options.get("scope").is_some_and(|scope| {
-            scope
-                .split(',')
-                .any(|scope| scope.trim() == "drive.appfolder")
-        });
-        Some(
-            match (
-                shared_with_me,
-                configured("team_drive"),
-                configured("root_folder_id") || app_folder,
-            ) {
-                (true, _, _) => Self::SharedWithMe,
-                (false, true, true) => Self::SharedDriveFolder,
-                (false, true, false) => Self::SharedDrive,
-                (false, false, true) => Self::ConfiguredFolder,
-                (false, false, false) => Self::MyDrive,
-            },
-        )
+        let mut scopes = options
+            .get("scope")
+            .copied()
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim);
+        let app_folder = scopes.clone().any(|scope| scope == "drive.appfolder");
+        let read_only =
+            scopes.all(|scope| matches!(scope, "drive.readonly" | "drive.metadata.readonly"));
+        let location = match (
+            shared_with_me,
+            configured("team_drive"),
+            configured("root_folder_id") || app_folder,
+        ) {
+            (true, _, _) => DriveLocation::SharedWithMe,
+            (false, true, true) => DriveLocation::SharedDriveFolder,
+            (false, true, false) => DriveLocation::SharedDrive,
+            (false, false, true) => DriveLocation::ConfiguredFolder,
+            (false, false, false) => DriveLocation::MyDrive,
+        };
+        Some(Self {
+            location,
+            read_only,
+        })
     }
 }
 
@@ -220,11 +231,20 @@ impl Bridge {
             )
         );
         self.check_account(remote, relay).await?;
+        if matches!(
+            operation,
+            Some("relay-destination" | "relay-review" | "relay-upload")
+        ) {
+            self.check_relay_write_scope(remote).await?;
+        }
         let target = format!("{remote}:{folder}");
         match (operation, extra) {
             (Some("list"), []) => {
                 let entries = self.list(&target).await?;
-                let location = self.drive_location(remote, false).await?;
+                let location = self
+                    .drive_config(remote, false)
+                    .await?
+                    .map(|config| config.location);
                 Ok(
                     json!({"entries": entries, "remote": remote, "folder": folder, "location": location}),
                 )
@@ -294,11 +314,11 @@ impl Bridge {
         Ok(())
     }
 
-    async fn drive_location(
+    async fn drive_config(
         &mut self,
         remote: &str,
         relay: bool,
-    ) -> Result<Option<DriveLocation>, &'static str> {
+    ) -> Result<Option<DriveConfig>, &'static str> {
         // Backend and remote environment options can override the file's scope.
         // Relay commands already discard those overrides.
         let settings = ["TEAM_DRIVE", "ROOT_FOLDER_ID", "SHARED_WITH_ME", "SCOPE"];
@@ -337,7 +357,7 @@ impl Bridge {
         {
             Ok(_) => Ok(std::str::from_utf8(&config)
                 .ok()
-                .and_then(|text| DriveLocation::from_redacted_config(remote, text, relay))),
+                .and_then(|text| DriveConfig::from_redacted_config(remote, text, relay))),
             Err(CANCELLED) => Err(CANCELLED),
             Err(_) => Ok(None),
         }
