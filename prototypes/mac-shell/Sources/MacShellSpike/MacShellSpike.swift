@@ -664,95 +664,7 @@ private struct ShellView: View {
                 .background(.bar)
             }
         }
-        .background(WindowReader { window = $0 })
-        .toolbar {
-            Button {
-                openWindow(id: "free-space")
-            } label: {
-                Label("Free Space", systemImage: space.warning ? "exclamationmark.circle" : "internaldrive")
-            }
-            .help(space.message)
-            Button {
-                openWindow(value: DiskUsageRequest(root: activeModel.navigation.rawPath))
-            } label: {
-                Label("Disk Usage", systemImage: "chart.pie")
-            }
-            .help("Scan disk usage in the active pane’s folder")
-            Button("Workspaces") { workspacesOpen = true }
-            Button("Tag Collections…") { openWindow(id: "tag-collections") }
-            Menu("Spring Cleaning") {
-                Button("Organize a Folder…", action: chooseFolderToOrganize)
-                Button("Review Folder…") {
-                    cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath)
-                }
-                Button("Open Skill…") { openCleaningSkill() }
-                Button("Add Skill to Menu…") { openCleaningSkill(addToMenu: true) }
-                reviewedSkillMenu
-                Button("History…") { cleaningHistoryOpen = true }
-            }
-            .help("Review a folder using local filenames and metadata")
-            Button("Ask PairFinder…") {
-                let model = activeModel
-                let item = model.selection.count == 1 ? model.selectedItem : nil
-                let leaf = item.flatMap { $0.directory ? nil : $0.rawName }
-                questionRequest = FolderQuestionRequest(root: model.navigation.rawPath, selection: leaf,
-                                                        pane: lastActive.active, generation: model.generation)
-            }
-            Button("Teach Interface…") { teachingSelection = statusSelection(limit: SelectionStatusInput.previewLimit) }
-                .help("Preview, enable, or manage a selection status field")
-            Button("Compare") { comparisonRequest = ComparisonRequest(left: left, right: right) }
-            Button("Google Drive…") { cloudBrowserOpen = true }
-            Button("SSH…") { sshBrowserOpen = true }
-            Button("SMB…") {
-                smbConnectRequest = SMBConnectRequest(pane: lastActive.active, model: activeModel, reconnecting: nil)
-            }
-            Button("Exact Duplicates…") {
-                duplicateRequest = ExactDuplicatesRequest(root: activeModel.navigation.rawPath)
-            }
-            .help("Find byte-identical files in the active folder and its subfolders")
-            Button("Document Revisions…") {
-                revisionsRequest = DocumentRevisionsRequest(root: activeModel.navigation.rawPath)
-            }
-            .help("Review probable revisions in the active local folder")
-            Button("Recovery") {
-                let model = activeModel
-                let path = model.navigation.rawPath
-                recoveryRequest = RecoveryRequest(selectedItems: model.selectedItems.map(\.path)) {
-                    model.listedDirectoryURL(for: path)
-                }
-            }
-            Menu("New") {
-                Button("New File…") {
-                    fileAction = FileAction(kind: .create, source: nil,
-                                            destinationFolder: activeModel.navigation.rawPath,
-                                            initialName: Data("Untitled".utf8))
-                }
-                Button("New Folder…") {
-                    fileAction = FileAction(kind: .createFolder, source: nil,
-                                            destinationFolder: activeModel.navigation.rawPath,
-                                            initialName: Data("Untitled Folder".utf8))
-                }
-                Divider()
-                Button("New Files…") {
-                    fileNameBatch = FileNameBatch(kind: .create, destination: activeModel.navigation.rawPath)
-                }
-                Button("New Folders…") {
-                    fileNameBatch = FileNameBatch(kind: .createFolder, destination: activeModel.navigation.rawPath)
-                }
-            }
-            Button("Paste Files") { paste(into: activeModel) }
-            Button("Cold Storage…") {
-                let model = activeModel
-                archiveRequest = ColdStorageRequest(source: model.navigation.rawPath,
-                                                    names: model.selectedItems.map(\.rawName))
-            }
-            Button("Text Diff…") {
-                guard let files = selectedFiles else { return }
-                textDiffRequest = TextDiffRequest.selectedPair(left: files.left, right: files.right)
-            }
-            .disabled(selectedFiles == nil)
-            .help("Select a file in each pane to compare their text")
-        }
+        .background(BrowserToolbar(items: toolbarItems, onWindow: { window = $0 }))
         .sheet(item: $skillInspection) { inspection in
             SkillReviewSheet(review: inspection.review, replacing: inspection.replacing) { sample in
                 var library = reviewedSkills
@@ -1063,41 +975,122 @@ private struct ShellView: View {
         }
     }
 
-    @ViewBuilder
-    private var reviewedSkillMenu: some View {
+    private var toolbarItems: [BrowserToolbar.Item] {
+        [
+            .init(title: "Free Space", symbol: space.warning ? "exclamationmark.circle" : "internaldrive",
+                  help: space.message, action: { openWindow(id: "free-space") }),
+            .init(title: "Disk Usage", symbol: "chart.pie", help: "Scan disk usage in the active pane’s folder",
+                  action: { openWindow(value: DiskUsageRequest(root: activeModel.navigation.rawPath)) }),
+            .init(title: "Workspaces", action: { workspacesOpen = true }),
+            .init(title: "Tag Collections…", action: { openWindow(id: "tag-collections") }),
+            .init(title: "Spring Cleaning", help: "Review a folder using local filenames and metadata",
+                  menuVersion: storedReviewedSkills, menu: springCleaningMenu),
+            .init(title: "Ask PairFinder…", action: {
+                let model = activeModel
+                let item = model.selection.count == 1 ? model.selectedItem : nil
+                let leaf = item.flatMap { $0.directory ? nil : $0.rawName }
+                questionRequest = FolderQuestionRequest(root: model.navigation.rawPath, selection: leaf,
+                                                        pane: lastActive.active, generation: model.generation)
+            }),
+            .init(title: "Teach Interface…", help: "Preview, enable, or manage a selection status field", action: {
+                teachingSelection = statusSelection(limit: SelectionStatusInput.previewLimit)
+            }),
+            .init(title: "Compare", action: { comparisonRequest = ComparisonRequest(left: left, right: right) }),
+            .init(title: "Google Drive…", action: { cloudBrowserOpen = true }),
+            .init(title: "SSH…", action: { sshBrowserOpen = true }),
+            .init(title: "SMB…", action: {
+                smbConnectRequest = SMBConnectRequest(pane: lastActive.active, model: activeModel, reconnecting: nil)
+            }),
+            .init(title: "Exact Duplicates…", help: "Find byte-identical files in the active folder and its subfolders",
+                  action: { duplicateRequest = ExactDuplicatesRequest(root: activeModel.navigation.rawPath) }),
+            .init(title: "Document Revisions…", help: "Review probable revisions in the active local folder",
+                  action: { revisionsRequest = DocumentRevisionsRequest(root: activeModel.navigation.rawPath) }),
+            .init(title: "Recovery", action: {
+                let model = activeModel
+                let path = model.navigation.rawPath
+                recoveryRequest = RecoveryRequest(selectedItems: model.selectedItems.map(\.path)) {
+                    model.listedDirectoryURL(for: path)
+                }
+            }),
+            .init(title: "New", menu: newFileMenu),
+            .init(title: "Paste Files", action: { paste(into: activeModel) }),
+            .init(title: "Cold Storage…", action: {
+                let model = activeModel
+                archiveRequest = ColdStorageRequest(source: model.navigation.rawPath,
+                                                    names: model.selectedItems.map(\.rawName))
+            }),
+            .init(title: "Text Diff…", help: "Select a file in each pane to compare their text",
+                  isEnabled: selectedFiles != nil, action: {
+                guard let files = selectedFiles else { return }
+                textDiffRequest = TextDiffRequest.selectedPair(left: files.left, right: files.right)
+            })
+        ]
+    }
+
+    private func newFileMenu() -> [BrowserToolbar.MenuEntry] {
+        [
+            .button("New File…") {
+                fileAction = FileAction(kind: .create, source: nil,
+                                        destinationFolder: activeModel.navigation.rawPath,
+                                        initialName: Data("Untitled".utf8))
+            },
+            .button("New Folder…") {
+                fileAction = FileAction(kind: .createFolder, source: nil,
+                                        destinationFolder: activeModel.navigation.rawPath,
+                                        initialName: Data("Untitled Folder".utf8))
+            },
+            .separator,
+            .button("New Files…") {
+                fileNameBatch = FileNameBatch(kind: .create, destination: activeModel.navigation.rawPath)
+            },
+            .button("New Folders…") {
+                fileNameBatch = FileNameBatch(kind: .createFolder, destination: activeModel.navigation.rawPath)
+            }
+        ]
+    }
+
+    private func springCleaningMenu() -> [BrowserToolbar.MenuEntry] {
+        var menu: [BrowserToolbar.MenuEntry] = [
+            .button("Organize a Folder…", action: chooseFolderToOrganize),
+            .button("Review Folder…") {
+                cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath)
+            },
+            .button("Open Skill…") { openCleaningSkill() },
+            .button("Add Skill to Menu…") { openCleaningSkill(addToMenu: true) }
+        ]
         let entries = reviewedSkills.entries
-        if !entries.isEmpty {
-            Menu("Reviewed Skills") {
-                ForEach(entries.filter(\.enabled)) { entry in
-                    if let skill = entry.current.skill {
-                        Button("Run \(skill.name)…") {
-                            cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath, skill: skill)
-                        }
-                    }
-                }
-                if entries.contains(where: \.enabled) { Divider() }
-                ForEach(entries) { entry in
-                    if let skill = entry.current.skill {
-                        Menu("Manage \(skill.name)") {
-                            if let revision = entry.current.revision {
-                                Text(verbatim: "Current revision: \(revision)")
-                            }
-                            Button("Reload Skill…") { reloadSkill(entry) }
-                            Button("Restore Previous Revision") {
-                                changeReviewedSkills { $0.restore(at: entry.id) }
-                            }
-                            .disabled(entry.previous == nil)
-                            Button(entry.enabled ? "Disable Menu Item" : "Enable Saved Menu Item") {
-                                changeReviewedSkills { $0.setEnabled(!entry.enabled, at: entry.id) }
-                            }
-                            Button("Remove from Library") {
-                                changeReviewedSkills { $0.remove(at: entry.id) }
-                            }
-                        }
-                    }
-                }
+        if !entries.isEmpty { menu.append(.submenu("Reviewed Skills", reviewedSkillEntries(entries))) }
+        menu.append(.button("History…") { cleaningHistoryOpen = true })
+        return menu
+    }
+
+    private func reviewedSkillEntries(_ entries: [ReviewedSkills.Entry]) -> [BrowserToolbar.MenuEntry] {
+        var menu = entries.filter(\.enabled).compactMap { entry -> BrowserToolbar.MenuEntry? in
+            guard let skill = entry.current.skill else { return nil }
+            return .button("Run \(skill.name)…") {
+                cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath, skill: skill)
             }
         }
+        if entries.contains(where: \.enabled) { menu.append(.separator) }
+        for entry in entries {
+            guard let skill = entry.current.skill else { continue }
+            var manage: [BrowserToolbar.MenuEntry] = []
+            if let revision = entry.current.revision { manage.append(.label("Current revision: \(revision)")) }
+            manage += [
+                .button("Reload Skill…") { reloadSkill(entry) },
+                .button("Restore Previous Revision", enabled: entry.previous != nil) {
+                    changeReviewedSkills { $0.restore(at: entry.id) }
+                },
+                .button(entry.enabled ? "Disable Menu Item" : "Enable Saved Menu Item") {
+                    changeReviewedSkills { $0.setEnabled(!entry.enabled, at: entry.id) }
+                },
+                .button("Remove from Library") {
+                    changeReviewedSkills { $0.remove(at: entry.id) }
+                }
+            ]
+            menu.append(.submenu("Manage \(skill.name)", manage))
+        }
+        return menu
     }
 
     private func changeReviewedSkills(_ change: (inout ReviewedSkills) -> Void) {
