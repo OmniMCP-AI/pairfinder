@@ -21,23 +21,19 @@ struct PhotoVariantReviewSheet: View {
                 if report.pairs.isEmpty {
                     Text("No visual comparisons were available for this selection.")
                 } else {
-                    Text("Pairs are ranked by Vision distance. Lower values indicate closer visual features. Verify framing and edits in the overlay.")
+                    Text("Suggested groups share close visual features across every pair. Use the overlay to check framing and edits before choosing what to keep.")
                         .foregroundStyle(.secondary)
                 }
                 List {
-                    ForEach(report.pairs) { pair in
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                photoLabel(pair.left)
-                                photoLabel(pair.right)
-                            }
-                            Spacer()
-                            Text("Distance \(pair.distance, specifier: "%.2f")")
-                                .monospacedDigit()
-                            Button("Compare…") { selectedPair = pair }
-                                .accessibilityLabel("Compare \(pair.left.url.lastPathComponent) and \(pair.right.url.lastPathComponent)")
+                    ForEach(report.groups) { group in
+                        Section("Possible variants · \(group.files.count) files") {
+                            ForEach(group.pairs) { pair in pairRow(pair) }
                         }
-                        .padding(.vertical, 4)
+                    }
+                    if !report.otherPairs.isEmpty {
+                        Section("Other comparisons") {
+                            ForEach(report.otherPairs) { pair in pairRow(pair) }
+                        }
                     }
                     if !report.skipped.isEmpty {
                         Section("Skipped files") {
@@ -88,6 +84,26 @@ struct PhotoVariantReviewSheet: View {
             }
         }
     }
+
+    private func pairRow(_ pair: PhotoVariantReview.Pair) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                photoLabel(pair.left)
+                photoLabel(pair.right)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(pair.hasCloseVisualEvidence ? "Close visual features" : "Limited visual evidence")
+                Text("Vision distance \(pair.distance, specifier: "%.2f")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            Button("Compare…") { selectedPair = pair }
+                .accessibilityLabel("Compare \(pair.left.url.lastPathComponent) and \(pair.right.url.lastPathComponent)")
+        }
+        .padding(.vertical, 4)
+    }
 }
 
 private struct PhotoVariantPairSheet: View {
@@ -105,7 +121,7 @@ private struct PhotoVariantPairSheet: View {
             if let candidate = pair.higherResolutionWithMatchingAspectRatio {
                 Text("If the framing and edits match, consider keeping \(candidate.url.lastPathComponent) for its higher resolution.")
             }
-            Text("Review cropped or edited versions individually. All selected files are preserved.")
+            Text("Compare crop, edits, and image quality. Keep versions with meaningful differences. All selected files are preserved.")
                 .foregroundStyle(.secondary)
             HStack {
                 Spacer()

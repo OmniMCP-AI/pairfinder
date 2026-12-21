@@ -43,9 +43,14 @@ public enum VideoVariantReview {
             return samples.reduce(0) { $0 + $1.distance } / Float(samples.count)
         }
 
+        public var hasCloseVisualEvidence: Bool {
+            hasSimilarDuration && samples.count == sampleCount
+                && samples.allSatisfy { ComparisonImage.hasCloseVariantDistance($0.distance) }
+        }
+
         /// A candidate only if playback confirms the same content, framing and audio.
         public var higherResolutionCandidate: Video? {
-            guard distance != nil, left.width != right.width,
+            guard hasCloseVisualEvidence, left.width != right.width,
                   left.width * right.height == right.width * left.height else { return nil }
             return left.width > right.width ? left : right
         }
@@ -59,6 +64,8 @@ public enum VideoVariantReview {
 
     public struct Report: Sendable {
         public let pairs: [Pair]
+        public let groups: [MediaVariantGroup<Pair>]
+        public let otherPairs: [Pair]
         public let skipped: [Skipped]
     }
 
@@ -101,7 +108,8 @@ public enum VideoVariantReview {
         }
         try Task.checkCancellation()
         pairs.sort { ($0.distance ?? .infinity) < ($1.distance ?? .infinity) }
-        return Report(pairs: pairs, skipped: skipped)
+        let review = MediaVariantGroup.review(pairs: pairs, files: files, supportsGrouping: \.hasCloseVisualEvidence)
+        return Report(pairs: pairs, groups: review.groups, otherPairs: review.otherPairs, skipped: skipped)
     }
 
     private static func compare(_ left: [SampledFrame?], _ right: [SampledFrame?]) -> [Sample] {
