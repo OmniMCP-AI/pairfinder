@@ -135,7 +135,9 @@ jobs:
           swiftc -target "$target" prototypes/mac-shell/Sources/MacShellSpike/TextMergeDraft.swift \
             prototypes/mac-shell/Checks/TextMerge/main.swift -o "$check_dir/text-merge-check"
           TMPDIR="$check_dir" "$check_dir/text-merge-check" "$PWD/target/debug/pairfinder-diff"
-          swiftc -target "$target" prototypes/mac-shell/Sources/MacShellSpike/SpringCleaningSkill.swift \
+          swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" \
+            prototypes/mac-shell/Sources/MacShellSpike/{SpringCleaningSkill,CleaningDraft,CleaningPlanSheet,CleaningPreviewSource}.swift \
             prototypes/mac-shell/Checks/SpringCleaningSkill/main.swift -o "$check_dir/skill-check"
           TMPDIR="$check_dir" "$check_dir/skill-check" "$PWD/target/debug/pairfinder-cleaning" \
             "$PWD/tests/fixtures/spring-cleaning-skill"
