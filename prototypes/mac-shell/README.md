@@ -1192,9 +1192,29 @@ disabled until the adapter exited, and offered the copy check after a
 cancelled upload even when the adapter returned a success reply. A one-match
 reply left the copy check available. With an approved upload and a matching
 success reply, the sheet offered only Close. These tests use AppKit controls to
-exercise the sheet's SwiftUI actions. The on-screen review and outcome text,
-native accessibility actions, and live NAS and Shared Drive credentials still
-need release checks.
+exercise the sheet's SwiftUI actions.
+
+On 2026-12-21, a visible check on macOS 27.2.1 (26B131) used the packaged
+release executable from `5237565`, a real read-only loopback SMB2 mount, and
+synthetic Google Drive replies through `PAIRFINDER_CLOUD`. PairFinder saved
+`fixture-team-drive:Relay Review` from the Shared Drive picker. Selecting it
+from **Send To** for the mounted `Quarterly report.txt` showed its full SMB
+path, account, folder, generated copy name, 45-byte transfer size, 512 MiB file
+limit, and “5 minutes each for staging and upload” before approval. The route
+read “SMB share → private temporary storage on this Mac → Google Drive (create
+only).” The sheet also showed potential charges, quotas, and recovery limits.
+
+The synthetic verified reply displayed “Verified the file contents at the
+reviewed Google Drive path.” and offered only **Close**. In a second review,
+the held adapter exited on a fixture teardown marker before **Stop Upload**
+could be exercised. The sheet displayed “The upload could not be confirmed.
+Check Google Drive for the reviewed copy name.” **Check Drive for Copy** then
+displayed “Drive found one item with the reviewed name. The transfer remains
+unconfirmed.” The adapter received the same source, account, pinned folder ID
+and review token for that review, upload and lookup. The SMB file still matched
+the original bytes. The production Rust, rclone and Go transfer was exercised
+in the separate loopback check above. Visible **Stop Upload** and acceptance
+with a production NAS and live Shared Drive credentials remain open.
 
 Choose **SMB…**, enter an address like `smb://server/share`, then choose
 **Connect**. Enter account details in the macOS sign-in prompt if it appears.
