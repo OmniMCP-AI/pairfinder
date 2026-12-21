@@ -450,7 +450,7 @@ struct DiskUsageWindow: View {
                     model.scanAndRemember()
                 }
                 .disabled(model.isScanning)
-                .help("Scan this folder and save its latest complete totals and child-folder measurements on this Mac.")
+                .help("Save totals and available child-folder measurements on this Mac after a complete, stable scan.")
                 Button("Clear Scan History", action: history.clear)
             }
             if model.frame.historyRevision == history.revision {
@@ -475,7 +475,7 @@ struct DiskUsageWindow: View {
                         }
                     }
                 } else if model.frame.unableToRemember {
-                    Text("A baseline needs a complete scan of the selected local folder.")
+                    Text("A baseline needs a complete, stable scan of the selected local folder.")
                 } else if model.frame.phase == .complete, model.localIdentity != nil {
                     Text("No matching baseline for this folder and volume.")
                         .foregroundStyle(.secondary)
