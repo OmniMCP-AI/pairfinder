@@ -441,6 +441,12 @@ private struct BrowserFileCommands: Commands {
     }
 }
 
+extension SpringCleaningRequest {
+    init(selectedFolder: URL) throws {
+        try self.init(root: DesktopFolderRequest.folderPath(selectedFolder, localVolumeOnly: true))
+    }
+}
+
 private struct BrowserScene: View {
     @Environment(\.openWindow) private var openWindow
     @State private var launchFolder: Data?
