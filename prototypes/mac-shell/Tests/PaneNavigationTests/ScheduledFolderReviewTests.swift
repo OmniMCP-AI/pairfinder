@@ -77,6 +77,37 @@ final class ScheduledFolderReviewTests: XCTestCase {
         XCTAssertEqual(review.history.first?.outcome, .expired)
     }
 
+    func testNewFileTriggersOnceAfterAnIncompleteReview() throws {
+        let root = try fixture()
+        let folder = try makeFolder("Selected", in: root)
+        let original = folder.appendingPathComponent("Original.txt")
+        try Data().write(to: original)
+        let start = Date(timeIntervalSince1970: 1000)
+        var review = ScheduledFolderReview()
+        try review.authorize(folder, at: start)
+        try review.inspect(at: start)
+
+        let arrival = folder.appendingPathComponent("New.txt")
+        let contents = Data("Original new file contents".utf8)
+        try contents.write(to: arrival)
+        let transient = (0..<9_999).map { folder.appendingPathComponent("Transient-\($0)") }
+        for file in transient { try Data().write(to: file) }
+        let due = try XCTUnwrap(review.nextRun)
+        try review.inspect(at: due)
+        XCTAssertEqual(review.history.first?.trigger, .scheduled)
+        XCTAssertEqual(review.history.first?.outcome, .reviewed(files: 10_000, folders: 0, added: nil, partial: true))
+
+        for file in transient { try FileManager.default.removeItem(at: file) }
+        let recovered = due.addingTimeInterval(10)
+        try review.inspect(at: recovered)
+        try review.inspect(at: recovered.addingTimeInterval(10))
+        XCTAssertEqual(review.history.map(\.trigger), [.newFiles, .scheduled, .scheduled])
+        XCTAssertEqual(review.history.first?.timestamp, recovered)
+        XCTAssertEqual(review.history.first?.outcome, .reviewed(files: 2, folders: 0, added: 1, partial: false))
+        XCTAssertEqual(review.nextRun, due.addingTimeInterval(3600))
+        XCTAssertEqual(try Data(contentsOf: arrival), contents)
+    }
+
     func testApprovedVolumeMountReviewsOnceWithoutAnOfflinePoll() throws {
         let root = try fixture()
         let folder = try makeFolder("Selected", in: root)
