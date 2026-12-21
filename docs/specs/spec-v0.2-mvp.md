@@ -169,9 +169,10 @@ Extract common extension interfaces as a second use case arrives.
 
 Keep the local application free for personal and workplace use, with user-provided storage and
 models. Consider paid managed sync, hosted AI, team administration and support only after the
-local product proves useful. No pricing commitments. Apache-2.0 is proposed pending confirmation
-in #2. The UI prototype is #3 and the first model connection is #4. These decisions can proceed
-alongside core work.
+local product proves useful. No pricing commitments. The owner approved
+[Apache-2.0](../../LICENSE) for PairFinder’s own source code, including commercial use.
+Final review of the bundled components and their notices remains open in #2. The UI
+prototype is #3 and the first model connection is #4. Both can proceed alongside core work.
 
 ## 9. Release evidence
 

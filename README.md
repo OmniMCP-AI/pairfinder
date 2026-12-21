@@ -35,7 +35,11 @@ and a source-linked wiki. See the roadmap for their remaining acceptance checks.
 - [GitHub release tracker](https://github.com/OmniMCP-AI/pairfinder/issues/1)
 - [Research and design history](docs/README.md)
 
-The goal is a free, open-source local application. Apache-2.0 is proposed in
-[issue 2](https://github.com/OmniMCP-AI/pairfinder/issues/2). No license has been adopted yet.
+## License
+
+PairFinder’s own source code is licensed under the [Apache License, Version 2.0](LICENSE),
+which permits commercial use under its terms. Third-party components retain their own
+licenses. The release review for bundled components and artwork is tracked in
+[issue 2](https://github.com/OmniMCP-AI/pairfinder/issues/2).
 
 PairFinder is an independent project with no affiliation with Apple.

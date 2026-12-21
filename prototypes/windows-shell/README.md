@@ -12,7 +12,7 @@ dotnet build prototypes/windows-shell
 Copy-Item target/debug/pairfinder-list.exe prototypes/windows-shell/bin/Debug/net8.0-windows/
 ```
 
-Open `prototypes/windows-shell/bin/Debug/net8.0-windows` in Explorer and double-click `PairFinder.Windows.exe`. Keep the executable, its .NET build files, and `pairfinder-list.exe` together if you move the app folder. To run from separate build locations, use `dotnet run --project prototypes/windows-shell -- target/debug/pairfinder-list.exe`.
+Open `prototypes/windows-shell/bin/Debug/net8.0-windows` in Explorer and double-click `PairFinder.Windows.exe`. Keep the executable, its .NET build files, `pairfinder-list.exe`, and `LICENSE` together if you move the app folder. To run from separate build locations, use `dotnet run --project prototypes/windows-shell -- target/debug/pairfinder-list.exe`.
 
 Each pane starts at your user profile. Enter an absolute local folder path with no junctions or symbolic links to browse it. Use Enter or double-click on a folder to navigate, and Enter or double-click on a file to launch its Windows default handler. F5 refreshes and Alt+Up goes to the parent folder.
 

@@ -87,6 +87,8 @@ open -a "$PWD/target/macos/PairFinder.app" "$PWD/docs" "$PWD/prototypes"
 Pass `--release` before the destination directory to build an optimized app
 and optimized Rust adapters for performance checks.
 
+The packager copies the [project license](../../LICENSE) to `Contents/Resources/LICENSE`.
+
 The default developer bundle builds without Go. To enable new Google Drive relay
 copies in a local developer bundle, add `--with-drive-create` and build with Go
 1.26 or later. The packager builds the pinned helper into
@@ -144,8 +146,8 @@ files byte for byte with the matching Rust sources.
 [Rust 1.98 compiler-builtins license](https://github.com/rust-lang/rust/blob/1.98.0/library/compiler-builtins/LICENSE.txt)
 · [Rust 1.98 libm license](https://github.com/rust-lang/rust/blob/1.98.0/library/compiler-builtins/libm/LICENSE.txt)
 
-Issue 2 tracks the Apple SDK terms raised by the pinned objc2 sources and the
-project license decision.
+Issue 2 tracks the Apple SDK terms raised by the pinned objc2 sources and
+the distribution review for the Xcode runtime object recorded below.
 [objc2 licensing](https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md)
 · [Xcode and Apple SDKs agreement](https://www.apple.com/legal/sla/docs/xcode.pdf)
 · [PairFinder distribution terms](https://github.com/OmniMCP-AI/pairfinder/issues/2)

@@ -12,7 +12,7 @@ Owner decisions and manual acceptance use `ready-for-human`.
 
 ## [P0 · First usable macOS release](https://github.com/OmniMCP-AI/pairfinder/milestone/1)
 
-Start with the native prototype and a portable listing. The UI and model choices can proceed in parallel. License approval gates distribution. Use the client handoff fixture for the release check.
+Start with the native prototype and a portable listing. The UI and model choices can proceed in parallel. Final review of the bundled components and their notices gates distribution. Use the client handoff fixture for the release check.
 
 | Issue | Deliverable | Requirements | Blocked by |
 | --- | --- | --- | --- |

@@ -114,7 +114,7 @@ swift_products="$(swift build --package-path "$shell_root" --scratch-path "$scra
 
 cp "$shell_root/Info.plist" "$contents/Info.plist"
 cp "$swift_products/MacShellSpike" "$contents/MacOS/PairFinder"
-cp "$notices" "$contents/Resources/"
+cp "$project_root/LICENSE" "$notices" "$contents/Resources/"
 for helper in "$scratch/rust/$configuration"/pairfinder-*; do
     if [[ -f "$helper" && -x "$helper" ]]; then
         cp "$helper" "$contents/Resources/Helpers/"

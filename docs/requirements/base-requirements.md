@@ -128,7 +128,7 @@ across versions. The linked issues contain the test cases.
 
 | ID | Acceptance | Issues |
 | --- | --- | --- |
-| NFR-1 | No mandatory account or payment for local use. Record an explicit license before distribution. Apache-2.0 remains proposed. | [#2](https://github.com/OmniMCP-AI/pairfinder/issues/2) |
+| NFR-1 | No mandatory account or payment for local use. PairFinder’s own source code uses Apache-2.0. Verify the bundled components and required notices before distribution. | [#2](https://github.com/OmniMCP-AI/pairfinder/issues/2) |
 | NFR-2 | Cold launch under 1.5 s and first scrollable rows under 1 s for 100,000 local entries. Report environment and completion time separately. | [#3](https://github.com/OmniMCP-AI/pairfinder/issues/3), [#10](https://github.com/OmniMCP-AI/pairfinder/issues/10) |
 | NFR-3 | Default to local handling. Explain outbound data, enforce per-folder access, separate MCP grants from model access, and support revocation. | [#4](https://github.com/OmniMCP-AI/pairfinder/issues/4), [#19](https://github.com/OmniMCP-AI/pairfinder/issues/19) |
 | NFR-4 | Preserve human control, use private Safe Delete, require recoverability for agent changes and protect system paths. No purge, format, shred or wipe. | [#20](https://github.com/OmniMCP-AI/pairfinder/issues/20), [#40](https://github.com/OmniMCP-AI/pairfinder/issues/40) |
