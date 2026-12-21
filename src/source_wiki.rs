@@ -99,6 +99,10 @@ pub fn refresh_reviewed(
         return Ok(report);
     };
     let (mut report, conflict, compared) = compare_baseline(&existing, &page);
+    // Bind the review to the source versions that will be saved in the baseline.
+    // Unsampled edits can leave both the generated diff and the status list unchanged.
+    let versions = digest(&serde_json::to_string(&page.sources)?);
+    writeln!(report, "\nSource version fingerprint: {versions}").unwrap();
     if let Some(revision) = revision {
         if conflict {
             return Err(invalid(
