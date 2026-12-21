@@ -24,11 +24,16 @@ impl Fixture {
             &source_worker,
             format!(
                 r#"#!/bin/sh
+touch "$2.contacted"
 [ -f "$2" ] || exit 1
 if [ "$#" = 2 ]; then
     printf '%s' '{{"identity":"{IDENTITY}","size":5}}'
 else
     [ "$3" = {IDENTITY} ] && [ "$4" = 5 ] || exit 1
+    mode_file="$(dirname -- "$0")/mode"
+    if [ "$(cat "$mode_file")" = changed-write-scope ]; then
+        printf '%s' read-only > "$mode_file"
+    fi
     exec /bin/cat "$2"
 fi
 "#
@@ -42,6 +47,13 @@ mode=$(cat mode)
 case "$1:$2" in
 listremotes:--json)
     printf '%s' '[{{"name":"Team Work","type":"drive"}}]'
+    ;;
+config:redacted)
+    printf '%s\n' '[Team Work]' 'type = drive'
+    case "$mode" in
+    read-only) printf '%s\n' 'scope = drive.readonly, drive.metadata.readonly' ;;
+    mixed-scopes) printf '%s\n' 'scope = drive.readonly, drive.file' ;;
+    esac
     ;;
 backend:query)
     [ "$3" = 'Team Work:' ] && [ "$4" = "'reports-id' in parents and trashed = false and name = '{NAME}'" ] || exit 4
@@ -256,11 +268,46 @@ async fn assert_interrupted_copy_name_can_be_checked_without_the_source(fixture:
     fs::write(&fixture.source, b"hello").unwrap();
 }
 
+async fn assert_read_only_remote_cannot_be_used_for_a_relay_write(fixture: &mut Fixture) {
+    fixture.prepare("read-only");
+    let destination =
+        ["relay-destination", "Team Work", "Reports", "reports-id"].map(OsString::from);
+    let review = fixture.arguments("relay-review");
+    let upload = fixture.upload_arguments();
+    let explanation = "This Google Drive remote is configured for read-only access. Choose a remote configured for uploads.";
+    for args in [&destination[..], &review, &upload] {
+        assert_eq!(fixture.bridge.request(args).await, Err(explanation));
+    }
+    assert!(!Path::new(&format!("{}.contacted", fixture.source)).exists());
+    assert_eq!(fs::read(&fixture.source).unwrap(), b"hello");
+    assert!(!fixture.directory.path().join("uploaded").exists());
+
+    let browse = ["relay-list", "Team Work", ""].map(OsString::from);
+    let listing = fixture.bridge.request(&browse).await.unwrap();
+    assert_eq!(listing["entries"][0]["id"], "reports-id");
+    let check = fixture.arguments("relay-check");
+    assert_eq!(
+        fixture.bridge.request(&check).await.unwrap(),
+        json!({"copyName": NAME, "copyMatches": 0})
+    );
+
+    fixture.prepare("mixed-scopes");
+    assert_eq!(
+        fixture.bridge.request(&destination).await.unwrap(),
+        json!({"destinationID": "reports-id"})
+    );
+
+    fixture.prepare("changed-write-scope");
+    assert_eq!(fixture.bridge.request(&upload).await, Err(explanation));
+    assert!(!fixture.directory.path().join("uploaded").exists());
+}
+
 #[tokio::test]
 async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     // Cancellation sends a process-wide signal. Run the relay cases together
     // so it cannot interrupt another fixture's command.
     let mut fixture = Fixture::new();
+    assert_read_only_remote_cannot_be_used_for_a_relay_write(&mut fixture).await;
     assert_upload_uses_reviewed_folder(&mut fixture).await;
     assert_late_collision_requires_skipped_upload_and_scoped_match(&mut fixture).await;
     assert_interrupted_copy_name_can_be_checked_without_the_source(&mut fixture).await;

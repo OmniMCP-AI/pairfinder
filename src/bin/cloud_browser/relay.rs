@@ -25,6 +25,7 @@ const DESTINATION: &str =
     "Choose a unique, accessible Google Drive subfolder and save it again if it has moved.";
 const DESTINATION_CHANGED: &str =
     "The Google Drive folder changed. Browse the destination and select it again.";
+const READ_ONLY_REMOTE: &str = "This Google Drive remote is configured for read-only access. Choose a remote configured for uploads.";
 const SOURCE: &str = "Choose an accessible regular file directly on a mounted SMB share. If the file changed, review it again.";
 const LOCAL_STAGE: &str =
     "Can’t stage the SMB file. Check the share connection and available space on this Mac.";
@@ -62,6 +63,20 @@ struct DriveFile {
 // A saved Drive path is resolved to a plain object ID one component at a time. A
 // duplicate or a shortcut must never pick the parent of an upload.
 impl Bridge {
+    pub(super) async fn check_relay_write_scope(
+        &mut self,
+        remote: &str,
+    ) -> Result<(), &'static str> {
+        if self
+            .drive_config(remote, true)
+            .await?
+            .is_some_and(|config| config.read_only)
+        {
+            return Err(READ_ONLY_REMOTE);
+        }
+        Ok(())
+    }
+
     pub(super) async fn relay_list(
         &mut self,
         remote: &str,
@@ -74,7 +89,10 @@ impl Bridge {
         };
         let mut entries = listed_entries(self.relay_rows(remote, id.as_deref()).await?)?;
         entries.retain(|entry| valid_id(&entry.id));
-        let location = self.drive_location(remote, true).await?;
+        let location = self
+            .drive_config(remote, true)
+            .await?
+            .map(|config| config.location);
         Ok(json!({
             "entries": entries, "remote": remote, "folder": folder,
             "location": location, "destinationID": id
@@ -205,6 +223,7 @@ impl Bridge {
             .and_then(|name| name.to_str())
             .ok_or(LOCAL_STAGE)?;
         self.check_account(remote, true).await?;
+        self.check_relay_write_scope(remote).await?;
         self.relay_destination(remote, folder, Some(id)).await?;
         self.check_copy_name(remote, id, &name).await?;
         let command = self.relay_command(&[
