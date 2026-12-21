@@ -1,69 +1,70 @@
 # Naming, Trademark Screening and Brand
 
-Screening date: 2026-12-18. **This is a research memo, not legal advice.** A trademark attorney should
-run Class 9 and Class 42 clearance searches before the name is final.
+Initial screening on 2026-12-18. Sources for PairFinder were rechecked on 2026-12-21.
 
 ## Decision
 
-**The name is PairFinder.**
+**PairFinder is the working name.** Release acceptance in
+[#25](https://github.com/OmniMCP-AI/pairfinder/issues/25) remains open pending formal clearance of
+the name and final logo. Apple's position on the name is unknown.
 
 ## Candidate screening
 
 Checked against crates.io, the npm registry, domain registration and public trademark databases on
 2026-12-18.
 
-| Name | crates.io | npm | Domain | Trademark risk | Verdict |
+| Name | crates.io | npm | Domain | Trademark screening | Verdict |
 | --- | --- | --- | --- | --- | --- |
-| **PairFinder** | Clear | Clear | See the exact-name registry check below | None found | **Selected** |
+| **PairFinder** | No entry | No entry | See the exact-name registry check below | Apple's FINDER registration and third-party uses below | **Working name** |
 | TwinDeck | Clear | Clear | `.com` taken since 2010; `.app` free | Stemid (Netherlands, composite building materials) TwinDeck and Water Lane TWINDECK (aluminium decking), neither software | Runner-up; would need `twindeck.app` or `.dev` |
 | PariFinder | Clear | Clear | `.com` free | None found | Rejected: easily misspelled |
 | Scout | Taken | Taken | `.com` taken since 1985 | Multiple Class 9 and 42 registrations and applications, including AI software | Rejected |
 | Brace | Taken (abandoned) | Taken (editor component) | `.com` taken since 1997 | Brace Software Inc. holds a registered SaaS trademark | Rejected |
 | Trove | Taken | Taken (a file tool) | `.com` and `.app` taken | OpenStack TROVE; Retriever Labs filed a May 2026 application for AI-driven content organization and retrieval software, closely overlapping our description | Rejected |
 
-## Apple trademark risk
+## Trademark and App Review screening
 
-**Assessment: Apple very likely has no objection to PairFinder, provided three red lines are held.**
+- Apple lists **Finder®** as operating system software. The USPTO records Apple's **FINDER** as an
+  active standard-character U.S. registration (serial 77523707, registration 3759798, renewed in 2019).
+  Its Class 9 goods include file organization, management and browsing software, which overlaps with
+  the intended use of PairFinder. [Apple Trademark List](https://www.apple.com/legal/intellectual-property/trademark/appletmlist.html),
+  [USPTO TSDR case record](https://tsdr.uspto.gov/statusview/sn77523707)
+- Apple's third-party guidelines restrict use of Apple trademarks as part of a product name, subject to
+  the stated exceptions. The compatibility provision covers factual references under conditions that
+  include keeping the Apple mark outside the product name and less prominent than the product brand.
+  The guidelines also restrict use of Apple icons, imitation of its trade dress and suggestions of
+  Apple endorsement. [Apple trademark usage guidelines](https://www.apple.com/legal/intellectual-property/guidelinesfor3rdparties.html)
+- For an App Store submission, Guideline 4.1 addresses copycats and impersonation and requires approval
+  to use another developer's brand, product name or icon in an app's name or icon. Store review is a
+  separate decision from trademark clearance. [App Review Guideline 4.1](https://developer.apple.com/help/app-review/guideline-reference/4-1-prevent-copycat-rejection/)
+- Cocoatech markets **Path Finder** as a dual-pane Mac file manager. Its public product page establishes
+  a similar name in the same market. Any permission or review history for that name is unknown.
+  [Cocoatech Path Finder](https://cocoatech.io/)
+- Simplified Media LLC markets **PairFinder** as a web and Android reference for copper telephone cable
+  color codes and DSL diagnostics. TinyNinza offers **Pair Finder** as a browser-based picture-matching
+  game for children. Registration status, classes and priority for these uses remain unverified.
+  [Simplified Media](https://simplifiedmedia.net/index.html),
+  [TinyNinza Pair Finder](https://tinyninza.com/games/pairfinder/)
 
-The situation:
+Before public release, have trademark counsel assess the name and final icon in the intended markets.
+The search should cover similar registered and pending marks, unregistered uses and related goods and
+services, including software in Class 9 and relevant Class 42 services.
+[USPTO comprehensive clearance guidance](https://www.uspto.gov/trademarks/search/comprehensive-clearance-search-similar-trademarks)
 
-- Apple holds a registered **FINDER** trademark (USPTO Reg. 3759798, Class 9, software for organizing,
-  managing, viewing and browsing files; filed 2008, renewed). PairFinder's product description falls in
-  a similar class.
-- Apple has **not** registered PAIRFINDER or PAIR FINDER.
-- Precedent: `*Finder` names coexist on macOS without Apple removing them — Path Finder (Cocoatech, over
-  20 years), XtraFinder, Default Folder X. In the macOS ecosystem `*Finder` behaves close to a generic
-  root.
-- "Pair" (two panes, side by side) is a distinctive leading element, so the overall meaning and visual
-  association differ from Finder.
-- Existing same-name users are all in unrelated fields: PairFinder (Simplified Media, an Iowa telecom
-  fibre field tool) and Pair Finder (TinyNinza, a children's matching memory game). Different classes, so
-  low conflict probability — but the word is not untouched territory.
+### Branding guardrails
 
-### Three red lines
-
-Holding these keeps exposure minimal:
-
-1. **The icon must not imitate Finder.** No smiley, no smiley-derived "F", no Apple-blue gradient or
-   other trade-dress resemblance. Trade dress is a higher practical risk than the word mark, so this is
-   the most important line.
-2. **Copy must not trade on Apple's brand.** No "Finder for ..." tagline; no implication of being an
-   Apple product or a macOS component (App Store Review Guideline 4.1 also forbids this); the website must
-   not make "for Mac" the dominant visual.
-3. **Never use "FINDER" as a standalone element.** Do not enlarge it on its own or emphasize it as a
-   tagline.
-
-Residual uncertainty: Apple's FINDER is a standard-character mark, so in principle it could claim
-confusion against combinations containing FINDER. Apple's observed behaviour targets only products that
-trade on officialdom. Before finalizing, have counsel check prior-use records for the children's game
-Pair Finder inside Class 9.
+1. Use original two-pane artwork. Avoid the Finder face, a face-derived “F,” and Finder-like colors
+   and gradients.
+2. Lead with PairFinder and its features. Avoid “Finder for …” taglines or wording that suggests an
+   Apple product, a macOS component or Apple endorsement. Keep factual compatibility copy secondary.
+3. Present PairFinder as one word and keep Finder out of standalone branding and taglines.
 
 ## Logo direction
 
 **Selected: version 2 — a dark tile with two symmetric rounded rectangles separated by a cyan light
 seam** (decided 2026-12-19; to be refined later).
 
-Design intent, consistent with the red lines above:
+Design intent, consistent with the branding guardrails above:
 
 - Two symmetric parallel rounded rectangles are the dual-pane pair; the glowing cyan seam between them is
   the AI proposal channel.
@@ -123,16 +124,5 @@ Checked on 2026-12-21 using the selected spelling.
 | `pairfinder`, `pairfinder-core` | No crate entries returned. [PairFinder crate index](https://index.crates.io/pa/ir/pairfinder), [PairFinder Core crate index](https://index.crates.io/pa/ir/pairfinder-core) |
 | `pairfinder` on npm | No package entry returned. [npm registry](https://registry.npmjs.org/pairfinder) |
 
-Registrar availability and pricing require a separate check. Formal name and logo clearance
-remain open in [#25](https://github.com/OmniMCP-AI/pairfinder/issues/25).
-
-## Sources
-
-1. crates.io API (2026-12-18)
-2. npm registry (2026-12-18)
-3. Verisign RDAP and whois (2026-12-18)
-4. USPTO TESS and Justia Trademarks public searches (web search, informal freedom-to-operate)
-5. USPTO Reg. 3759798 (FINDER, Apple Inc.), public record
-6. cocoatech.io (evidence that Path Finder continues to operate)
-7. Apple App Store Review Guidelines 4.1, public page
-8. GitHub repository search for "pairfinder" (2026-12-18; all prior same-name projects are outside our class)
+Registrar availability and pricing require a separate check. The registry results describe package and
+domain records only.
