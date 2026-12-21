@@ -1209,6 +1209,15 @@ overrides the schedule until re-enabled. **Revoke Access** clears the grant and
 keeps the history. The grant, pause and stop state, and last 100 outcomes stay
 on this Mac across relaunches.
 
+On macOS 27.2.1 (26B131), the packaged app at `e080673` authorized a
+disposable APFS folder through the native picker and showed the next run and
+initial outcome. A new top-level file produced one history entry and kept the
+next run unchanged. **Pause** suppressed reviews until **Resume**. The menu’s
+**Stop All Scheduled Reviews** persisted across relaunch and suppressed reviews
+until **Allow Scheduled Reviews**. After **Revoke Access** and another relaunch,
+the grant was cleared and history retained the revocation and prior outcomes.
+All fixture filenames and contents matched the expected tree.
+
 In the **Saved Pair** tab, authorize a saved comparison to recheck its two
 folders hourly. Choose **Recheck Now** to refresh the read-only impact preview,
 including after restoring access to a folder. Choose **Open Fresh Copy Review…**

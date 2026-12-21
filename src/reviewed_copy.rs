@@ -259,6 +259,15 @@ impl ReviewedCopy {
     /// Copy without replacing any entry. The caller must authorize both paths.
     /// Returns an inspection status if the copy was published but could not be confirmed.
     pub fn apply(&self) -> io::Result<CopyConfirmation> {
+        self.apply_with_cancellation(None)
+    }
+
+    /// Copy with cancellation checks up to exclusive publication.
+    pub fn apply_with_cancellation(
+        &self,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> io::Result<CopyConfirmation> {
+        crate::check_copy_cancelled(cancelled)?;
         if self.replaced_file.is_some() {
             return Err(io::Error::other(
                 "replacement requires separate confirmation",
@@ -273,10 +282,11 @@ impl ReviewedCopy {
 
         let stage = Stage::new(&destination)?;
         let staged = stage.create_data()?;
-        let staged_state = self.stage_data(&source, name, &staged)?;
+        let staged_state = self.stage_data(&source, name, &staged, cancelled)?;
         self.source.open_parent(path)?;
         self.destination.open_parent(path)?;
         self.check_source(&source, name)?;
+        crate::check_copy_cancelled(cancelled)?;
         fs::renameat_with(
             &stage.directory,
             "data",
@@ -295,6 +305,16 @@ impl ReviewedCopy {
         journal: &crate::operation_journal::OperationJournal,
         check_scope: impl Fn() -> io::Result<()>,
     ) -> io::Result<crate::CopyOutcome> {
+        self.apply_recorded_with_cancellation(journal, check_scope, None)
+    }
+
+    /// Publish with cancellation checks until publication and record the actual outcome.
+    pub fn apply_recorded_with_cancellation(
+        &self,
+        journal: &crate::operation_journal::OperationJournal,
+        check_scope: impl Fn() -> io::Result<()>,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> io::Result<crate::CopyOutcome> {
         if self.replaced_file.is_some() {
             return Err(io::Error::other(
                 "replacement requires separate confirmation",
@@ -303,11 +323,11 @@ impl ReviewedCopy {
         let relative = self.relative_path()?;
         let name = relative.file_name().unwrap();
         let (source, destination) = self.paths()?;
-        journal.write_file_copy(
+        journal.write_file_copy_with_cancellation(
             &source,
             &destination,
             |staged| {
-                self.stage_data(&self.source.open_parent(relative)?, name, staged)
+                self.stage_data(&self.source.open_parent(relative)?, name, staged, cancelled)
                     .map(drop)
             },
             |parent| {
@@ -316,12 +336,20 @@ impl ReviewedCopy {
                 if identity(parent)? != self.destination.parent_identity {
                     return Err(io::Error::other("destination changed since comparison"));
                 }
-                self.check_source(&self.source.open_parent(relative)?, name)
+                self.check_source(&self.source.open_parent(relative)?, name)?;
+                crate::check_copy_cancelled(cancelled)
             },
+            cancelled,
         )
     }
 
-    fn stage_data(&self, source: &OwnedFd, name: &OsStr, staged: &File) -> io::Result<FileState> {
+    fn stage_data(
+        &self,
+        source: &OwnedFd,
+        name: &OsStr,
+        staged: &File,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> io::Result<FileState> {
         let input = File::from(fs::openat(
             source,
             name,
@@ -331,7 +359,7 @@ impl ReviewedCopy {
         if FileState::from(fs::fstat(&input)?) != self.file {
             return Err(io::Error::other("source changed before copying"));
         }
-        crate::stage_file_data(&input, staged)?;
+        crate::stage_file_data_with_cancellation(&input, staged, cancelled)?;
         staged.set_times(FileTimes::new().set_modified(input.metadata()?.modified()?))?;
         crate::finish_staged_file(staged, self.file.mode)?;
         let staged_state = FileState::from(fs::fstat(staged)?);
