@@ -20,33 +20,19 @@ struct VideoVariantReviewSheet: View {
                 if report.pairs.isEmpty {
                     Text("No video pairs were available for this selection.")
                 } else {
-                    Text("Lower distances indicate closer visual features in three sampled frames. Review the frames and play the clips to check for edits, audio differences, and quality.")
+                    Text("Suggested groups have similar durations and close visual features in all three sampled frames of every pair. Play the full clips to check edits, audio, and quality.")
                         .foregroundStyle(.secondary)
                 }
                 List {
-                    ForEach(report.pairs) { pair in
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                videoLabel(pair.left)
-                                videoLabel(pair.right)
-                            }
-                            Spacer()
-                            VStack(alignment: .trailing, spacing: 4) {
-                                if let distance = pair.distance {
-                                    Text("Mean distance \(distance, specifier: "%.2f")")
-                                } else if !pair.hasSimilarDuration {
-                                    Text("Durations differ by \(pair.durationDifference, specifier: "%.2f") s")
-                                } else {
-                                    Text("\(pair.samples.count) of \(VideoVariantReview.sampleCount) frame pairs compared")
-                                }
-                                if !pair.samples.isEmpty {
-                                    Button("Review Frames…") { selectedPair = pair }
-                                        .accessibilityLabel("Review frames from \(pair.left.url.lastPathComponent) and \(pair.right.url.lastPathComponent)")
-                                }
-                            }
-                            .monospacedDigit()
+                    ForEach(report.groups) { group in
+                        Section("Possible variants · \(group.files.count) files") {
+                            ForEach(group.pairs) { pair in pairRow(pair) }
                         }
-                        .padding(.vertical, 4)
+                    }
+                    if !report.otherPairs.isEmpty {
+                        Section("Other comparisons") {
+                            ForEach(report.otherPairs) { pair in pairRow(pair) }
+                        }
                     }
                     if !report.skipped.isEmpty {
                         Section("Skipped files") {
@@ -85,6 +71,34 @@ struct VideoVariantReviewSheet: View {
             }
         }
     }
+
+    private func pairRow(_ pair: VideoVariantReview.Pair) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                videoLabel(pair.left)
+                videoLabel(pair.right)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 4) {
+                if let distance = pair.distance {
+                    Text(pair.hasCloseVisualEvidence ? "Close sampled frames" : "Limited visual evidence")
+                    Text("Mean distance \(distance, specifier: "%.2f")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if !pair.hasSimilarDuration {
+                    Text("Durations differ by \(pair.durationDifference, specifier: "%.2f") s")
+                } else {
+                    Text("\(pair.samples.count) of \(VideoVariantReview.sampleCount) frame pairs compared")
+                }
+                if !pair.samples.isEmpty {
+                    Button("Review Frames…") { selectedPair = pair }
+                        .accessibilityLabel("Review frames from \(pair.left.url.lastPathComponent) and \(pair.right.url.lastPathComponent)")
+                }
+            }
+            .monospacedDigit()
+        }
+        .padding(.vertical, 4)
+    }
 }
 
 private struct VideoVariantFramesSheet: View {
@@ -116,6 +130,8 @@ private struct VideoVariantFramesSheet: View {
             if let candidate = pair.higherResolutionCandidate {
                 Text("If playback confirms matching content, framing, and audio, consider keeping \(candidate.url.lastPathComponent) for its higher resolution.")
             }
+            Text("Keep versions with meaningful differences. All selected files are preserved.")
+                .foregroundStyle(.secondary)
             HStack {
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
