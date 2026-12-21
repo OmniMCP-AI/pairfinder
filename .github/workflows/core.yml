@@ -39,10 +39,13 @@ jobs:
         run: |
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List
           ./prototypes/windows-shell/CheckShellHandoff.ps1 -Stage context-verb
-      - name: Check the native Send To shortcut handoff
-        if: ${{ !cancelled() }}
+      - name: Check that Windows Send To selects a file in PairFinder
+        if: ${{ !cancelled() && steps.windows-shell.outcome == 'success' }}
         timeout-minutes: 2
-        run: ./prototypes/windows-shell/CheckSendTo.ps1
+        run: |
+          ./prototypes/windows-shell/CheckSendTo.ps1 `
+            -App prototypes/windows-shell/bin/Debug/net8.0-windows/PairFinder.Windows.exe `
+            -Worker target/debug/pairfinder-list.exe
       - name: Check WinForms navigation, transfers, and recovery after relaunch
         if: ${{ !cancelled() && steps.windows-shell.outcome == 'success' }}
         timeout-minutes: 2

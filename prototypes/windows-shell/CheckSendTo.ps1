@@ -1,3 +1,8 @@
+param(
+    [Parameter(Mandatory)][string] $App,
+    [Parameter(Mandatory)][string] $Worker
+)
+
 $ErrorActionPreference = 'Stop'
 
 $sendTo = [Environment]::GetFolderPath([Environment+SpecialFolder]::SendTo)
@@ -5,36 +10,123 @@ if (!$sendTo -or ![IO.Directory]::Exists($sendTo)) {
     throw 'Windows did not resolve an existing Send To folder for this account.'
 }
 
+# Observe the normal app window through its native controls without moving the pointer.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace PairFinder
+{
+    public static class SendToWindow
+    {
+        private const uint GetText = 0x000D;
+        private const uint ListGetCurrentSelection = 0x0188;
+        private const uint ListGetText = 0x0189;
+        private const uint ListGetTextLength = 0x018A;
+        private const uint AbortIfHung = 0x0002;
+
+        private delegate bool ChildWindowCallback(IntPtr child, IntPtr state);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumChildWindows(IntPtr parent, ChildWindowCallback callback, IntPtr state);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetParent(IntPtr window);
+
+        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", ExactSpelling = true)]
+        private static extern IntPtr SendNumber(IntPtr window, uint message, IntPtr argument, IntPtr buffer,
+            uint flags, uint timeout, out IntPtr result);
+
+        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", ExactSpelling = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendText(IntPtr window, uint message, IntPtr argument, StringBuilder buffer,
+            uint flags, uint timeout, out IntPtr result);
+
+        public static bool HasSelection(IntPtr window, string folder, string fileName)
+        {
+            var addresses = new List<IntPtr>();
+            var lists = new List<IntPtr>();
+            EnumChildWindows(window, (child, _) =>
+            {
+                var className = new StringBuilder(256);
+                GetClassName(child, className, className.Capacity);
+                string name = className.ToString();
+                if (name.Contains(".EDIT.", StringComparison.OrdinalIgnoreCase)) addresses.Add(child);
+                if (name.Contains(".LISTBOX.", StringComparison.OrdinalIgnoreCase)) lists.Add(child);
+                return true;
+            }, IntPtr.Zero);
+
+            foreach (IntPtr list in lists)
+            {
+                if (SendNumber(list, ListGetCurrentSelection, IntPtr.Zero, IntPtr.Zero,
+                        AbortIfHung, 500, out IntPtr index) == IntPtr.Zero || index.ToInt64() < 0 ||
+                    SendNumber(list, ListGetTextLength, index, IntPtr.Zero,
+                        AbortIfHung, 500, out IntPtr length) == IntPtr.Zero || length.ToInt64() != fileName.Length ||
+                    !MatchesText(list, ListGetText, index, fileName))
+                    continue;
+
+                foreach (IntPtr address in addresses)
+                {
+                    if (GetParent(address) == GetParent(list) &&
+                        MatchesText(address, GetText, new IntPtr(folder.Length + 2), folder))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool MatchesText(IntPtr window, uint message, IntPtr argument, string expected)
+        {
+            var text = new StringBuilder(expected.Length + 2);
+            return SendText(window, message, argument, text, AbortIfHung, 500, out _) != IntPtr.Zero &&
+                string.Equals(text.ToString(), expected, StringComparison.Ordinal);
+        }
+    }
+}
+'@
+
 $hostPath = (Get-Process -Id $PID).Path
-$hostName = [IO.Path]::GetFileName($hostPath)
+$appPath = (Resolve-Path -LiteralPath $App).Path
+$workerPath = (Resolve-Path -LiteralPath $Worker).Path
 $id = [guid]::NewGuid().ToString('N')
 $tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
 $fixture = Join-Path $tempRoot "pairfinder-send-to-$id"
-$source = Join-Path $fixture "caf$([char]0x00e9) notes [1].txt"
-$receiver = Join-Path $fixture 'Receive Send To.ps1'
-$receipt = Join-Path $fixture 'received.txt'
+$appFolder = Join-Path $fixture 'app files'
+$fixtureApp = Join-Path $appFolder ([IO.Path]::GetFileName($appPath))
+$fixtureWorker = Join-Path $appFolder ([IO.Path]::GetFileName($workerPath))
+$folder = Join-Path $fixture 'selected files'
+$source = Join-Path $folder "caf$([char]0x00e9) notes [1].txt"
+$sibling = Join-Path $folder 'another file.txt'
 $shortcutName = "PairFinder Send To $id.lnk"
 $stagedShortcut = Join-Path $fixture $shortcutName
 $installedShortcut = Join-Path $sendTo $shortcutName
 $shortcutInstalled = $false
-$null = New-Item -ItemType Directory -Path $fixture
 
+function Get-FixtureProcess([string] $path) {
+    Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($path)) -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq $path }
+}
+
+$null = New-Item -ItemType Directory -Path $fixture
 try {
-    Set-Content -LiteralPath $source -Value 'PairFinder Send To fixture'
-    Set-Content -LiteralPath $receiver -Value @'
-$ErrorActionPreference = 'Stop'
-if ($args.Count -ne 1) { throw "Expected one Send To path, received $($args.Count)." }
-$pending = Join-Path $PSScriptRoot 'received.tmp'
-[IO.File]::WriteAllLines($pending, [string[]]@("$PID", $args[0]))
-[IO.File]::Move($pending, (Join-Path $PSScriptRoot 'received.txt'))
-'@
+    $null = New-Item -ItemType Directory -Path $folder, $appFolder
+    Get-ChildItem -LiteralPath ([IO.Path]::GetDirectoryName($appPath)) -File |
+        Copy-Item -Destination $appFolder
+    Copy-Item -LiteralPath $workerPath -Destination $fixtureWorker
+    $content = 'PairFinder Send To fixture'
+    $otherContent = 'A different file'
+    [IO.File]::WriteAllText($source, $content)
+    [IO.File]::WriteAllText($sibling, $otherContent)
 
     $wsh = New-Object -ComObject WScript.Shell
     $shortcut = $wsh.CreateShortcut($stagedShortcut)
-    $shortcut.TargetPath = $hostPath
-    $shortcut.Arguments = '-NoProfile -NonInteractive -File "{0}"' -f $receiver
-    $shortcut.WorkingDirectory = $fixture
-    $shortcut.WindowStyle = 7
+    $shortcut.TargetPath = $fixtureApp
+    $shortcut.Arguments = '"{0}" --select' -f $fixtureWorker
+    $shortcut.WorkingDirectory = $appFolder
     $shortcut.Save()
     # The two-argument move will refuse to replace an existing Send To entry.
     [IO.File]::Move($stagedShortcut, $installedShortcut)
@@ -59,17 +151,26 @@ $pending = Join-Path $PSScriptRoot 'received.tmp'
     }
 
     $deadline = [Diagnostics.Stopwatch]::StartNew()
-    while (![IO.File]::Exists($receipt) -and $deadline.Elapsed.TotalSeconds -lt 10) {
-        Start-Sleep -Milliseconds 100
+    $selectedBy = $null
+    while (!$selectedBy -and $deadline.Elapsed.TotalSeconds -lt 25) {
+        foreach ($window in Get-FixtureProcess $fixtureApp) {
+            try {
+                $handle = $window.MainWindowHandle
+                if ($handle -ne [IntPtr]::Zero -and
+                    [PairFinder.SendToWindow]::HasSelection($handle, $folder, [IO.Path]::GetFileName($source))) {
+                    $selectedBy = $window.Id
+                }
+            } finally {
+                $window.Dispose()
+            }
+        }
+        if (!$selectedBy) { Start-Sleep -Milliseconds 100 }
     }
-    if (![IO.File]::Exists($receipt)) { throw "The Send To shortcut receiver timed out for '$source'." }
-    $received = [IO.File]::ReadAllLines($receipt)
-    if ($received.Length -ne 2 -or $received[0] -notmatch '^\d+$' -or
-        ![string]::Equals($received[1], $source, [StringComparison]::Ordinal)) {
-        throw "Expected the exact Send To path '$source'. Receiver wrote: $($received -join ' | ')"
+    if (!$selectedBy) { throw "The Send To handoff did not open PairFinder with '$source' selected." }
+    if ([IO.File]::ReadAllText($source) -cne $content -or [IO.File]::ReadAllText($sibling) -cne $otherContent) {
+        throw 'The Send To handoff changed the contents of a fixture file.'
     }
-    if (![IO.File]::Exists($source)) { throw "The Send To handoff removed its source '$source'." }
-    Write-Output "Windows Shell dropped '$($received[1])' on the Send To shortcut. Receiver process $($received[0]) acknowledged the exact path."
+    Write-Output "Windows Shell dropped '$source' on the Send To shortcut. PairFinder process $selectedBy displayed the selected file."
 } finally {
     try {
         if ($shortcutInstalled) {
@@ -78,21 +179,20 @@ $pending = Join-Path $PSScriptRoot 'received.tmp'
         }
     } finally {
         try {
-            # Match the unique script path even if the receiver failed before acknowledging it.
-            Get-CimInstance -ClassName Win32_Process -Filter "Name = '$hostName'" |
-                Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($receiver, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
-                ForEach-Object {
-                    $process = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
-                    if ($process) {
-                        try {
-                            Write-Output "Stopping Send To receiver process $($process.Id)."
-                            Stop-Process -InputObject $process -ErrorAction SilentlyContinue
-                            if (!$process.WaitForExit(5000)) { throw "Send To receiver process $($process.Id) did not stop." }
-                        } finally {
-                            $process.Dispose()
+            # Match the staged executables, including launches with missing or incorrect arguments.
+            foreach ($path in $fixtureApp, $fixtureWorker) {
+                foreach ($process in Get-FixtureProcess $path) {
+                    try {
+                        Write-Output "Stopping Send To fixture process $($process.Id)."
+                        if (!$process.HasExited) {
+                            try { $process.Kill($true) } catch { if (!$process.HasExited) { throw } }
+                            if (!$process.WaitForExit(5000)) { throw "Send To fixture process $($process.Id) did not stop." }
                         }
+                    } finally {
+                        $process.Dispose()
                     }
                 }
+            }
         } finally {
             Remove-Item -LiteralPath $fixture -Recurse -Force
             if (Test-Path -LiteralPath $fixture) { throw "Could not remove fixture '$fixture'." }

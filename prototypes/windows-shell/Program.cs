@@ -15,21 +15,22 @@ internal static class Program
             ApplicationConfiguration.Initialize();
             return WindowSmokeCheck.Run(new DesktopActions(Path.GetFullPath(worker)), Path.GetFullPath(fixture), stage);
         }
-        if (args.Length != 1 || !File.Exists(args[0]))
+        bool selectFile = args is [_, "--select", _];
+        if ((!selectFile && args.Length != 1) || !File.Exists(args[0]))
         {
-            Console.Error.WriteLine("Pass the path to pairfinder-list.exe as the only argument.");
+            Console.Error.WriteLine("Usage: PairFinder.Windows.exe <pairfinder-list.exe path> [--select <one local file>]");
             return 1;
         }
         ApplicationConfiguration.Initialize();
         var desktop = new DesktopActions(Path.GetFullPath(args[0]));
-        Application.Run(new BrowserWindow(desktop, RecoveryStore.ForCurrentUser()));
+        Application.Run(new BrowserWindow(desktop, RecoveryStore.ForCurrentUser(), selectFile ? args[2] : null));
         return 0;
     }
 }
 
 internal sealed class BrowserWindow : Form
 {
-    public BrowserWindow(DesktopActions desktop, RecoveryStore recovery)
+    public BrowserWindow(DesktopActions desktop, RecoveryStore recovery, string? initialFile = null)
     {
         Text = "PairFinder";
         ClientSize = new Size(960, 540);
@@ -67,8 +68,11 @@ internal sealed class BrowserWindow : Form
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         Shown += (_, _) =>
         {
-            left.OpenFolder(home);
+            if (initialFile is null)
+                left.OpenFolder(home);
             right.OpenFolder(home);
+            if (initialFile is not null)
+                left.SelectFile(initialFile);
         };
     }
 }
@@ -177,6 +181,19 @@ internal sealed class FolderPane : GroupBox
     public FolderPane? OtherPane { get; set; }
 
     public void OpenFolder(string path) => Run(() => Navigate(path));
+
+    public void SelectFile(string path) => Run(() =>
+    {
+        string source = DesktopActions.RequireRegularFile(path);
+        Navigate(Path.GetDirectoryName(source)!);
+        string name = Path.GetFileName(source);
+        int index = entries.Items.IndexOf(new ListedEntry(name, "file"));
+        if (index < 0)
+            throw new IOException($"The folder listing did not contain {name}.");
+        entries.SelectedIndex = index;
+        entries.Focus();
+        report($"Selected {name}.");
+    });
 
     public void RefreshIfOpen()
     {
