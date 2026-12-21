@@ -1,7 +1,7 @@
 import Foundation
 
 /// Compare mounted paths without accessing the filesystem after an unmount.
-public struct MountedVolumePath: Equatable {
+public struct MountedVolumePath: Hashable {
     private let root: Data
 
     public init(_ mountPath: String) {
