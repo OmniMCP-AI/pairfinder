@@ -13,6 +13,8 @@ use pairfinder_core::{
 };
 use pairfinder_core::{review_directory_copies, CompareOptions, CompareStatus};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod cancel_stdin;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod local_destination;
 
 use serde_json::{json, Value};
@@ -24,14 +26,16 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 const USAGE: &str = "pairfinder-compare LEFT RIGHT [--recursive] [--verify-contents] [--tolerance-seconds SECONDS] [--exclude RELATIVE_PATH]
-pairfinder-compare --copy EVIDENCE [--journal JOURNAL] [--protect PATH]
+pairfinder-compare --copy EVIDENCE [--cancel-stdin] [--journal JOURNAL] [--protect PATH]
 pairfinder-compare --review-replacement EVIDENCE RECOVERY_FOLDER [--protect PATH]
 pairfinder-compare --replace-copy EVIDENCE APPROVAL RECOVERY_FOLDER JOURNAL [--protect PATH]
 pairfinder-compare --undo-copy RECEIPT RECOVERY_FOLDER [--protect PATH]
 On macOS:
 pairfinder-compare --save-pair LEFT RIGHT DIRECTION
 pairfinder-compare --recheck-pair SAVED_PAIR [comparison options] [--scheduled-preview]
-Add --pair SAVED_PAIR first when copying or replacing from a saved pair.";
+Add --pair SAVED_PAIR before other options when copying or replacing from a saved pair.
+Use --cancel-stdin with a dedicated pipe. A stop byte or a closed pipe requests
+cancellation before publication. A published copy still reports its actual outcome.";
 
 fn main() {
     if let Err(error) = run() {
@@ -72,6 +76,11 @@ fn run() -> io::Result<()> {
         let mut args = args.peekable();
         #[cfg(target_os = "macos")]
         let pair = saved_pair_arg(&mut args)?;
+        let cancelled = if args.next_if(|flag| flag == "--cancel-stdin").is_some() {
+            Some(&cancel_stdin::requested as &dyn Fn() -> bool)
+        } else {
+            None
+        };
         let journal = if args.peek().is_some_and(|flag| flag == "--journal") {
             args.next();
             Some(PathBuf::from(args.next().ok_or_else(invalid)?))
@@ -82,6 +91,7 @@ fn run() -> io::Result<()> {
             evidence,
             journal.as_deref(),
             &protected_roots(args)?,
+            cancelled,
             #[cfg(target_os = "macos")]
             pair.as_ref(),
         );
@@ -364,10 +374,11 @@ fn apply_copy(
     copy: ReviewedCopy,
     journal: Option<&Path>,
     protected: &[PathBuf],
+    cancelled: Option<&dyn Fn() -> bool>,
     #[cfg(target_os = "macos")] saved: Option<&SavedCopyPair>,
 ) -> io::Result<()> {
     use pairfinder_core::operation_journal::protect_journal_path;
-    use pairfinder_core::CopyOutcome;
+    use pairfinder_core::{CopyCancelled, CopyOutcome};
 
     let (source, destination) = copy.paths()?;
     let check_scope = || -> io::Result<()> {
@@ -394,13 +405,15 @@ fn apply_copy(
             authorize_path(&journal, protected)?;
             protect_journal_path(&journal, &source)?;
             protect_journal_path(&journal, &destination)?;
-            let outcome = copy.apply_recorded(&OperationJournal::open(&journal)?, check_scope)?;
+            let journal = OperationJournal::open_with_cancellation(&journal, cancelled)?;
+            let outcome =
+                copy.apply_recorded_with_cancellation(&journal, check_scope, cancelled)?;
             return match outcome {
                 CopyOutcome::Copied(_) => Ok(("copied", None, None)),
                 CopyOutcome::Skipped(_) => Err(io::Error::other("destination already exists")),
             };
         }
-        match copy.apply()? {
+        match copy.apply_with_cancellation(cancelled)? {
             CopyConfirmation::Copied(receipt) => {
                 Ok(("copied", None, Some(serde_json::to_string(&receipt)?)))
             }
@@ -411,6 +424,17 @@ fn apply_copy(
     })();
     let (status, message, undo) = match outcome {
         Ok(result) => result,
+        Err(error)
+            if error
+                .get_ref()
+                .is_some_and(|cause| cause.is::<CopyCancelled>()) =>
+        {
+            (
+                "cancelled",
+                Some("Stopped before publishing this copy.".into()),
+                None,
+            )
+        }
         Err(error)
             if error
                 .get_ref()

@@ -48,6 +48,7 @@ private struct ComparisonCopyOutcome: Codable, Identifiable {
         case "copied": description = "Copied"
         case "replaced": description = "Replaced"
         case "blocked": description = "Skipped"
+        case "cancelled": description = "Copy cancelled"
         case "stopped": description = "Copy stopped"
         case "undone": description = "Moved to Recovery"
         case "undo_blocked": description = "Undo skipped"
@@ -115,6 +116,8 @@ struct ComparisonSheet: View {
     @State private var preparingReplacement = false
     @State private var showHistory = false
     @State private var applying = false
+    @State private var copyCancelInput: Pipe?
+    @State private var stoppingCopies = false
     @State private var copyProgress = 0
     @State private var showCopyResults = false
     @State private var pendingUndo: ComparisonCopyOutcome?
@@ -186,7 +189,8 @@ struct ComparisonSheet: View {
         .onDisappear {
             visible = false
             generation += 1
-            if !applying { worker.cancel() }
+            if applying { stopCopies() }
+            else { worker.cancel() }
         }
         .alert("Undo this copy?", isPresented: $confirmUndo) {
             Button("Cancel", role: .cancel) { pendingUndo = nil }
@@ -421,12 +425,17 @@ struct ComparisonSheet: View {
                 }
                 .textSelection(.enabled)
             }
-            if applying { ProgressView("Copying… \(copyProgress) of \(copies.count)") }
+            if applying {
+                ProgressView(stoppingCopies ? "Stopping copies…" : "Copying… \(copyProgress) of \(copies.count)")
+            }
             HStack {
                 Spacer()
-                Button("Cancel") { review = nil }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(applying)
+                Button(applying ? "Stop Copying" : "Cancel") {
+                    if applying { stopCopies() }
+                    else { review = nil }
+                }
+                .keyboardShortcut(.cancelAction)
+                .disabled(stoppingCopies)
                 Button("Copy Files") { apply(copies) }
                     .keyboardShortcut(.defaultAction)
                     .disabled(applying)
@@ -613,6 +622,7 @@ struct ComparisonSheet: View {
     private func applyNext(_ copies: [ComparisonCopy], at index: Int, copyOptions: [Data]) {
         guard index < copies.count else {
             applying = false
+            stoppingCopies = false
             report = nil
             selected.removeAll()
             showCopyResults = true
@@ -627,7 +637,8 @@ struct ComparisonSheet: View {
             id: id, status: "inspect", destination: item.destination,
             message: "Check the destination to confirm the copy outcome."
         )])
-        let arguments = [Data("--copy".utf8), Data(item.evidence.utf8)] + pairArguments + copyOptions
+        let arguments = [Data("--copy".utf8), Data(item.evidence.utf8)] + pairArguments
+            + [Data("--cancel-stdin".utf8)] + copyOptions
         let stop: (ComparisonCopyOutcome) -> Void = { outcome in
             let skipped = copies.dropFirst(index + 1).map { remaining in
                 ComparisonCopyOutcome(id: UUID(), status: "blocked", destination: remaining.destination,
@@ -641,11 +652,16 @@ struct ComparisonSheet: View {
                                        message: "This saved pair changed. Reopen it for a fresh review."))
             return
         }
-        worker.submit(executable: executable, arguments: arguments) { result in
+        let input = Pipe()
+        copyCancelInput = input
+        worker.submit(executable: executable, arguments: arguments, input: input) { result in
+            try? input.fileHandleForWriting.close()
+            copyCancelInput = nil
             do {
                 var outcome = try JSONDecoder().decode(ComparisonCopyOutcome.self, from: result.get())
                 outcome.id = id
-                if outcome.status == "stopped" || (openedPair != nil && outcome.status == "inspect") {
+                if stoppingCopies || outcome.status == "cancelled" || outcome.status == "stopped"
+                    || (openedPair != nil && outcome.status == "inspect") {
                     stop(outcome)
                     return
                 }
@@ -659,6 +675,13 @@ struct ComparisonSheet: View {
                 stop(interrupted)
             }
         }
+    }
+
+    private func stopCopies() {
+        guard let copyCancelInput, !stoppingCopies else { return }
+        stoppingCopies = true
+        // The helper reports whether the stop arrived before publication.
+        try? copyCancelInput.fileHandleForWriting.write(contentsOf: Data([1]))
     }
 
     private func storeOutcomes(_ changes: [ComparisonCopyOutcome]) {
