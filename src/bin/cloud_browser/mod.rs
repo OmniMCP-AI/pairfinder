@@ -211,7 +211,13 @@ impl Bridge {
         let operation = operation.to_str();
         let relay = matches!(
             operation,
-            Some("relay-list" | "relay-destination" | "relay-review" | "relay-upload")
+            Some(
+                "relay-list"
+                    | "relay-destination"
+                    | "relay-review"
+                    | "relay-upload"
+                    | "relay-check"
+            )
         );
         self.check_account(remote, relay).await?;
         let target = format!("{remote}:{folder}");
@@ -264,6 +270,16 @@ impl Bridge {
                     relay_arg(nonce)?,
                     relay_arg(identity)?,
                     size,
+                )
+                .await
+            }
+            (Some("relay-check"), [id, source, nonce]) => {
+                self.relay_check(
+                    remote,
+                    folder,
+                    relay_arg(id)?,
+                    relay_arg(source)?,
+                    relay_arg(nonce)?,
                 )
                 .await
             }
