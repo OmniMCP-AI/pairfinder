@@ -38,16 +38,17 @@ local `file:` URLs after `--` on its command line. [Desktop Entry Specification]
 
 Registration does not edit your MIME defaults. On desktops that support
 `xdg-mime`, you can explicitly choose PairFinder as the default for folders.
-First record the previous desktop entry ID. Skip the switch if the query returns
-an empty value and you want a simple way to restore the current handler.
+Switch only when the query shows a handler you can restore. Record its desktop
+entry ID before setting PairFinder as the default.
 
 ```sh
 xdg-mime query default inode/directory
 xdg-mime default ai.omnimcp.PairFinder.desktop inode/directory
 ```
 
-To restore the previous handler, run `xdg-mime default` with the recorded ID and
-`inode/directory`. To unregister PairFinder, remove the desktop entry printed by
+Query the default again to verify the switch. To restore the previous handler,
+run `xdg-mime default` with the recorded ID and `inode/directory`, then query again.
+To unregister PairFinder, remove the desktop entry printed by
 the installer and run `update-desktop-database "${XDG_DATA_HOME:-$HOME/.local/share}/applications"`.
 [Default application rules](https://specifications.freedesktop.org/mime-apps/latest/default.html)
 
@@ -84,14 +85,15 @@ Close the test windows and remove the disposable files and volume. Run the repos
 The Ubuntu 24.04 CI job launches PairFinder from the registered GIO folder
 association in an isolated D-Bus session under Xvfb. AT-SPI reads both pane
 paths and the fixture filenames from the GTK window after one-folder and
-two-folder launches. The check also verifies that registration preserves the
-session's existing folder default. This covers the GIO handoff to PairFinder.
+two-folder launches. The check verifies that registration preserves the
+session's existing folder default, that an explicit `xdg-mime` request selects
+PairFinder, and that the recorded handler can be restored.
 The Xfce results below cover file-manager interaction, drag-out and volume handling.
 
 To repeat the CI check on Ubuntu, install `at-spi2-core`, `dbus-daemon`,
 `desktop-file-utils`, `gir1.2-atspi-2.0`, `gir1.2-gtk-4.0`,
-`libglib2.0-bin`, `python3-gi`, `xauth` and `xvfb`. Build the Rust helpers
-as shown above and run the desktop check.
+`libglib2.0-bin`, `python3-gi`, `xauth`, `xdg-utils` and `xvfb`. Build the Rust
+helpers as shown above and run the desktop check.
 
 ```sh
 sh prototypes/linux-shell/check-desktop.sh target/debug
