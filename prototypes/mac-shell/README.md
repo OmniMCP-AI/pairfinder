@@ -932,9 +932,18 @@ folder must have a UTF-8 path without control characters, and the remote
 account must allow a shell session.
 
 The packaged fixture displayed the saved account, host alias and exact current
-folder in the remote Terminal confirmation. The check stopped at confirmation.
-The contextual commands fixture separately verified the local folder handoff
-and the remote interactive command using owned stubs.
+folder in the remote Terminal confirmation. A follow-up on macOS 27.2.1 ran
+the generated command against isolated loopback OpenSSH with a temporary
+client configuration and a pinned host key. The requested account opened an
+interactive shell in the exact folder, including spaces, quotes and Unicode,
+and returned the shell's exit status. A missing folder, a mismatched host key
+and a stopped server each failed before an interactive shell opened. The local
+handoff preserved the exact fixture folder URL.
+
+macOS reported that the fixture needed consent to send Terminal the remote
+launch command, leaving the packaged remote launch unverified. The native UI
+test tool blocked access to Terminal, leaving verification of a new local
+Terminal window pending.
 
 Choose **Download…** beside a regular file, pick a local folder and review the
 remote path and local destination before choosing **Download**. The picker starts
