@@ -247,6 +247,16 @@ This prototype uses the macOS `sandbox-exec` utility with a restricted profile,
 an empty environment and a ten-second deadline. The utility is deprecated.
 If the utility or the adapter fails, the attempt ends and requires a new review.
 
+On macOS 27.2.1 (26B131), the packaged app at `e23b34a` showed the exact
+filename-only JSON before approval for the bundled `HarnessFixture`. Closing
+the review left the helper idle. In a separate run, **Revoke and Cancel** showed
+cancellation progress while the delayed helper was alive. The final
+cancellation message appeared after the helper exited, with the proposal
+controls absent and the fixture file and history preserved. The valid
+fixture displayed both paths and applied the rename after **Approve Rename**.
+**Recovery → Manual Change History → Undo** restored the original filename
+and contents.
+
 Choose **Document Revisions…** to review likely drafts, PDF exports and signed
 copies in the active local folder. PairFinder checks filenames and metadata for
 up to 1,000 immediate entries, using PDF, DOCX, RTF, Markdown and plain-text files.
