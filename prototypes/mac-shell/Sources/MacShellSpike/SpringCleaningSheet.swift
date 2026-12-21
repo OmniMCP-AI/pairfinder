@@ -39,6 +39,7 @@ struct SpringCleaningSheet: View {
     @State private var groupingPreferencesOpen = false
     @State private var cleanupAdviceOpen = false
     @State private var folderApproved = false
+    @State private var exportRecipe: SpringCleaningSkill.Recipe?
     @State private var exportMessage: String?
     @State private var editingPurpose = false
     @State private var selected: Int?
@@ -174,7 +175,7 @@ struct SpringCleaningSheet: View {
             if let batchMessage { Text(batchMessage).textSelection(.enabled) }
             HStack {
                 Button("Export Skill…", action: exportSkill)
-                    .disabled(report == nil)
+                    .disabled(exportRecipe == nil || batchRunning)
                 if request.skill == nil {
                     Button("Folder Memory…") {
                         cancelModelRefinement()
@@ -575,6 +576,7 @@ struct SpringCleaningSheet: View {
             cancelReview()
             loading = false
             report = nil
+            exportRecipe = nil
             selected = nil
             error = nil
         })
@@ -664,7 +666,7 @@ struct SpringCleaningSheet: View {
     }
 
     private func exportSkill() {
-        let draftsWithCustomers = draftsWithCustomers
+        guard let exportRecipe, !batchRunning else { return }
         let scope = preferenceScope
         let visit = correctionVisit
         let offer = workflowOffer
@@ -672,14 +674,14 @@ struct SpringCleaningSheet: View {
         panel.title = "Export Spring Cleaning Skill"
         panel.prompt = "Export"
         panel.nameFieldStringValue = request.skill?.name ?? "spring-cleaning-review"
-        panel.message = "Choose a shareable folder name with lowercase letters, digits and hyphens. PairFinder saves only the draft grouping and generic instructions."
+        panel.message = "Use lowercase letters, digits and hyphens. The skill saves the reviewed draft grouping and generic instructions. File-specific edits stay with this folder."
         panel.begin { response in
             guard response == .OK, let folder = panel.url else { return }
             do {
-                let skill = try SpringCleaningSkill(name: folder.lastPathComponent, draftsWithCustomers: draftsWithCustomers)
+                let skill = try exportRecipe.named(folder.lastPathComponent)
                 try skill.export(to: folder)
                 exportMessage = "Exported \(skill.name)/SKILL.md."
-                if let scope, let offer, offer.draftsWithCustomers == draftsWithCustomers {
+                if let scope, let offer, offer.draftsWithCustomers == exportRecipe.draftsWithCustomers {
                     groupingPreferences.dismissWorkflowSuggestion(offer, in: scope, visit: visit)
                     refreshSuggestions()
                 }
@@ -772,6 +774,7 @@ struct SpringCleaningSheet: View {
     private func stopBatch() {
         cancelReview()
         report = nil
+        exportRecipe = nil
         batchRunning = false
         batchMessage = "Batch stopped. Inspect its outcomes in Spring Cleaning History."
         onChange()
@@ -800,6 +803,7 @@ struct SpringCleaningSheet: View {
         batchMessage = nil
         loading = true
         report = nil
+        exportRecipe = nil
         error = nil
         refinementError = nil
         selected = nil
@@ -827,8 +831,9 @@ struct SpringCleaningSheet: View {
         let storage = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("PairFinder").path
         let reviewedGrouping: DraftGrouping = draftsWithCustomers ? .customer : .together
+        let recipe = SpringCleaningSkill.Recipe(draftsWithCustomers: reviewedGrouping.draftsWithCustomers)
         guard var arguments = request.reviewArguments(
-            folderApproved: folderApproved, draftsWithCustomers: reviewedGrouping.draftsWithCustomers,
+            folderApproved: folderApproved, draftsWithCustomers: recipe.draftsWithCustomers,
             exclusions: exclusions, purposeStorage: storage
         ) else { return }
         let pipe: Pipe?
@@ -846,6 +851,7 @@ struct SpringCleaningSheet: View {
                 do {
                     let reviewed = try CleaningCommands.decode(CleaningReport.self, from: Data(output[..<end]))
                     report = reviewed
+                    exportRecipe = recipe
                     output.removeSubrange(...end)
                     loading = false
                     if request.skill == nil, let scope = preferenceScope, grouping != nil || reviewed.plan != nil {
@@ -884,11 +890,13 @@ struct SpringCleaningSheet: View {
                 approvalExpired = !applying && hasProposedChanges
                 if applying {
                     report = nil
+                    exportRecipe = nil
                     onChange()
                     if output.isEmpty {
                         batchMessage = "Approval expired. Review the folder again to apply changes."
                     } else {
                         let batch = try CleaningCommands.decode(CleaningBatch.self, from: output)
+                        exportRecipe = recipe.afterApplying(batch)
                         draft.completed(batch)
                         draftRevision = UUID()
                         batchMessage = batch.summary + ". Inspect individual steps in Spring Cleaning History."
@@ -897,6 +905,7 @@ struct SpringCleaningSheet: View {
             } catch {
                 if applying {
                     report = nil
+                    exportRecipe = nil
                     onChange()
                     batchMessage = "Inspect Spring Cleaning History for completed steps. \(error.localizedDescription)"
                 } else if checkingEdits {
