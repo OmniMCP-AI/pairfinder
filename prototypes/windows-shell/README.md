@@ -58,12 +58,16 @@ On the same hosted Windows edition and build, a separate probe selected a Unicod
 
 A follow-up stopped before invoking **Show more options** when the window and menu checks could not verify the target. A fresh probe verified the exact file under the pointer and used Shift+right-click. Explorer's classic menu showed **Open**, **Open with**, and **Send to**. Both probes closed their Explorer windows and removed their fixtures. The automated Shell drop check above covers the handoff to the installed PairFinder shortcut. [Hosted menu action attempt](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50751381943/job/156608893019) · [Hosted classic menu probe](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50752104173/job/156611143034)
 
-A separate hosted test of PairFinder's Ctrl+E opened the fixture folder and reported zero selected files through both Windows Shell automation and UI Automation. The desktop checklist covers selection after Reveal, choosing the installed PairFinder shortcut through Explorer's Send To menu, and drag and drop with Explorer. [Hosted Reveal and selection probe](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50742651683/job/156581237385)
+An earlier hosted test of PairFinder's Ctrl+E opened the fixture folder and reported zero selected files through Windows Shell automation and UI Automation. [Hosted Reveal failure](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50742651683/job/156581237385)
+
+After the Reveal fix, Ctrl+E selected the exact file with Unicode, spaces and brackets on Windows Server 2025 Datacenter (build 26100, interactive session 2). Windows Shell automation independently confirmed it as the sole selection, listed **Open** and **Open with**, and invoked the fixture context-menu verb. The receiver reported the exact file path. The check closed the fixture Explorer window, verified that the fixture processes had stopped, and removed the temporary associations and files. [Hosted Ctrl+E and Shell verb check](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50754804201/job/156619760498)
+
+The desktop checklist still covers choosing the installed PairFinder shortcut from Explorer's visible **Send to** menu and dropping files between PairFinder and Explorer.
 
 Record the Windows edition, version and build, for example with
 `Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber`.
 
-From an interactive Windows desktop, build the prototype with `dotnet build prototypes/windows-shell` and run the Explorer selection fixture:
+From an interactive Windows desktop, build the prototype with `dotnet build prototypes/windows-shell` and run the Explorer selection fixture in PowerShell 7:
 
 ```powershell
 ./prototypes/windows-shell/CheckShellHandoff.ps1 -Stage explorer `
