@@ -175,13 +175,27 @@ impl ReviewedCopy {
             relative.file_name().unwrap(),
             Access::READ_OK,
             AtFlags::EACCESS,
-        )?;
+        )
+        .map_err(|error| {
+            let error = io::Error::from(error);
+            io::Error::new(
+                error.kind(),
+                format!("Cannot read the source file: {error}"),
+            )
+        })?;
         fs::accessat(
             destination.1,
             ".",
             Access::WRITE_OK | Access::EXEC_OK,
             AtFlags::EACCESS,
-        )?;
+        )
+        .map_err(|error| {
+            let error = io::Error::from(error);
+            io::Error::new(
+                error.kind(),
+                format!("Cannot create a file in the destination folder: {error}"),
+            )
+        })?;
         if source.0.canonical.starts_with(&destination.0.canonical)
             || destination.0.canonical.starts_with(&source.0.canonical)
             || source.0.identity == destination.0.identity

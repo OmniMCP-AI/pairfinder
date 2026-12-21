@@ -99,9 +99,10 @@ public struct ScheduledPairReview {
         message = "The saved pair changed or was removed. Authorize its schedule again."
     }
 
-    public mutating func start(at now: Date, savedPairs: [SavedComparisonPair], isStopped: Bool) -> Request? {
+    public mutating func start(at now: Date, savedPairs: [SavedComparisonPair], isStopped: Bool,
+                               immediately: Bool = false) -> Request? {
         validate(against: savedPairs)
-        guard !isStopped, !isChecking, let nextRun, nextRun <= now,
+        guard !isStopped, !isChecking, let nextRun, immediately || nextRun <= now,
               let arguments = pair?.recheckArguments else { return nil }
         cancel()
         let id = UUID()

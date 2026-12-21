@@ -192,6 +192,73 @@ fn a_scheduled_repeat_explains_an_occupied_destination_after_a_user_edit() -> st
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_scheduled_repeat_explains_lost_destination_write_permission() -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = tempfile::tempdir()?;
+    let left = fixture.path().join("left");
+    let right = fixture.path().join("right");
+    fs::create_dir(&left)?;
+    fs::create_dir(&right)?;
+    let source = right.join("report.txt");
+    let destination = left.join("report.txt");
+    fs::write(&source, b"approved version")?;
+
+    let compare = env!("CARGO_BIN_EXE_pairfinder-compare");
+    let save = Command::new(compare)
+        .arg("--save-pair")
+        .arg(&left)
+        .arg(&right)
+        .arg("right_to_left")
+        .output()?;
+    assert!(
+        save.status.success(),
+        "{}",
+        String::from_utf8_lossy(&save.stderr)
+    );
+    let saved = String::from_utf8(save.stdout).unwrap();
+    let scheduled_recheck = || -> std::io::Result<Value> {
+        let preview = Command::new(compare)
+            .args(["--recheck-pair", saved.trim(), "--scheduled-preview"])
+            .output()?;
+        assert!(
+            preview.status.success(),
+            "{}",
+            String::from_utf8_lossy(&preview.stderr)
+        );
+        Ok(serde_json::from_slice(&preview.stdout)?)
+    };
+    assert_eq!(
+        scheduled_recheck()?["entries"][0]["copy"]["direction"],
+        "right_to_left"
+    );
+
+    let original = fs::metadata(&left)?.permissions();
+    fs::set_permissions(&left, fs::Permissions::from_mode(0o500))?;
+    let restricted = scheduled_recheck();
+    fs::set_permissions(&left, original)?;
+    let restricted = restricted?;
+    let entry = &restricted["entries"][0];
+    assert_eq!(entry["path"], "report.txt");
+    assert!(entry["copy"].is_null());
+    assert!(
+        entry["copyIssue"]
+            .as_str()
+            .expect("the candidate should explain why it is blocked")
+            .starts_with("Cannot create a file in the destination folder"),
+        "{entry}"
+    );
+    assert!(!destination.exists());
+    assert_eq!(fs::read(&source)?, b"approved version");
+    assert_eq!(
+        scheduled_recheck()?["entries"][0]["copy"]["direction"],
+        "right_to_left"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_saved_pair_copy_can_be_recovered_from_history_without_its_process_output(
 ) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;

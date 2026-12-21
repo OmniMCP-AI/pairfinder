@@ -1156,6 +1156,12 @@ overrides the schedule until re-enabled. **Revoke Access** clears the grant and
 keeps the history. The grant, pause and stop state, and last 100 outcomes stay
 on this Mac across relaunches.
 
+In the **Saved Pair** tab, authorize a saved comparison to recheck its two
+folders hourly. Choose **Recheck Now** to refresh the read-only impact preview,
+including after restoring access to a folder. Choose **Open Fresh Copy Review…**
+to compare the currently approved folders again and review copies before
+applying them.
+
 ## Listing benchmark
 
 Build the optimized adapter and run `python3 tests/benchmark_listing.py
