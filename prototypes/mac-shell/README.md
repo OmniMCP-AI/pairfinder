@@ -884,6 +884,15 @@ It skips conflicts and follows the remote filesystem’s access and capacity
 limits. Canceling the connection stops the current upload and leaves source
 files in place.
 
+A packaged macOS 27.2.1 (26B131) fixture saved an SSH folder through
+**Manage Destinations…** and selected it from a file’s **Send To** menu.
+The review showed the direction, account, host alias and exact paths. Against
+loopback OpenSSH, approval copied identical bytes and preserved the source.
+An occupied name was skipped and a read-only directory refused staging. The
+destination remained in the menu after relaunch, and trying it with the server
+stopped produced a connection error. The fixture used a temporary OpenSSH
+configuration and strict host checking.
+
 The terminal button in a file pane opens macOS Terminal at that pane’s folder.
 A mounted SMB folder opens in a local shell on this Mac. For an external
 folder-open request, use `open -a /path/to/PairFinder.app /path/to/folder` or
@@ -904,6 +913,11 @@ asks. Terminal opens a separate interactive SSH session and shows connection
 errors if the host goes offline or the folder is unavailable. The remote
 folder must have a UTF-8 path without control characters, and the remote
 account must allow a shell session.
+
+The packaged fixture displayed the saved account, host alias and exact current
+folder in the remote Terminal confirmation. The check stopped at confirmation.
+The contextual commands fixture separately verified the local folder handoff
+and the remote interactive command using owned stubs.
 
 Choose **Download…** beside a regular file, pick a local folder and review the
 remote path and local destination before choosing **Download**. The picker starts
