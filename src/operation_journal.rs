@@ -296,6 +296,15 @@ pub struct OperationJournal {
 impl OperationJournal {
     /// Open an existing private directory or create it inside an existing parent.
     pub fn open(path: &Path) -> io::Result<Self> {
+        Self::open_with_cancellation(path, None)
+    }
+
+    /// Open the journal, allowing a queued copy to cancel while waiting for its lock.
+    pub fn open_with_cancellation(
+        path: &Path,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> io::Result<Self> {
+        check_copy_cancelled(cancelled)?;
         let name = path
             .file_name()
             .ok_or_else(|| io::Error::other("expected a journal directory name"))?;
@@ -317,7 +326,21 @@ impl OperationJournal {
             Mode::empty(),
         )?);
         private_directory_metadata(&dir)?;
-        flock(&dir, FlockOperation::LockExclusive)?;
+        if cancelled.is_some() {
+            loop {
+                check_copy_cancelled(cancelled)?;
+                match flock(&dir, FlockOperation::NonBlockingLockExclusive) {
+                    Ok(()) => break,
+                    Err(Errno::WOULDBLOCK) => {
+                        std::thread::sleep(std::time::Duration::from_millis(25))
+                    }
+                    Err(Errno::INTR) => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        } else {
+            flock(&dir, FlockOperation::LockExclusive)?;
+        }
         parent_dir.sync_all()?;
         let journal = Self {
             root,
