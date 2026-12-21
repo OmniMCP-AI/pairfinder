@@ -51,9 +51,23 @@ iconutil -c icns "$iconset" -o "$contents/Resources/PairFinder.icns"
     # Query the same compiler and flags Cargo used to build the helpers.
     if ! rust_sysroot="$(cargo rustc --quiet --locked --offline --profile "$cargo_profile" \
         --bin pairfinder-list -- --print sysroot)" || [[ "$rust_sysroot" != /* ]]; then
-        printf 'Could not locate Rust standard-library notices. Verify notices before distribution.\n' >&2
+        printf 'Could not locate the Rust build sysroot. Verify Rust notices before distribution.\n' >&2
         exit 0
     fi
+    rust_notices="$contents/Resources/Rust-Standard-Library"
+    builtins_source="$rust_sysroot/lib/rustlib/src/rust/library/compiler-builtins"
+    builtins_license="$builtins_source/LICENSE.txt"
+    libm_license="$builtins_source/libm/LICENSE.txt"
+    if [[ -f "$builtins_license" && -r "$builtins_license" && -s "$builtins_license" &&
+          -f "$libm_license" && -r "$libm_license" && -s "$libm_license" ]]; then
+        builtins_notices="$rust_notices/compiler-builtins"
+        mkdir -p "$builtins_notices/libm"
+        cp "$builtins_license" "$builtins_notices/"
+        cp "$libm_license" "$builtins_notices/libm/"
+    else
+        printf 'Rust compiler-builtins notices are missing or incomplete. Check the matching rust-src component before distribution.\n' >&2
+    fi
+
     rust_docs="$rust_sysroot/share/doc/rust"
     rust_copyright="$rust_docs/COPYRIGHT-library.html"
     rust_licenses=("$rust_docs/licenses/"{Apache-2.0,BSD-2-Clause,LLVM-exception,MIT,Unicode-3.0}.txt)
@@ -64,7 +78,6 @@ iconutil -c icns "$iconset" -o "$contents/Resources/PairFinder.icns"
             exit 0
         fi
     done
-    rust_notices="$contents/Resources/Rust-Standard-Library"
     mkdir -p "$rust_notices/licenses"
     cp "$rust_copyright" "$rust_notices/"
     cp "${rust_licenses[@]}" "$rust_notices/licenses/"
