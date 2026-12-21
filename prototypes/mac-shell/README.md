@@ -49,10 +49,28 @@ clipboard, and default file and folder handlers were unchanged. The file menu
 omitted Share and file Services for a named pipe, a broken symlink, and a
 selection containing both the text file and the named pipe.
 
-The row exposed no accessibility actions and rejected `AXShowMenu`. The
-check opened its context menu with a pointer click and invoked the menu items
-through accessibility. VoiceOver announcements and input-method composition
-still need separate checks.
+The initial file row exposed no accessibility actions, so the check opened its
+context menu with a pointer click and invoked the menu items through
+accessibility. File rows now implement AppKit's show-menu accessibility action
+using the same context menu as the pointer. The hosted AppKit test invokes the
+action on a selected row and on an unselected row. It verifies that the menu
+targets the full selection or the requested file respectively and preserves
+the selection.
+
+On the same Mac at `8413616`, real macOS Pinyin keystrokes entered a Chinese
+candidate in the Left pane filename filter. Space committed the candidate and
+only the matching file remained listed. The check preserved the input source
+and fixture files.
+
+In a later packaged test with disposable files in both panes, Tab and Command-L
+focused the Right pane and its location field. Sending Apple's Command-F5
+shortcut through the authorized macOS keyboard interface left VoiceOver off.
+The VoiceOver launch agent showed zero runs and no process started. The check
+restored the original foreground app and verified the original sound settings.
+The desktop locked before the follow-up window check, which stopped at
+preflight. VoiceOver speech, navigation, and opening a file row's menu with
+VO-Shift-M still need a live check.
+[Apple's VoiceOver activation instructions](https://support.apple.com/guide/voiceover/turn-voiceover-on-or-off-vo2682/10/mac/27)
 
 ## Open folders from macOS
 
@@ -1381,8 +1399,8 @@ remain blocked, the newest preview waits while pane navigation remains usable. Q
 Look support depends on macOS and installed preview providers. Quick Look is
 created only while preview is open and may perform its own provider work.
 
-The shell choice remains provisional pending VoiceOver, input-method composition
-and the large-directory performance targets in issue #3. Rows arrive in
+The shell choice remains provisional pending VoiceOver and the large-directory
+performance targets in issue #3. Rows arrive in
 filesystem order while listing continues. A background sort orders the rows by
 filename once the listing finishes. A loading indicator marks incomplete results,
 and a failure keeps received rows visible with an incomplete-listing error. If an
@@ -1725,7 +1743,7 @@ The preview-worker tests separately cover stalled lookups and stale results.
   100,000-entry panes in use together and check failure, retry, and reconnect
   against a production SMB share. The benchmark records the local and
   loopback results.
-- Verify VoiceOver navigation, input methods, and other Quick Look providers.
+- Verify VoiceOver navigation and other Quick Look providers.
   The native hidden-window fixture verified the primary frame and divider
   after reopening in the same process and after relaunch. A second open window
   kept its own layout. The cold and warm desktop fixture verified independent

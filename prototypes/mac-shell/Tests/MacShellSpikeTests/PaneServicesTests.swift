@@ -6,6 +6,42 @@ import XCTest
 
 final class PaneServicesTests: XCTestCase {
     @MainActor
+    func testAccessibleFileRowBuildsTheContextMenuForTheRequestedFiles() throws {
+        _ = NSApplication.shared
+        let names = ["First.txt", "Second.txt", "Third.txt"]
+        let rows = names.map { name in
+            ListingRow(id: name, path: Data("/fixtures/\(name)".utf8), kind: .file,
+                       name: name, rawName: Data(name.utf8))
+        }
+        var menuSelections: [[String]] = []
+        let pane = PaneTable(label: "File pane", rows: rows, order: 0, selection: [],
+                             rowHeight: 20, wantsFocus: false,
+                             onFocus: {}, onSelect: { _ in }, onOpen: { _ in },
+                             onDrop: { _, _ in false }, buildMenu: { items, menu, _ in
+            menuSelections.append(items.map(\.name))
+            menu.addAction("Fixture action") {}
+        })
+        let host = NSHostingController(rootView: pane.frame(width: 320, height: 240))
+        let window = HiddenWindow(contentViewController: host)
+        window.isReleasedWhenClosed = false
+        defer {
+            window.pretendsToBeKey = false
+            window.close()
+        }
+        let content = try XCTUnwrap(window.contentView)
+        content.layoutSubtreeIfNeeded()
+        let table = try XCTUnwrap(fileTable(in: content))
+        table.selectRowIndexes(IndexSet([0, 1]), byExtendingSelection: false)
+
+        let selected = try XCTUnwrap(table.rowView(atRow: 1, makeIfNecessary: true))
+        let unselected = try XCTUnwrap(table.rowView(atRow: 2, makeIfNecessary: true))
+        XCTAssertTrue(selected.accessibilityPerformShowMenu())
+        XCTAssertTrue(unselected.accessibilityPerformShowMenu())
+        XCTAssertEqual(menuSelections, [["First.txt", "Second.txt"], ["Third.txt"]])
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet([0, 1]))
+    }
+
+    @MainActor
     func testServicesReceivesBothSelectedFilesFromTheHostedFirstResponder() throws {
         _ = NSApplication.shared
         let files = ["/Selection/First draft #é.txt", "/Selection/Approved.txt"]
