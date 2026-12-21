@@ -8,8 +8,11 @@ Use Rust stable and the .NET 8 SDK with the Windows Desktop Runtime. From PowerS
 
 ```powershell
 cargo build --no-default-features --bin pairfinder-list
-dotnet run --project prototypes/windows-shell -- target/debug/pairfinder-list.exe
+dotnet build prototypes/windows-shell
+Copy-Item target/debug/pairfinder-list.exe prototypes/windows-shell/bin/Debug/net8.0-windows/
 ```
+
+Open `prototypes/windows-shell/bin/Debug/net8.0-windows` in Explorer and double-click `PairFinder.Windows.exe`. Keep the executable, its .NET build files, and `pairfinder-list.exe` together if you move the app folder. To run from separate build locations, use `dotnet run --project prototypes/windows-shell -- target/debug/pairfinder-list.exe`.
 
 Each pane starts at your user profile. Enter an absolute local folder path with no junctions or symbolic links to browse it. Use Enter or double-click on a folder to navigate, and Enter or double-click on a file to launch its Windows default handler. F5 refreshes and Alt+Up goes to the parent folder.
 
@@ -17,10 +20,10 @@ Select a file and use Ctrl+C and Ctrl+V across panes, or choose **Copy to other 
 
 Use **Show in Explorer** or Ctrl+E to reveal the selected item. Explorer shows the actions and Send To targets available on that machine. PairFinder changes no associations or Send To settings.
 
-To add PairFinder as an optional Send To target, open `shell:sendto` in Explorer and create a shortcut with this target. Use the absolute paths to your build outputs.
+To add PairFinder as an optional Send To target, open `shell:sendto` in Explorer and create a shortcut with this target. Use the absolute path to your copy of `PairFinder.Windows.exe`.
 
 ```text
-"C:\path\to\PairFinder.Windows.exe" "C:\path\to\pairfinder-list.exe" --select
+"C:\path\to\PairFinder.Windows.exe" --select
 ```
 
 Send one regular local file to the shortcut. Windows appends the selected path, and PairFinder starts with its folder open and the file highlighted in the left pane. The file and its contents stay in place. Each launch accepts one file path. Remove the shortcut to remove this entry from Send To. [How Explorer passes the file to a Send To shortcut](https://devblogs.microsoft.com/oldnewthing/20170403-00/?p=95885).
@@ -43,7 +46,7 @@ In a separate step, CI registers a disposable extension and Open handler under t
 
 The context-menu CI step resolves a disposable file in the Windows Shell folder namespace, lists the file's verbs, and invokes a fixture context-menu verb. The receiver must acknowledge the exact path. This step exercises the registered verb through Windows Shell automation. Explorer selection requires the interactive desktop check below.
 
-The Send To CI step installs a uniquely named shortcut to the built app in the runner account's Send To folder. It uses the Windows Shell to drop a fixture file on the shortcut. The normal PairFinder window must show the exact folder and highlight the selected filename, including spaces, Unicode, and brackets. The check also verifies that the selected file and its sibling keep their original contents. It stops the fixture processes and removes the shortcut and temporary files.
+The launch and Send To CI step stages the app and listing worker together. It first starts the app with no arguments from a different folder and checks that both panes show the user profile. It then installs a uniquely named shortcut in the runner account's Send To folder and uses the Windows Shell to drop a fixture file on it. The new PairFinder window must show the exact folder and highlight the selected filename, including spaces, Unicode, and brackets. The check verifies that both fixture files keep their original contents, stops the fixture processes, and removes the shortcut and temporary files.
 
 The interactive checks cover physical keyboard and mouse input, drag and drop between applications, launching an existing default app, and Explorer's visual context menus and Send To targets.
 
@@ -66,7 +69,7 @@ Use a unique temporary folder with `left` and `right` subfolders and plain text 
 
 | Check | What to record |
 | --- | --- |
-| Enter both fixture paths, browse a subfolder and open a text file with Enter. | Both pane locations and the default handler that opened. |
+| Double-click the staged app in Explorer. Enter both fixture paths, browse a subfolder and open a text file with Enter. | Whether both panes opened, their fixture locations and the default handler that opened. |
 | Reveal the text file and use Explorer's context menu. On Windows 11, check **Show more options** if needed. Choose a disposable local **Send to** target, such as a ZIP beside the fixture if offered. | Whether Explorer selected the file, the observed Open/Open With verbs, the Send To target chosen, and whether the output preserved the name and contents of the selected file. |
 | Add the optional PairFinder shortcut above, send a fixture file to it from Explorer, and remove the shortcut after the check. | Whether PairFinder opened the file's folder in the left pane and highlighted the exact file. |
 | Drag a file from one pane to the other and an Explorer file into a pane. Drag a separate file out to an Explorer fixture folder. | Which drops copied, the destination contents, and whether the sources remained. |
