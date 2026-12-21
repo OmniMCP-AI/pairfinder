@@ -615,6 +615,21 @@ the outcome and retains Undo when it was enabled. The native cancellation
 fixture queued a stop before the helper began, left the original unchanged,
 and created no destination.
 
+On macOS 27.2.1 (26B131), the packaged app at `484795931505cc85880667233792dca5a415ec84`
+created one folder with **New Folder…** and two more with **New Folders…**.
+The batch result listed both creations and a skipped name collision, and the
+pane refreshed with the three new folders. The occupied folder kept its contents.
+After quitting and relaunching, **Manual Change History** showed the standalone
+creation and a batch with two recorded steps. **Undo Batch…** and **Undo** moved
+the three unchanged folders to the selected same-volume Recovery folder.
+
+In the same packaged app, **Copy 2 Items to Other Pane…** showed item 1 of 2 for
+3.08 seconds while a separate process held the fixture history directory's
+exclusive lock. **Cancel Batch** reported the first file as cancelled and the
+second as unprocessed within 0.36 seconds, with the lock still held. The sources,
+destination and journal kept their bytes and metadata. Retrying after release
+copied both files byte for byte, refreshed the panes and recorded both changes.
+
 Set `PAIRFINDER_FILEOPS` to use a custom adapter path.
 
 Use Command-C in a file pane or **Copy** from the row menu to put native file URLs
