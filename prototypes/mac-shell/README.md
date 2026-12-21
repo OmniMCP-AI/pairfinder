@@ -821,16 +821,31 @@ PairFinder stores the scan date, identities, totals and measured child folder
 names on this Mac. **Scan & Remember** updates the baseline and **Clear Scan
 History** removes it.
 
-The packaged-app check recorded a baseline and detected 4 KiB of logical
-growth in a matching child. Missing and replaced folders showed their status
-without a byte delta. Clicking a treemap tile opened the child and **Back**
-returned to the root while the file browser stayed available.
+On macOS 27.2.1 (26B131), the packaged app rendered three proportional treemap
+tiles using the bundled disk usage worker directly. Activating a folder tile
+opened its own treemap, and **Back** restored the parent's tiles and totals. A
+denied child produced a permission gap and a partial subtotal of 65,536 readable
+bytes. **Scan & Remember** declined that baseline.
+In a separate run, a test wrapper paced the original bundled worker events from
+120,000 local fixture files. Disk Usage showed increasing partial subtotals,
+then 2.5 MB complete for 120,602 entries. The browser navigated to its parent
+folder while Disk Usage still showed a partial subtotal.
 
 If a complete comparison shows more allocated space, **Review Folder Growth…**
 opens a Spring Cleaning preview for that folder. Free Space suggests an
 available, remembered review folder on the selected volume. **Review…** opens
 the folder chooser there for explicit confirmation. A dismissed or unavailable
 suggestion leaves the general **Review a Folder…** action available.
+
+Using the bundled workers directly, **Scan & Remember** recorded a baseline.
+After a 4,096-byte fixture edit, **Child Folder Changes** attributed the allocated
+and logical increases to the matching child. **Review Folder Growth…** carried
+the measurement for the same folder into **Cleanup Advice**. Clearing scan
+history from another window removed the measurement when advice was reopened.
+A standard Free Space review of the same folder opened advice without a growth
+measurement. The scans and reviews preserved the fixture paths, modification
+times and file contents. An earlier packaged-app check showed status without a
+byte delta for missing and replaced folders.
 
 Free Space discovers local volumes from the macOS cached mount table. It
 filters out network mounts before requesting volume metadata, so passive
