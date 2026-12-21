@@ -1984,6 +1984,36 @@ absent. A headless check reproduced the leftover plist after a successful
 `defaults delete`. The wrapper now checks for an empty plist after the delete
 attempt.
 
+### Native browser toolbar
+
+The browser window now uses AppKit toolbar items for its existing actions,
+menus and overflow. Each window owns its action targets and enabled state.
+The browser panes and their sheets remain SwiftUI views with native tables.
+
+On hosted Apple Silicon macOS 26.7.3, the stock `7323632` app and the native
+toolbar at `ae2239a` used Xcode 26.6, Swift 6.3.3 and 28 byte-identical
+non-main bundle files. Eight alternating launch pairs used the same
+cache-warm APFS directory of 100,000 files. Each launch used a fresh process
+and home. The stock app launched first. It confirmed scroll at 3.848 seconds,
+followed by the native-toolbar app at 1.199 seconds on the same VM. The
+later seven pairs provide a separate comparison from the first observed pair.
+
+| Endpoint | Native toolbar minus stock, median paired change | Native toolbar sooner |
+| --- | ---: | ---: |
+| Accessible window | −203 ms | 7/7 |
+| First visible file | −241 ms | 6/7 |
+| Confirmed scroll | −238 ms | 7/7 |
+| Toolbar affordances | −245 ms | 7/7 |
+| All 100,000 rows | −254 ms | 5/7 |
+
+All 18 actions matched in availability, enabled state and placement at the
+900- and 700-point widths. The VM clamped the requested wider window, so
+the wider check remains open. The native toolbar met the 1.5-second
+accessible-window target in eight of eight runs, compared with seven of eight
+for stock. All 16 timed launches exceeded one second to confirmed scroll.
+[Hosted native toolbar benchmark](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50887143751/job/157073627295)
+· [First-scroll target](https://github.com/OmniMCP-AI/pairfinder/issues/10)
+
 ### Pane publication and main-queue work
 
 On December 21, the listing worker moved filename decoding off the main queue.
