@@ -913,9 +913,11 @@ An unresponsive share can delay cancellation. Use Finder to eject a mounted shar
 After macOS reports an unmount, PairFinder clears the disconnected pane’s
 file list and keeps that path unavailable through refreshes and navigation.
 When macOS reports a mount at the same path, PairFinder relists the folder if
-the pane is showing it. Choose **Reconnect…** next to the host to reconnect from
-PairFinder. Confirm **Reconnect** to open the share root in the same pane,
-even if macOS assigns a new mount path. The pane remembers
+the pane is showing it. If that listing stops responding, choose
+**Choose Network Folder…** and confirm the folder shown in the macOS picker to
+grant access and retry the same pane. Choose **Reconnect…** next to the host to
+reconnect from PairFinder. Confirm **Reconnect** to open the share root in the
+same pane, even if macOS assigns a new mount path. The pane remembers
 the address of its most recent PairFinder SMB connection for the life of the
 window. macOS handles sign-in. The SMB check covers address validation, mount
 outcomes, and path matching before and after reconnecting. A headless pane test
@@ -930,8 +932,11 @@ copied matching bytes from the mount. A forced detach during a staged copy
 waited on SMB and exceeded the fixture's 28-second unmount timeout. After the
 test server restarted and the detach completed, no partial destination or
 staging directory remained. An explicit remount restored journaled copies.
-Production NAS behavior and the end-to-end native copy dialog remain release
-acceptance work.
+A packaged macOS loopback run also recovered a timed-out remount listing in
+the same process after the folder picker was confirmed. Cancelling the picker
+kept the error visible. The native copy review required approval of the
+remote source and local destination before publishing matching bytes.
+Production NAS behavior remains release acceptance work.
 
 Choose **Exact Duplicates…** to scan the active pane’s local folder and
 subfolders. The scan groups files by size and sampled content, then compares

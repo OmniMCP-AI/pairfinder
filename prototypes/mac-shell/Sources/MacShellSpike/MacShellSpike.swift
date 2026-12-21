@@ -25,6 +25,22 @@ private struct RecoveryRequest: Identifiable {
     let startingDirectory: () -> URL?
 }
 
+private final class NetworkFolderSelection: NSObject, NSOpenSavePanelDelegate {
+    private let path: Data
+
+    init(path: Data) { self.path = path }
+
+    func matches(_ url: URL) -> Bool { CachedMounts.comparablePath(url.path) == path }
+
+    func panel(_ sender: Any, validate url: URL) throws {
+        guard matches(url) else {
+            throw CocoaError(.fileReadUnknown, userInfo: [
+                NSLocalizedDescriptionKey: "Choose the network folder shown in this pane."
+            ])
+        }
+    }
+}
+
 final class PaneModel: ObservableObject {
     private static let initialBatchSize = 64
     private struct ListingTimeout: LocalizedError {
@@ -37,6 +53,7 @@ final class PaneModel: ObservableObject {
     @Published var selection: Set<String> = []
     @Published var error: String?
     @Published private(set) var listingError: String?
+    @Published private(set) var stalledNetworkFolder: URL?
     @Published var loading = false
     @Published var waiting = false
     private(set) var generation = 0
@@ -169,6 +186,7 @@ final class PaneModel: ObservableObject {
         cancelListingUpdates()
         error = nil
         listingError = nil
+        stalledNetworkFolder = nil
         rowOrder += 1
         items = []
         filteredItems = []
@@ -221,6 +239,10 @@ final class PaneModel: ObservableObject {
                 self.watchListingProgress(request: request)
             } else {
                 self.worker.cancel()
+                if let path = String(data: self.navigation.rawPath, encoding: .utf8), path.first == "/" {
+                    let folder = URL(fileURLWithPath: path, isDirectory: true)
+                    if CachedMounts.isNetworkFolder(folder) { self.stalledNetworkFolder = folder }
+                }
                 self.finishListing(.failure(ListingTimeout()), request: request)
             }
         }
@@ -1171,6 +1193,12 @@ private struct ShellView: View {
                     HStack {
                         Button("Retry") { model.reload() }
                             .accessibilityLabel("Retry listing \(title) pane")
+                        if let folder = model.stalledNetworkFolder {
+                            Button("Choose Network Folder…") {
+                                chooseNetworkFolder(folder, in: model)
+                            }
+                            .disabled(model.loading)
+                        }
                         if model.items.isEmpty && model.navigation.rawPath != Data(NSHomeDirectory().utf8) {
                             Button("Open Home") { model.open(NSHomeDirectory()) }
                         }
@@ -1200,6 +1228,27 @@ private struct ShellView: View {
         .padding(.vertical, 8)
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(isFocused ? Color.accentColor : Color.clear, lineWidth: 3))
         .frame(minWidth: 250, maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func chooseNetworkFolder(_ folder: URL, in model: PaneModel) {
+        guard let window, window.attachedSheet == nil, let path = CachedMounts.comparablePath(folder.path),
+              CachedMounts.isNetworkFolder(folder) else { return }
+        let generation = model.generation
+        let selection = NetworkFolderSelection(path: path)
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.resolvesAliases = false
+        panel.directoryURL = folder
+        panel.prompt = "Choose Folder"
+        panel.message = "Choose this network folder to give PairFinder access and retry listing it."
+        panel.delegate = selection
+        panel.beginSheetModal(for: window) { [weak model] response in
+            guard response == .OK, let model, model.generation == generation,
+                  let url = panel.url, selection.matches(url),
+                  CachedMounts.isNetworkFolder(folder) else { return }
+            model.reload()
+        }
     }
 
     private func itemMenu(_ selected: [Item], in model: PaneModel, pane: Pane,
