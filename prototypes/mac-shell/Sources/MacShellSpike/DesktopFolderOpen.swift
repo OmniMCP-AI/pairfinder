@@ -67,12 +67,44 @@ struct DesktopFolderRequest: Codable, Hashable, Sendable {
     }
 }
 
+// One worker publishes the checked request. Either connect or the queued callback takes it.
+final class ColdFolderValidation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Result<DesktopFolderRequest, Error>?
+
+    func finish(_ result: Result<DesktopFolderRequest, Error>) {
+        lock.withLock { self.result = result }
+    }
+
+    func claimFolder() -> DesktopFolderRequest? {
+        guard lock.try() else { return nil }
+        defer { lock.unlock() }
+        guard case .success(let request) = result else { return nil }
+        result = nil
+        return request
+    }
+
+    func takeResult() -> Result<DesktopFolderRequest, Error>? {
+        lock.withLock {
+            defer { result = nil }
+            return result
+        }
+    }
+}
+
 @MainActor
 final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
+    private enum InitialValidation {
+        case noRequest
+        case checking(ColdFolderValidation)
+        case unavailable
+    }
+
     private var pending: [(request: DesktopFolderRequest, opensInInitialBrowser: Bool)] = []
     private var show: ((DesktopFolderRequest, Bool) -> Void)?
     private var launchFinished = false
     private var launchFolderReserved = false
+    private var initialValidation = InitialValidation.noRequest
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         launchFinished = true
@@ -80,7 +112,7 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        open(urls) { application.presentError($0) }
+        open(urls, fromLaunchServices: true) { application.presentError($0) }
     }
 
     @objc(openFolders:userData:error:)
@@ -95,7 +127,7 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
         open(urls) { NSApp.presentError($0) }
     }
 
-    func open(_ urls: [URL], presentError: @escaping (Error) -> Void) {
+    func open(_ urls: [URL], fromLaunchServices: Bool = false, presentError: @escaping (Error) -> Void) {
         let isLink = urls.contains { $0.scheme == "pairfinder" }
         let folders: [URL]
         do {
@@ -111,24 +143,56 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
         }
 
         let arrivedBeforeBrowser = !launchFinished || show == nil
-        Task {
-            let checked = await Task.detached(priority: .userInitiated) {
-                Result { try DesktopFolderRequest(urls: folders, localVolumeOnly: isLink) }
-            }.value
-            switch checked {
-            case .success(let request):
-                let opensInInitialBrowser = arrivedBeforeBrowser && request.right == nil && !launchFolderReserved
-                if opensInInitialBrowser { launchFolderReserved = true }
-                if let show { show(request, opensInInitialBrowser) }
-                else { pending.append((request, opensInInitialBrowser)) }
-            case .failure(let error):
-                presentError(error)
-            }
+        let validate: @Sendable () -> Result<DesktopFolderRequest, Error> = {
+            Result { try DesktopFolderRequest(urls: folders, localVolumeOnly: isLink) }
         }
+        if show == nil {
+            // Competing requests keep the existing callback order and reservation rules.
+            if case .noRequest = initialValidation,
+               fromLaunchServices, urls.count == 1, urls[0].isFileURL {
+                let check = ColdFolderValidation()
+                initialValidation = .checking(check)
+                let work = Task.detached(priority: .userInitiated) { check.finish(validate()) }
+                Task {
+                    await work.value
+                    if let checked = check.takeResult() {
+                        deliver(checked, arrivedBeforeBrowser: arrivedBeforeBrowser, presentError: presentError)
+                    }
+                }
+                return
+            }
+            initialValidation = .unavailable
+        }
+        Task {
+            let checked = await Task.detached(priority: .userInitiated, operation: validate).value
+            deliver(checked, arrivedBeforeBrowser: arrivedBeforeBrowser, presentError: presentError)
+        }
+    }
+
+    private func deliver(
+        _ checked: Result<DesktopFolderRequest, Error>,
+        arrivedBeforeBrowser: Bool,
+        presentError: (Error) -> Void
+    ) {
+        switch checked {
+        case .success(let request): showFolder(request, arrivedBeforeBrowser: arrivedBeforeBrowser)
+        case .failure(let error): presentError(error)
+        }
+    }
+
+    private func showFolder(_ request: DesktopFolderRequest, arrivedBeforeBrowser: Bool) {
+        let opensInInitialBrowser = arrivedBeforeBrowser && request.right == nil && !launchFolderReserved
+        if opensInInitialBrowser { launchFolderReserved = true }
+        if let show { show(request, opensInInitialBrowser) }
+        else { pending.append((request, opensInInitialBrowser)) }
     }
 
     @discardableResult
     func connect(_ show: @escaping (DesktopFolderRequest, Bool) -> Void) -> Data? {
+        if case .checking(let check) = initialValidation, let request = check.claimFolder() {
+            showFolder(request, arrivedBeforeBrowser: true)
+        }
+        initialValidation = .unavailable
         self.show = show
         let requests = pending
         pending.removeAll()
