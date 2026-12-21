@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 const DRAFT_INSTRUCTION: &str = "Keep recognized drafts in place.";
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct EffectivePurpose {
     pub source: PathBuf,
     pub purpose: String,

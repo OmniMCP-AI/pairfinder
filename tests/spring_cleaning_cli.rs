@@ -551,6 +551,45 @@ fn a_new_trusted_instruction_requires_a_fresh_review_before_apply() {
 }
 
 #[test]
+fn a_changed_inherited_purpose_requires_a_fresh_review_before_apply() {
+    use pairfinder_core::folder_purpose::PurposeStore;
+
+    let (fixture, root, journal) = approval_fixture();
+    let storage = tempfile::tempdir().unwrap();
+    let store = PurposeStore::open(storage.path()).unwrap();
+    let original_purpose = "Prepare client handoffs";
+    store.set(fixture.path(), original_purpose).unwrap();
+    let flags = ["--purpose-storage", storage.path().to_str().unwrap()];
+    let mut review = NativeReview::open_with_flags(&root, &journal, &flags);
+    assert_eq!(review.preview["saved_purpose"]["purpose"], original_purpose);
+    let id = review
+        .moves()
+        .iter()
+        .find(|step| step["source"] == serde_json::json!(["Acme proposal.docx"]))
+        .unwrap()["id"]
+        .clone();
+
+    let updated_purpose = "Store original records in their current locations";
+    store.set(fixture.path(), updated_purpose).unwrap();
+    review.approval(vec![id]);
+    assert!(!review.child.wait().unwrap().success());
+    assert_eq!(fs::read(root.join("Acme signed.pdf")).unwrap(), b"signed");
+    assert_eq!(
+        fs::read(root.join("Acme proposal.docx")).unwrap(),
+        b"proposal"
+    );
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+    assert!(!journal.exists());
+
+    let refreshed = NativeReview::open_with_flags(&root, &journal, &flags);
+    assert_eq!(
+        refreshed.preview["saved_purpose"]["purpose"],
+        updated_purpose
+    );
+    assert!(refreshed.moves().is_empty());
+}
+
+#[test]
 fn a_new_folder_principle_invalidates_a_reviewed_batch_rename() {
     use pairfinder_core::folder_purpose::PurposeStore;
 

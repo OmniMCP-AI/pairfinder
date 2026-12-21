@@ -96,7 +96,10 @@ fn run() -> io::Result<()> {
         Err(error) => purpose_error = Some(error.to_string()),
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let reviewed_protection = options.protected_draft_folders.clone();
+    let reviewed_memory = (
+        options.purpose.clone(),
+        options.protected_draft_folders.clone(),
+    );
     let mut review = review_folder(&root, options)?;
     review.purpose_error = purpose_error;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -120,12 +123,12 @@ fn run() -> io::Result<()> {
         print_json(&preview)?;
         if preview.plan.unavailable.is_none() {
             return finish_review(preview.plan, &journal, || {
-                let protection = read_folder_memory(&root, purpose_storage.as_deref())?
-                    .map(|memory| memory.protected_draft_folders)
+                let current_memory = read_folder_memory(&root, purpose_storage.as_deref())?
+                    .map(|memory| (memory.purpose, memory.protected_draft_folders))
                     .unwrap_or_default();
-                if protection != reviewed_protection {
+                if current_memory != reviewed_memory {
                     return Err(io::Error::other(
-                        "A saved folder principle changed. Review the folder again before applying changes.",
+                        "The folder purpose or a saved principle changed. Review the folder again before applying changes.",
                     ));
                 }
                 Ok(())
