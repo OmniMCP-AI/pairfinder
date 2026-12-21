@@ -14,6 +14,12 @@ selected files.
 | OpenDocument Text | **Document Body Text Diff** compares an ODT with another ODT or a DOCX, including files in different folders. | Evaluate table text and rendered comparisons for layout, drawings and embedded content. |
 | Spreadsheet | The JSON field display offers a pattern for showing two values and their location. | Evaluate sheet and row matching, formulas versus cached values, and cell formatting. The comparison needs a spreadsheet reader and cell-level semantics. |
 
+Image Overlay identifies the selected file and side when a preview fails. Use
+**Reveal in Finder** to locate that original. For unsupported formats, export a
+PNG or JPEG copy and compare the copy. If the image exceeds a size limit, use a
+copy that fits within 32 MiB and 80 megapixels. PairFinder reads the selected
+files without changing them.
+
 JSON comparison ignores whitespace outside values and object key order. Arrays
 are compared by index. String escapes are decoded and number tokens retain
 their spelling, so `1` and `1.0` appear as a change. A missing field is distinct

@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import PaneNavigation
 import SwiftUI
@@ -9,24 +10,40 @@ final class ImageOverlayModel: ObservableObject {
         let right: ComparisonImage
     }
 
+    struct Failure: Error {
+        let side: String
+        let file: URL
+        let reason: String
+
+        var title: String { "\(side) image “\(file.lastPathComponent)”" }
+    }
+
     @Published private(set) var pair: Pair?
-    @Published private(set) var error: String?
+    @Published private(set) var failure: Failure?
     @Published private(set) var loading = false
 
     func load(left: URL, right: URL) {
         guard !loading else { return }
         loading = true
         pair = nil
-        error = nil
+        failure = nil
         Task {
             let result = await Task.detached {
-                Result { try Pair(left: ComparisonImage.load(left), right: ComparisonImage.load(right)) }
+                Self.loadImage(left, side: "Left").flatMap { leftImage in
+                    Self.loadImage(right, side: "Right").map { Pair(left: leftImage, right: $0) }
+                }
             }.value
             loading = false
             switch result {
             case .success(let pair): self.pair = pair
-            case .failure(let error): self.error = error.localizedDescription
+            case .failure(let failure): self.failure = failure
             }
+        }
+    }
+
+    nonisolated private static func loadImage(_ file: URL, side: String) -> Result<ComparisonImage, Failure> {
+        Result { try ComparisonImage.load(file) }.mapError {
+            Failure(side: side, file: file, reason: $0.localizedDescription)
         }
     }
 }
@@ -70,9 +87,18 @@ struct ImageOverlaySheet: View {
                         assessmentUnavailable = result == nil
                     }
                 }
+            } else if let failure = model.failure {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(failure.title).font(.subheadline.weight(.semibold))
+                    Text(failure.reason)
+                }
+                .textSelection(.enabled)
+                Button("Reveal in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([failure.file])
+                }
+                Spacer()
             } else {
-                Text(model.error ?? "Select an image in each pane and try again.")
-                    .textSelection(.enabled)
+                Text("Select an image in each pane and try again.")
                 Spacer()
             }
             HStack {
