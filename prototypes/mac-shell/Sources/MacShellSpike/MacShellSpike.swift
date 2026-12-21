@@ -512,6 +512,7 @@ private struct ShellView: View {
     @State private var incomingTransfer: UUID?
     @State private var workspacesOpen = false
     @State private var workspaceToOpen: NamedWorkspace?
+    @State private var workspaceFocusRequest = 0
 
     init(request: DesktopFolderRequest?, launchFolder: Data?) {
         self.launchFolder = launchFolder
@@ -1126,6 +1127,7 @@ private struct ShellView: View {
         pathFocus = nil
         filterFocus = nil
         focus = workspace.focus
+        workspaceFocusRequest += 1
     }
 
     private static func isPaneResponder(_ responder: NSResponder?) -> Bool {
@@ -1216,6 +1218,7 @@ private struct ShellView: View {
                 label: "\(title) pane", rows: visibleItems, order: model.rowOrder, selection: model.selection,
                 rowHeight: browserPreferences.experience.rowHeight,
                 wantsFocus: focus == pane && pathFocus == nil && filterFocus == nil,
+                focusRequest: workspaceFocusRequest,
                 onFocus: { focusPane(pane) },
                 onSelect: { model.selection = $0 },
                 onOpen: { item in
