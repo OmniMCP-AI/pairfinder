@@ -1131,8 +1131,14 @@ a new Apple Terminal shell. Two working-directory samples matched the exact
 Left pane folder, including spaces, an apostrophe and Unicode. Teardown stopped
 the owned processes and removed the fixture. [Hosted local Terminal check](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50803348330/job/156782789073)
 
-The earlier AppleScript handoff required Automation consent. Live SSH Terminal
-acceptance for the command file handoff is still pending.
+The earlier AppleScript handoff required Automation consent.
+The packaged command-file handoff passed on hosted macOS 15.8.3 at `5404f7c`.
+Cancel opened neither Terminal nor an SSH session. Approval opened an
+interactive OpenSSH session in the exact fixture folder, which contained
+Unicode and quotation marks. With the server stopped, Apple Terminal showed
+`Connection refused`. The check used strict host-key verification and confirmed
+cleanup of the temporary SSH configuration and owned processes.
+[Hosted remote Terminal check](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50865472889/job/156998235403)
 
 Choose **Download…** beside a regular file, pick a local folder and review the
 remote path and local destination before choosing **Download**. The picker starts
