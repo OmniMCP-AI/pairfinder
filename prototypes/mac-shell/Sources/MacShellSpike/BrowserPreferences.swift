@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import PaneNavigation
 
 enum BrowserExperience: String, CaseIterable {
     case air = "Air"
@@ -35,10 +36,7 @@ enum BrowserKeyboard: String, CaseIterable {
     }
 }
 
-enum SelectionFieldKind: String, CaseIterable {
-    case videoDuration = "pairfinder.selection-video-duration.v1"
-    case fileSize = "pairfinder.selection-file-size.v1"
-
+extension SelectionFieldKind {
     var title: String {
         switch self {
         case .videoDuration: return "Video Duration"
