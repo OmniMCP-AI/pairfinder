@@ -299,20 +299,23 @@ final class SpaceModel: ObservableObject {
 struct FreeSpaceView: View {
     @ObservedObject var model: SpaceModel
     @AppStorage("PairFinder.rememberFreeSpaceReview") private var rememberReview = false
-    @AppStorage("PairFinder.freeSpaceReviewSource") private var savedReview = Data()
-    @AppStorage("PairFinder.dismissedFreeSpaceReview") private var dismissedReview = ""
-    @State private var availableReview: TagCollectionSource?
-    @State private var chosenReview: TagCollectionSource?
+    @AppStorage("PairFinder.freeSpaceReviewSource") private var savedHistory = Data()
+    @AppStorage("PairFinder.dismissedFreeSpaceReview") private var legacyDismissal = ""
+    @State private var availableReview: ReviewCheck?
+    @State private var chosenReview: (source: TagCollectionSource, volume: String)?
     @State private var reviewFolder: SpringCleaningRequest?
     @State private var reviewError: String?
     @State private var choosingFolder = false
     @State private var cleaningWorker = ListingWorker()
 
-    private var candidate: TagCollectionSource? {
-        guard rememberReview, !model.busy, model.selected?.warning == true,
-              let source = try? JSONDecoder().decode(TagCollectionSource.self, from: savedReview),
-              source.path != dismissedReview else { return nil }
-        return source
+    private var candidate: ReviewCheck? {
+        guard rememberReview, !model.busy, let volume = model.selected, volume.warning,
+              let source = reviewHistory.suggestion(on: volume.id) else { return nil }
+        return ReviewCheck(source: source, volume: volume.id)
+    }
+
+    private var reviewHistory: FreeSpaceReviewHistory {
+        FreeSpaceReviewHistory(stored: savedHistory, legacyDismissal: legacyDismissal)
     }
 
     var body: some View {
@@ -357,17 +360,21 @@ struct FreeSpaceView: View {
                     model.action("clear")
                 }
             }.disabled(model.busy)
-            Toggle("Remember the last folder reviewed here", isOn: $rememberReview)
-            if let source = candidate, availableReview == source {
+            Toggle("Remember the last review on each volume", isOn: $rememberReview)
+            if let review = candidate, availableReview == review {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Folder from your last review")
-                        Text(verbatim: source.path).lineLimit(2).textSelection(.enabled)
+                        Text("Folder from your last review on this volume")
+                        Text(verbatim: review.source.path).lineLimit(2).textSelection(.enabled)
                     }
                     Spacer()
-                    Button("Review…") { chooseReview(startingAt: source) }
+                    Button("Review…") { chooseReview(startingAt: review) }
                         .disabled(choosingFolder)
-                    Button("Dismiss Suggestion") { dismissedReview = source.path }
+                    Button("Dismiss Suggestion") {
+                        var history = reviewHistory
+                        history.dismiss(review.source, on: review.volume)
+                        saveReviewHistory(history)
+                    }
                 }
             }
             if let measurement = model.selectedCleanupMeasurement {
@@ -389,18 +396,19 @@ struct FreeSpaceView: View {
             SpringCleaningSheet(request: request, worker: cleaningWorker, space: model, onChange: {
                 model.sample()
             }, onReview: {
-                if rememberReview, let chosenReview, let stored = try? JSONEncoder().encode(chosenReview) {
-                    savedReview = stored
-                }
+                guard rememberReview, let chosenReview else { return }
+                var history = reviewHistory
+                history.record(chosenReview.source, on: chosenReview.volume)
+                saveReviewHistory(history)
             })
         }
-        .task(id: ReviewCheck(source: candidate, volume: model.selectedID)) {
+        .task(id: candidate) {
             availableReview = nil
-            guard let source = candidate, let volume = model.selectedID else { return }
+            guard let review = candidate else { return }
             let available = await Task.detached(priority: .utility) {
-                Self.isAvailable(source, on: volume)
+                Self.isAvailable(review)
             }.value
-            if available, !Task.isCancelled { availableReview = source }
+            if available, !Task.isCancelled { availableReview = review }
         }
         .onAppear { UserDefaults.standard.removeObject(forKey: "PairFinder.lastFreeSpaceReview") }
         .onChange(of: rememberReview) { enabled in
@@ -439,19 +447,18 @@ struct FreeSpaceView: View {
         .textSelection(.enabled)
     }
 
-    private func chooseReview(startingAt source: TagCollectionSource? = nil) {
+    private func chooseReview(startingAt review: ReviewCheck? = nil) {
         choosingFolder = true
         reviewError = nil
         chosenReview = nil
-        let volume = model.selectedID
         Task { @MainActor in
             var startingFolder: URL?
-            if let source, let volume {
+            if let review {
                 let available = await Task.detached(priority: .utility) {
-                    Self.isAvailable(source, on: volume)
+                    Self.isAvailable(review)
                 }.value
-                if available, candidate == source, model.selectedID == volume {
-                    startingFolder = URL(fileURLWithPath: source.path, isDirectory: true)
+                if available, candidate == review {
+                    startingFolder = URL(fileURLWithPath: review.source.path, isDirectory: true)
                 } else {
                     availableReview = nil
                 }
@@ -472,8 +479,10 @@ struct FreeSpaceView: View {
                         return
                     }
                     if rememberReview {
-                        chosenReview = await Task.detached(priority: .utility) {
-                            try? TagCollectionSource.approve(folder)
+                        chosenReview = await Task.detached(priority: .utility) { () -> (TagCollectionSource, String)? in
+                            guard let source = try? TagCollectionSource.approve(folder),
+                                  let volume = LocalSpaceVolume.id(containing: source.path) else { return nil }
+                            return (source, volume)
                         }.value
                     }
                     reviewFolder = SpringCleaningRequest(root: path)
@@ -482,18 +491,24 @@ struct FreeSpaceView: View {
         }
     }
 
-    private nonisolated static func isAvailable(_ source: TagCollectionSource, on volume: String) -> Bool {
-        source.isAvailable() && LocalSpaceVolume.contains(source.path, id: volume)
+    private nonisolated static func isAvailable(_ review: ReviewCheck) -> Bool {
+        review.source.isAvailable() && LocalSpaceVolume.contains(review.source.path, id: review.volume)
     }
 
     private func clearReviewHistory() {
-        savedReview = Data()
-        dismissedReview = ""
+        savedHistory = Data()
+        legacyDismissal = ""
         chosenReview = nil
     }
 
-    private struct ReviewCheck: Equatable {
-        let source: TagCollectionSource?
-        let volume: String?
+    private func saveReviewHistory(_ history: FreeSpaceReviewHistory) {
+        guard let encoded = try? JSONEncoder().encode(history) else { return }
+        savedHistory = encoded
+        legacyDismissal = ""
+    }
+
+    private struct ReviewCheck: Equatable, Sendable {
+        let source: TagCollectionSource
+        let volume: String
     }
 }
