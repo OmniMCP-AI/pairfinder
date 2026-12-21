@@ -1103,6 +1103,17 @@ A packaged macOS loopback run also recovered a timed-out remount listing in
 the same process after the folder picker was confirmed. Cancelling the picker
 kept the error visible. The native copy review required approval of the
 remote source and local destination before publishing matching bytes.
+
+On macOS 27.2.1 (26B131), **SMB…** opened an authenticated, read-only loopback
+SMB2 share in the selected right pane. The left pane kept its local folder and
+still listed its original file. The initial network listing timed out.
+Confirming the mounted root in **Choose Network Folder…** restored the listing.
+Space showed the exact text of a 38-byte remote file. The copy review showed
+the host, source and local destination, and published 38 matching bytes. A
+throttled 128 MiB copy showed 1,048,576 of 134,217,728 bytes staged before
+**Cancel Copy** was pressed. The sheet reported cancellation, the destination
+had no partial file or staging directory, and the source bytes were unchanged.
+
 Production NAS behavior remains release acceptance work.
 
 Choose **Exact Duplicates…** to scan the active pane’s local folder and

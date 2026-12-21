@@ -2,6 +2,29 @@ import NetFS
 import PaneNavigation
 import SwiftUI
 
+struct SMBConnectRequest: Identifiable {
+    let id = UUID()
+    let pane: PreviewPaneFocus.Pane
+    let reconnecting: SMBShareAddress?
+    private let tabID: UUID
+    private let folder: Data
+
+    init(pane: PreviewPaneFocus.Pane, model: PaneModel, reconnecting: SMBShareAddress?) {
+        self.pane = pane
+        self.reconnecting = reconnecting
+        tabID = model.tabState.activeTabID
+        folder = model.navigation.rawPath
+    }
+
+    func open(_ path: String, address: SMBShareAddress?, in model: PaneModel, currentRequestID: UUID?) -> Bool {
+        guard currentRequestID == id, model.tabState.activeTabID == tabID,
+              model.navigation.rawPath == folder else { return false }
+        if let address { model.openSMBMount(path, address: address) }
+        else { model.open(path) }
+        return true
+    }
+}
+
 struct SMBConnectSheet: View {
     let target: String
     let reconnecting: SMBShareAddress?
