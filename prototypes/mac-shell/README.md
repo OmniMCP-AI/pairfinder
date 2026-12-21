@@ -87,6 +87,27 @@ open -a "$PWD/target/macos/PairFinder.app" "$PWD/docs" "$PWD/prototypes"
 Pass `--release` before the destination directory to build an optimized app
 and optimized Rust adapters for performance checks.
 
+The bundle includes `Contents/Resources/CARGO-THIRD-PARTY-NOTICES.txt` for
+the default Rust helper build. The locked Apple Silicon and Intel build graphs
+currently use the same crates. The packager checks the notice inventory against
+Cargo after building the helpers.
+
+When the check identifies a change, review the affected crates in the
+[notice file](CARGO-THIRD-PARTY-NOTICES.txt). Take the license, copyright, and
+notice text from the locked crate archive or, when absent there, from the
+upstream revision recorded in its `.cargo_vcs_info.json`. Preserve the source
+and text in the file and keep the crate entries in `LC_ALL=C` order. Check the
+default graph for both `aarch64-apple-darwin` and `x86_64-apple-darwin` using
+`cargo tree --locked --edges normal,build --target <target>`.
+
+Distribution review separately covers the Rust standard library notices for
+the toolchain used to build the release and the Apple SDK terms raised by the
+pinned objc2 sources. Issue 2 tracks that review and the project license decision.
+[Rust copyright notices](https://github.com/rust-lang/rust/blob/main/COPYRIGHT)
+· [objc2 licensing](https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md)
+· [Xcode and Apple SDKs agreement](https://www.apple.com/legal/sla/docs/xcode.pdf)
+· [PairFinder distribution terms](https://github.com/OmniMCP-AI/pairfinder/issues/2)
+
 With PairFinder installed in Applications, select one or two folders in
 Finder and choose **Services → Open in PairFinder**. One folder opens a
 browser and two start a comparison in Finder's supplied order. Finder can
