@@ -4,25 +4,23 @@ import XCTest
 @testable import MacShellSpike
 
 final class ProviderRelaySheetTests: XCTestCase {
+    private let request = ProviderRelayRequest(
+        source: "/Volumes/Fixture SMB/Quarterly report.txt",
+        destination: .init(remote: "fixture-account", folder: "Shared/Archive", folderID: "folder-fixture")
+    )
+
     @MainActor
     func testHostedReviewRequiresApprovalAndLooksUpTheExactNameAfterCancellation() throws {
         let fixture = try RelayFixture()
         defer { fixture.cleanUp() }
 
-        let request = ProviderRelayRequest(
-            source: "/Volumes/Fixture SMB/Quarterly report.txt",
-            destination: .init(remote: "fixture-account", folder: "Shared/Archive", folderID: "folder-fixture")
-        )
         let commonArguments = [
             "fixture-account", "Shared/Archive", "folder-fixture", "/Volumes/Fixture SMB/Quarterly report.txt",
             request.id.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
         ]
-        _ = NSApplication.shared
-        let host = NSHostingView(rootView: ProviderRelaySheet(request: request).buttonStyle(HostedButtonStyle()))
-        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
+        let window = hostReview()
         defer { window.close() }
+        let host = try XCTUnwrap(window.contentView)
 
         try eventually("review controls") { self.buttons(in: host).count == 2 }
         XCTAssertEqual(fixture.arguments("relay-review"), commonArguments)
@@ -60,6 +58,41 @@ final class ProviderRelaySheetTests: XCTestCase {
             let controls = self.buttons(in: host)
             return controls.count == 2 && controls.last?.isEnabled == true
         }
+    }
+
+    @MainActor
+    func testHostedReviewOffersOnlyCloseAfterVerifiedUpload() throws {
+        let fixture = try RelayFixture()
+        defer { fixture.cleanUp() }
+        let window = hostReview()
+        defer { window.close() }
+        let host = try XCTUnwrap(window.contentView)
+
+        try eventually("review controls") { self.buttons(in: host).count == 2 }
+        try XCTUnwrap(buttons(in: host).last).performClick(nil)
+        try eventually("upload start") {
+            self.buttons(in: host).count == 1 && fixture.arguments("relay-upload") != nil
+        }
+        let stop = try XCTUnwrap(buttons(in: host).first)
+
+        try fixture.release("upload")
+        try eventually("upload exit and dismissal of Stop Upload") {
+            !fixture.isRunning && !self.buttons(in: host).contains { $0 === stop }
+        }
+        let finishedControls = buttons(in: host)
+        XCTAssertEqual(finishedControls.count, 1, "A verified upload offers Close without a copy check")
+        XCTAssertTrue(try XCTUnwrap(finishedControls.first).isEnabled)
+        XCTAssertNil(fixture.arguments("relay-check"))
+    }
+
+    @MainActor
+    private func hostReview() -> NSWindow {
+        _ = NSApplication.shared
+        let host = NSHostingView(rootView: ProviderRelaySheet(request: request).buttonStyle(HostedButtonStyle()))
+        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        return window
     }
 
     @MainActor
@@ -200,11 +233,11 @@ private struct RelayFixture {
         rename("$path.tmp", $path) or die $!;
     }
     sub wait_for_release {
-        my ($action, $needs_stop) = @_;
+        my ($action) = @_;
         alarm(15);
         record("$command.pid", $$);
         record($command, encode_json(\@ARGV));
-        until (-e "$FindBin::Bin/release-$action" && (!$needs_stop || -e "$FindBin::Bin/stopping")) {
+        until (-e "$FindBin::Bin/release-$action") {
             exit if -e "$FindBin::Bin/abort";
             select(undef, undef, undef, 0.01);
         }
@@ -214,10 +247,10 @@ private struct RelayFixture {
         print '{"copyName":"Quarterly report.txt","sourceIdentity":"fixture-identity","size":45,"maxUpload":268435456,"createOnly":true}';
     } elsif ($command eq "relay-upload") {
         $SIG{TERM} = sub { record("stopping", "") };
-        wait_for_release("upload", 1);
+        wait_for_release("upload");
         print '{"uploaded":"Quarterly report.txt"}';
     } elsif ($command eq "relay-check") {
-        wait_for_release("check", 0);
+        wait_for_release("check");
         print '{"copyName":"Quarterly report.txt","copyMatches":1}';
     } else {
         die "unexpected relay command: $command";
