@@ -1287,6 +1287,47 @@ browser, and a warm two-folder request added one comparison window.
 All three trials met the 1.5-second launch target. Two met the one-second
 end-to-end scroll target.
 
+### Optimized release folder-open check
+
+From the repository root, run `bash tests/benchmark_native_listing.sh` on macOS
+from a terminal with Accessibility access. The script builds the optimized
+bundle, creates 100,000 empty regular files on local APFS and runs seven new
+processes against that folder. Pass a number to change the trial count. Each
+trial starts with a temporary home and window restoration disabled. The clock
+starts at the background Launch Services folder-open request. The probe checks
+for one accessible browser, finds the first visible filename, moves the native
+scrollbar and confirms a different visible filename. It then waits for the
+native table to expose all 100,000 rows. These are Accessibility observations
+with a 5 ms polling interval. The script removes its processes, temporary
+Launch Services registration and files when it exits.
+
+On 2026-12-21, commit `135562e4ebd20bafba3e69c8222608527aca1e51` was
+measured on an Apple M4 Mac mini with 24 GiB RAM, macOS 27.2.1 (26B131),
+Swift 6.4, Rust 1.98.0 and an internal APFS SSD. The fixture was newly
+created and cache-warm. No caches were cleared. The release build finished
+with a Rust debug-info stripping warning.
+
+| Trial | First accessible window | First visible file | Scroll confirmed | All 100,000 rows |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1.138 s | 1.176 s | 1.186 s | 2.021 s |
+| 2 | 0.715 s | 0.770 s | 0.779 s | 0.878 s |
+| 3 | 0.678 s | 0.716 s | 0.726 s | 0.845 s |
+| 4 | 0.544 s | 0.705 s | 0.714 s | 1.182 s |
+| 5 | 0.580 s | 0.621 s | 0.630 s | 0.741 s |
+| 6 | 0.560 s | 0.605 s | 0.612 s | 1.103 s |
+| 7 | 0.652 s | 0.687 s | 0.697 s | 1.154 s |
+
+All seven trials met the 1.5-second launch target. Six met the one-second
+scroll target. On the first run the window itself appeared after one
+second, and scrolling followed 48 ms later. A second release build and
+fresh fixture reproduced that pattern. Its first window appeared at 1.085 s,
+and scrolling followed at 1.126 s. The other six trials scrolled at
+0.658–0.720 s. With the now-warm binary at three fresh app paths, first
+opens scrolled at 0.859–0.916 s, and the next cold process at each path
+scrolled at 0.659–0.671 s. Two further diagnostic runs with macOS `sample`
+showed the main thread in SwiftUI and AppKit initial window construction
+during startup. The first-launch scroll miss remains open in #10.
+
 ### Pane publication and main-queue work
 
 On December 21, the listing worker moved filename decoding off the main queue.
