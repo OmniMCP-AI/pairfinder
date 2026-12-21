@@ -45,9 +45,9 @@ struct PaneTable: NSViewRepresentable {
             guard selected.allSatisfy(\.supportsFileHandoff) else { return [] }
             return selected.map(\.fileURL)
         }
-        table.menuForEvent = { [weak coordinator, weak table] event in
+        table.menuForRow = { [weak coordinator, weak table] row in
             guard let table else { return nil }
-            return coordinator?.menu(for: event, in: table)
+            return coordinator?.menu(for: row, in: table)
         }
         table.registerForDraggedTypes([.fileURL])
         // NSTableView's legacy drag source can report Command as .generic.
@@ -75,6 +75,7 @@ struct PaneTable: NSViewRepresentable {
         private var updatingSelection = false
         private var requestedFocus: Int?
         private var sharingPicker: NSSharingServicePicker?
+        private let rowID = NSUserInterfaceItemIdentifier("FileRow")
         private let cellID = NSUserInterfaceItemIdentifier("File")
         private let folderIcon = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
         private let fileIcon = NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
@@ -128,6 +129,13 @@ struct PaneTable: NSViewRepresentable {
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
+        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+            let rowView = tableView.makeView(withIdentifier: rowID, owner: nil) as? FileRow ?? FileRow()
+            rowView.identifier = rowID
+            rowView.table = tableView as? FileTable
+            return rowView
+        }
+
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             let item = rows[row]
             let cell = tableView.makeView(withIdentifier: cellID, owner: nil) as? NSTableCellView ?? makeCell()
@@ -170,8 +178,7 @@ struct PaneTable: NSViewRepresentable {
             if rows.indices.contains(row) { view.onOpen(rows[row]) }
         }
 
-        func menu(for event: NSEvent, in table: NSTableView) -> NSMenu? {
-            let row = table.row(at: table.convert(event.locationInWindow, from: nil))
+        func menu(for row: Int, in table: NSTableView) -> NSMenu? {
             guard rows.indices.contains(row) else { return nil }
             let selected = table.selectedRowIndexes.contains(row) ? table.selectedRowIndexes : IndexSet(integer: row)
             let menu = NSMenu()
@@ -210,10 +217,18 @@ struct PaneTable: NSViewRepresentable {
         }
     }
 
+    private final class FileRow: NSTableRowView {
+        weak var table: FileTable?
+
+        override func accessibilityPerformShowMenu() -> Bool {
+            table?.showMenu(for: self) ?? false
+        }
+    }
+
     final class FileTable: NSTableView, @preconcurrency NSServicesMenuRequestor {
         private static let filenames = NSPasteboard.PasteboardType("NSFilenamesPboardType")
         var onFocus: (() -> Void)?
-        var menuForEvent: ((NSEvent) -> NSMenu?)?
+        var menuForRow: ((Int) -> NSMenu?)?
         var selectedFileURLs: () -> [URL] = { [] }
 
         override func viewDidMoveToWindow() {
@@ -266,7 +281,22 @@ struct PaneTable: NSViewRepresentable {
             return true
         }
 
-        override func menu(for event: NSEvent) -> NSMenu? { menuForEvent?(event) }
+        override func menu(for event: NSEvent) -> NSMenu? {
+            menuForRow?(row(at: convert(event.locationInWindow, from: nil)))
+        }
+
+        func showMenu(for rowView: NSTableRowView) -> Bool {
+            let row = row(for: rowView)
+            guard window?.isKeyWindow == true, row >= 0, let menu = menuForRow?(row) else { return false }
+
+            // Let the accessibility call return before the menu starts tracking events.
+            DispatchQueue.main.async { [weak self, weak rowView] in
+                guard let self, let rowView, window?.isKeyWindow == true, self.row(for: rowView) == row else { return }
+                let bounds = rect(ofRow: row)
+                menu.popUp(positioning: nil, at: NSPoint(x: bounds.minX, y: bounds.maxY), in: self)
+            }
+            return true
+        }
     }
 }
 
