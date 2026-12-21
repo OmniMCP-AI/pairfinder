@@ -263,7 +263,12 @@ final class PaneModel: ObservableObject {
         sorting = Task.detached(priority: .userInitiated) { [weak self, items] in
             guard let sorted = try? items.sorted(by: { first, second in
                 try Task.checkCancellation()
-                return first.rawName.lexicographicallyPrecedes(second.rawName)
+                // Compare contiguous bytes to avoid walking Data's collection indices during the sort.
+                return first.rawName.withUnsafeBytes { (firstName: UnsafeRawBufferPointer) in
+                    second.rawName.withUnsafeBytes { (secondName: UnsafeRawBufferPointer) in
+                        firstName.lexicographicallyPrecedes(secondName)
+                    }
+                }
             }) else { return }
             await self?.finishSorting(sorted, request: request)
         }
