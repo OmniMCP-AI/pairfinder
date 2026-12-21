@@ -24,6 +24,7 @@ struct DriveListing {
     let remote: String
     let folder: String
     let location: String?
+    let destinationID: String?
     let entries: [DriveEntry]
 
     func entry(for selection: DriveSelection?) -> DriveEntry? {
@@ -89,9 +90,9 @@ final class CloudBrowser: ObservableObject {
     }
 
     func saveDestination(_ source: DriveListing, save: @escaping (SendToDestination) -> Void) {
-        guard listing?.id == source.id else { return }
-        run(["relay-destination", source.remote, source.folder], activity: "Checking Google Drive folder…") { reply in
-            if let id = reply.destinationID {
+        guard listing?.id == source.id, let id = source.destinationID else { return }
+        run(["relay-destination", source.remote, source.folder, id], activity: "Checking Google Drive folder…") { reply in
+            if reply.destinationID == id {
                 save(.drive(.init(remote: source.remote, folder: source.folder, folderID: id)))
             }
         }
@@ -108,11 +109,16 @@ final class CloudBrowser: ObservableObject {
         }
     }
 
-    func browse(remote: String, folder: String, relay: Bool) {
+    func browse(remote: String, folder: String, relay: Bool, expectedID: String?) {
         reset()
-        run([relay ? "relay-list" : "list", remote, folder], activity: "Loading Google Drive folder…") { [weak self] reply in
+        var arguments = [relay ? "relay-list" : "list", remote, folder]
+        if relay, let expectedID { arguments.append(expectedID) }
+        run(arguments, activity: "Loading Google Drive folder…") { [weak self] reply in
             guard reply.remote == remote, reply.folder == folder, let entries = reply.entries else { return }
-            self?.listing = DriveListing(remote: remote, folder: folder, location: reply.location, entries: entries)
+            self?.listing = DriveListing(
+                remote: remote, folder: folder, location: reply.location,
+                destinationID: reply.destinationID, entries: entries
+            )
         }
     }
 
@@ -273,7 +279,7 @@ struct CloudBrowserSheet: View {
                     Spacer()
                     Button("Up") { browse(folder.split(separator: "/").dropLast().joined(separator: "/")) }
                         .disabled(folder == prefix)
-                    Button("Refresh") { browse(folder) }
+                    Button("Refresh") { browse(folder, expectedID: listing.destinationID) }
                 }
                 if let location = locationLabel(listing.location) {
                     Text(location).foregroundStyle(.secondary)
@@ -296,7 +302,7 @@ struct CloudBrowserSheet: View {
                 HStack {
                     Button("Open Folder") {
                         guard let selected, browser.listing?.id == listing.id else { return }
-                        browse(folder.isEmpty ? selected.name : "\(folder)/\(selected.name)")
+                        browse(folder.isEmpty ? selected.name : "\(folder)/\(selected.name)", expectedID: selected.id)
                     }
                     .disabled(selected?.directory != true)
                     if let onSaveDestination {
@@ -306,7 +312,7 @@ struct CloudBrowserSheet: View {
                                 dismiss()
                             }
                         }
-                        .disabled(folder.isEmpty || browser.activity != nil)
+                        .disabled(listing.destinationID == nil || browser.activity != nil)
                     } else {
                         Button("Preview Text") {
                             if let activeSelection { browser.openPreview(activeSelection) }
@@ -376,9 +382,9 @@ struct CloudBrowserSheet: View {
         browse(prefix)
     }
 
-    private func browse(_ folder: String) {
+    private func browse(_ folder: String, expectedID: String? = nil) {
         clearSelection()
-        browser.browse(remote: remote, folder: folder, relay: onSaveDestination != nil)
+        browser.browse(remote: remote, folder: folder, relay: onSaveDestination != nil, expectedID: expectedID)
     }
 
     private func chooseDestination(for selection: DriveSelection, in listing: DriveListing) {

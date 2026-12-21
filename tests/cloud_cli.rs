@@ -29,7 +29,10 @@ listremotes:--json)
 config:redacted)
     case "$3" in
     Personal) printf '%s\n' '[Personal]' 'type = drive' 'team_drive = ' 'token = XXX' ;;
-    'Team Work') printf '%s\n' '[Team Work]' 'type = drive' 'team_drive = XXX' 'root_folder_id = XXX' 'token = fixture-secret' ;;
+    'Team Work')
+        printf '%s\n' '[Team Work]' 'type = drive' 'team_drive = XXX' 'root_folder_id = XXX' 'token = fixture-secret'
+        if [ "${MOCK_MODE:-}" = shared-view ]; then printf '%s\n' 'shared_with_me = true'; fi
+        ;;
     *) exit 1 ;;
     esac
     ;;
@@ -37,13 +40,31 @@ lsjson:'Personal:'|lsjson:'工作+user@team:')
     printf '[{"Name":"Personal.txt","ID":"personal","IsDir":false,"Size":4}]'
     ;;
 lsjson:'Team Work:')
+    case " $* " in
+    *" --drive-root-folder-id reports-id "*)
+        printf '%s' '[{"Name":"Live Reports.txt","ID":"live-file-id","IsDir":false,"Size":5}]'
+        exit 0
+        ;;
+    esac
     case "${MOCK_MODE:-}" in
+    shared-view)
+        case " $* " in
+        *" --drive-shared-with-me=false "*) id=reports-id ;;
+        *) id=shared-reports-id ;;
+        esac
+        printf '[{"Name":"Reports","ID":"%s","IsDir":true,"Size":-1}]' "$id"
+        ;;
+    rebound) printf '%s' '[{"Name":"Reports","ID":"replacement-id","IsDir":true,"Size":-1}]' ;;
     duplicate-dir) printf '[{"Name":"Reports","ID":"reports-id","IsDir":true,"Size":-1},{"Name":"Reports","ID":"other-id","IsDir":true,"Size":-1}]' ;;
     shortcut-dir) printf '%s' '[{"Name":"Reports","ID":"reports-id\tshortcut-id","IsDir":true,"Size":-1}]' ;;
     *) printf '[{"Name":"Reports","ID":"reports-id","IsDir":true,"Size":-1}]' ;;
     esac
     ;;
 lsjson:'Team Work:Reports')
+    if [ "${MOCK_MODE:-}" = shared-view ]; then
+        printf '%s' '[{"Name":"Shared Reports.txt","ID":"shared-file-id","IsDir":false,"Size":5}]'
+        exit 0
+    fi
     if [ "${MOCK_MODE:-}" = revoked ]; then
         printf 'private diagnostics with credential details\n' >&2
         exit 1
@@ -351,19 +372,47 @@ fn cancelling_preview_or_download_reaps_the_bridge_and_removes_any_stage() {
 }
 
 #[test]
+fn browses_the_same_drive_folder_that_can_be_saved_for_relay() {
+    let fixture = Fixture::new();
+    let (_, shared) = fixture.run(&["list", "Team Work", "Reports"], "shared-view");
+    assert_eq!(shared["location"], "shared_with_me");
+    assert_eq!(shared["entries"][0]["name"], "Shared Reports.txt");
+
+    let (_, root) = fixture.run(&["relay-list", "Team Work", ""], "shared-view");
+    assert_eq!(root["location"], "shared_drive_folder");
+    assert_eq!(root["entries"][0]["id"], "reports-id");
+
+    let selected_id = root["entries"][0]["id"].as_str().unwrap();
+    let open = ["relay-list", "Team Work", "Reports", selected_id];
+    let (_, listing) = fixture.run(&open, "shared-view");
+    assert_eq!(listing["destinationID"], "reports-id");
+    assert_eq!(listing["entries"][0]["name"], "Live Reports.txt");
+
+    let (_, rebound) = fixture.run(&open, "rebound");
+    assert_eq!(
+        rebound,
+        json!({"error":"The Google Drive folder changed. Browse the destination and select it again."})
+    );
+}
+
+#[test]
 fn relay_destination_is_saved_by_provider_folder_id() {
     let fixture = Fixture::new();
-    let (_, saved) = fixture.run(&["relay-destination", "Team Work", "Reports"], "");
+    let (_, listing) = fixture.run(&["relay-list", "Team Work", "Reports"], "");
+    let viewed_id = listing["destinationID"].as_str().unwrap();
+    let save = ["relay-destination", "Team Work", "Reports", viewed_id];
+    let (_, saved) = fixture.run(&save, "");
     assert_eq!(saved["destinationID"], "reports-id");
-    let (_, duplicate) = fixture.run(
-        &["relay-destination", "Team Work", "Reports"],
-        "duplicate-dir",
+    let (_, rebound) = fixture.run(&save, "rebound");
+    assert_eq!(
+        rebound,
+        json!({"error":"The Google Drive folder changed. Browse the destination and select it again."})
     );
+    let (_, unreviewed) = fixture.run(&["relay-destination", "Team Work", "Reports"], "");
+    assert!(unreviewed["error"].is_string());
+    let (_, duplicate) = fixture.run(&save, "duplicate-dir");
     assert!(duplicate["error"].is_string());
-    let (_, shortcut) = fixture.run(
-        &["relay-destination", "Team Work", "Reports"],
-        "shortcut-dir",
-    );
+    let (_, shortcut) = fixture.run(&save, "shortcut-dir");
     assert!(shortcut["error"].is_string());
 }
 
@@ -377,11 +426,11 @@ fn relay_discovery_and_destination_use_the_same_config_file_remotes() {
             json!({"accounts": ["Personal", "Team Work", "工作+user@team"]}),
         ),
         (
-            &["relay-destination", "Team Work", "Reports"][..],
+            &["relay-destination", "Team Work", "Reports", "reports-id"][..],
             json!({"destinationID": "reports-id"}),
         ),
         (
-            &["relay-destination", "Ephemeral", "Reports"][..],
+            &["relay-destination", "Ephemeral", "Reports", "reports-id"][..],
             json!({"error": "The selected Google Drive remote is no longer configured in rclone."}),
         ),
     ] {

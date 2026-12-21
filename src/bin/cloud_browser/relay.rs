@@ -1,4 +1,7 @@
-use super::{valid_hash, valid_leaf, Bridge, DriveRow, VerifiedWriter, CANCELLED, MAX_ENTRIES};
+use super::{
+    listed_entries, valid_hash, valid_leaf, Bridge, DriveRow, VerifiedWriter, CANCELLED,
+    MAX_ENTRIES,
+};
 use rustix::fs::{open, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -20,6 +23,8 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 const RCLONE_NO_TRANSFER: i32 = 9;
 const DESTINATION: &str =
     "Choose a unique, accessible Google Drive subfolder and save it again if it has moved.";
+const DESTINATION_CHANGED: &str =
+    "The Google Drive folder changed. Browse the destination and select it again.";
 const SOURCE: &str = "Choose an accessible regular file directly on a mounted SMB share. If the file changed, review it again.";
 const LOCAL_STAGE: &str =
     "Can’t stage the SMB file. Check the share connection and available space on this Mac.";
@@ -57,10 +62,30 @@ struct DriveFile {
 // A saved Drive path is resolved to a plain object ID one component at a time. A
 // duplicate or a shortcut must never pick the parent of an upload.
 impl Bridge {
+    pub(super) async fn relay_list(
+        &mut self,
+        remote: &str,
+        folder: &str,
+        expected: Option<&str>,
+    ) -> Result<Value, &'static str> {
+        let id = match (folder, expected) {
+            ("", None) => None,
+            _ => Some(self.relay_destination(remote, folder, expected).await?),
+        };
+        let mut entries = listed_entries(self.relay_rows(remote, id.as_deref()).await?)?;
+        entries.retain(|entry| valid_id(&entry.id));
+        let location = self.drive_location(remote, true).await?;
+        Ok(json!({
+            "entries": entries, "remote": remote, "folder": folder,
+            "location": location, "destinationID": id
+        }))
+    }
+
     pub(super) async fn relay_destination(
         &mut self,
         remote: &str,
         folder: &str,
+        expected: Option<&str>,
     ) -> Result<String, &'static str> {
         let parts: Vec<_> = folder.split('/').collect();
         if folder.is_empty() || parts.len() > 16 {
@@ -76,7 +101,11 @@ impl Bridge {
             }
             parent = Some(next.id);
         }
-        parent.ok_or(DESTINATION)
+        let id = parent.ok_or(DESTINATION)?;
+        if expected.is_some_and(|expected| expected != id) {
+            return Err(DESTINATION_CHANGED);
+        }
+        Ok(id)
     }
 
     pub(super) async fn relay_review(
@@ -97,9 +126,7 @@ impl Bridge {
         if info.size > MAX_UPLOAD {
             return Err("PairFinder can send one SMB file of up to 512 MiB.");
         }
-        if self.relay_destination(remote, folder).await? != id {
-            return Err(DESTINATION);
-        }
+        self.relay_destination(remote, folder, Some(id)).await?;
         self.check_copy_name(remote, id, &name).await?;
         Ok(
             json!({"copyName": name, "sourceIdentity": info.identity, "size": info.size, "maxUpload": MAX_UPLOAD}),
@@ -162,9 +189,7 @@ impl Bridge {
             .and_then(|name| name.to_str())
             .ok_or(LOCAL_STAGE)?;
         self.check_account(remote, true).await?;
-        if self.relay_destination(remote, folder).await? != id {
-            return Err(DESTINATION);
-        }
+        self.relay_destination(remote, folder, Some(id)).await?;
         self.check_copy_name(remote, id, &name).await?;
         let command = self.relay_command(&[
             "copyto",
@@ -202,14 +227,9 @@ impl Bridge {
             return Err(UNCERTAIN);
         }
         // Use the same scoped selector again before reporting an upload to this path.
-        if self
-            .relay_destination(remote, folder)
+        self.relay_destination(remote, folder, Some(id))
             .await
-            .map_err(unconfirmed)?
-            != id
-        {
-            return Err(UNCERTAIN);
-        }
+            .map_err(unconfirmed)?;
         let rows = self
             .relay_copy_rows(remote, id, &name)
             .await

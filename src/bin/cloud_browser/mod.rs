@@ -66,7 +66,7 @@ enum DriveLocation {
 }
 
 impl DriveLocation {
-    fn from_redacted_config(remote: &str, config: &str) -> Option<Self> {
+    fn from_redacted_config(remote: &str, config: &str, relay: bool) -> Option<Self> {
         let mut lines = config.lines();
         if lines.next()? != format!("[{remote}]") {
             return None;
@@ -90,9 +90,9 @@ impl DriveLocation {
             return None;
         }
         let configured = |key| options.get(key).is_some_and(|value| !value.is_empty());
-        let shared_with_me = match options.get("shared_with_me").copied().unwrap_or("") {
-            "" | "false" => false,
-            "true" => true,
+        let shared_with_me = match (relay, options.get("shared_with_me").copied().unwrap_or("")) {
+            (true, _) | (false, "" | "false") => false,
+            (false, "true") => true,
             _ => return None,
         };
         let app_folder = options.get("scope").is_some_and(|scope| {
@@ -216,12 +216,16 @@ impl Bridge {
         self.check_account(remote, relay).await?;
         let target = format!("{remote}:{folder}");
         match (operation, extra) {
-            (Some("list" | "relay-list"), []) => {
-                let entries = self.list(&target, relay).await?;
-                let location = self.drive_location(remote, relay).await?;
+            (Some("list"), []) => {
+                let entries = self.list(&target).await?;
+                let location = self.drive_location(remote, false).await?;
                 Ok(
                     json!({"entries": entries, "remote": remote, "folder": folder, "location": location}),
                 )
+            }
+            (Some("relay-list"), [] | [_]) => {
+                let expected = extra.first().map(|id| relay_arg(id)).transpose()?;
+                self.relay_list(remote, folder, expected).await
             }
             (Some("preview"), [name, id, sha256]) => {
                 let selection = selection(&target, name, id, sha256)?;
@@ -232,8 +236,10 @@ impl Bridge {
                 self.download(&selection, Path::new(destination), protected)
                     .await
             }
-            (Some("relay-destination"), []) => {
-                let id = self.relay_destination(remote, folder).await?;
+            (Some("relay-destination"), [expected]) => {
+                let id = self
+                    .relay_destination(remote, folder, Some(relay_arg(expected)?))
+                    .await?;
                 Ok(json!({"destinationID": id}))
             }
             (Some("relay-review"), [id, source, nonce]) => {
@@ -315,7 +321,7 @@ impl Bridge {
         {
             Ok(_) => Ok(std::str::from_utf8(&config)
                 .ok()
-                .and_then(|text| DriveLocation::from_redacted_config(remote, text))),
+                .and_then(|text| DriveLocation::from_redacted_config(remote, text, relay))),
             Err(CANCELLED) => Err(CANCELLED),
             Err(_) => Ok(None),
         }
@@ -347,7 +353,7 @@ impl Bridge {
             .collect())
     }
 
-    async fn list(&mut self, target: &str, relay: bool) -> Result<Vec<Entry>, &'static str> {
+    async fn list(&mut self, target: &str) -> Result<Vec<Entry>, &'static str> {
         let mut bytes = Vec::new();
         let args = &[
             "lsjson",
@@ -361,50 +367,15 @@ impl Bridge {
             "--drive-skip-gdocs",
             "--fast-list=false",
         ];
-        let command = if relay {
-            self.relay_command(args)
-        } else {
-            self.rclone_command(args)
-        };
+        let command = self.rclone_command(args);
         self.read_drive_check(command, &mut bytes, INCOMPLETE_LIST)
             .await?;
         let rows: Vec<DriveRow> = serde_json::from_slice(&bytes).map_err(|_| INVALID_RESPONSE)?;
-        if rows.len() > MAX_ENTRIES {
-            return Err("This folder has too many entries. Choose a smaller folder path.");
-        }
-        let mut counts = BTreeMap::<String, usize>::new();
-        for row in &rows {
-            *counts.entry(row.name.clone()).or_default() += 1;
-        }
-        let mut entries: Vec<_> = rows
-            .into_iter()
-            .filter_map(|row| {
-                if !valid_leaf(&row.name) || counts.get(&row.name) != Some(&1) || row.id.is_empty()
-                {
-                    return None;
-                }
-                Some(Entry {
-                    name: row.name,
-                    id: row.id,
-                    directory: row.is_dir,
-                    size: u64::try_from(row.size).ok().filter(|_| !row.is_dir),
-                    sha256: row
-                        .hashes
-                        .get("sha256")
-                        .filter(|hash| valid_hash(hash))
-                        .map(|hash| hash.to_ascii_lowercase()),
-                    text: row.mime_type.starts_with("text/"),
-                })
-            })
-            .collect();
-        entries.sort_by(|left, right| {
-            (!left.directory, &left.name).cmp(&(!right.directory, &right.name))
-        });
-        Ok(entries)
+        listed_entries(rows)
     }
 
     async fn reviewed_entry(&mut self, selection: &Selection<'_>) -> Result<Entry, &'static str> {
-        self.list(selection.folder, false)
+        self.list(selection.folder)
             .await?
             .into_iter()
             .find(|entry| {
@@ -684,6 +655,39 @@ impl Bridge {
         }
         result
     }
+}
+
+fn listed_entries(rows: Vec<DriveRow>) -> Result<Vec<Entry>, &'static str> {
+    if rows.len() > MAX_ENTRIES {
+        return Err("This folder has too many entries. Choose a smaller folder path.");
+    }
+    let mut counts = BTreeMap::<String, usize>::new();
+    for row in &rows {
+        *counts.entry(row.name.clone()).or_default() += 1;
+    }
+    let mut entries: Vec<_> = rows
+        .into_iter()
+        .filter_map(|row| {
+            if !valid_leaf(&row.name) || counts.get(&row.name) != Some(&1) || row.id.is_empty() {
+                return None;
+            }
+            Some(Entry {
+                name: row.name,
+                id: row.id,
+                directory: row.is_dir,
+                size: u64::try_from(row.size).ok().filter(|_| !row.is_dir),
+                sha256: row
+                    .hashes
+                    .get("sha256")
+                    .filter(|hash| valid_hash(hash))
+                    .map(|hash| hash.to_ascii_lowercase()),
+                text: row.mime_type.starts_with("text/"),
+            })
+        })
+        .collect();
+    entries
+        .sort_by(|left, right| (!left.directory, &left.name).cmp(&(!right.directory, &right.name)));
+    Ok(entries)
 }
 
 fn relay_arg(value: &OsStr) -> Result<&str, &'static str> {

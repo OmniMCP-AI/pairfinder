@@ -87,6 +87,10 @@ lsjson:'Team Work:')
     if [ "$mode" = incomplete-folder ]; then
         printf '%s\n' 'ERROR : search result INCOMPLETE' >&2
     fi
+    if [ "$mode" = rebound-folder ]; then
+        printf '%s' '[{{"Name":"Reports","ID":"replacement-id","IsDir":true,"Size":-1}}]'
+        exit 0
+    fi
     printf '%s' '[{{"Name":"Reports","ID":"reports-id","IsDir":true,"Size":-1}}]'
     ;;
 copyto:*)
@@ -222,6 +226,13 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     assert!(!fixture.directory.path().join("uploaded").exists());
 
     let upload = fixture.upload_arguments();
+    fixture.prepare("rebound-folder");
+    for args in [&review, &upload] {
+        let error = fixture.bridge.request(args).await.unwrap_err();
+        assert_eq!(error, DESTINATION_CHANGED);
+    }
+    assert!(!fixture.directory.path().join("uploaded").exists());
+
     for mode in ["incomplete-folder", "incomplete-search"] {
         fixture.prepare(mode);
         let error = fixture.bridge.request(&review).await.unwrap_err();

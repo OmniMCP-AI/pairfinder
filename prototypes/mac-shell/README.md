@@ -851,10 +851,12 @@ To copy from a mounted SMB share to Google Drive, configure a separate rclone
 Drive remote with upload access. For a team drive, select that Shared Drive in
 rclone and restrict its configured root to the intended team area. In
 **Send To → Manage Destinations… → Add Google Drive Folder…**, browse that remote
-and save a subfolder. Use a remote in the rclone configuration file. PairFinder
-saves the remote name, relative path and
-folder ID. It checks the path against that ID again before upload. The remote
-root, folder shortcuts and ambiguous folder names are unavailable as destinations.
+and save a subfolder. Use a remote in the rclone configuration file. The picker
+browses live folders inside the configured root. PairFinder checks that the path
+still points to the folder you browsed before saving its ID, then checks again
+when reviewing and confirming an upload. Browse again if the folder changed.
+The remote root, folder shortcuts and ambiguous folder names are unavailable as
+destinations.
 
 Select one regular file on the SMB share and choose the saved Drive folder under
 **Send To**. Review the source, rclone account, destination, exact copy name and
