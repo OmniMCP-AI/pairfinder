@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -89,21 +88,6 @@ internal sealed class DesktopActions(string listingProgram)
         using var result = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
     }
 
-    public static void Reveal(string path)
-    {
-        nint item = ILCreateFromPathW(path);
-        if (item == 0)
-            throw new IOException("Explorer could not find the selected item.");
-        try
-        {
-            Marshal.ThrowExceptionForHR(SHOpenFolderAndSelectItems(item, 0, 0, 0));
-        }
-        finally
-        {
-            ILFree(item);
-        }
-    }
-
     public static string RequireRegularFile(string path)
     {
         string source = LocalPath(path);
@@ -144,13 +128,4 @@ internal sealed class DesktopActions(string listingProgram)
             Directory.Delete(stagingFolder);
         }
     }
-
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern nint ILCreateFromPathW(string path);
-
-    [DllImport("shell32.dll", ExactSpelling = true)]
-    private static extern void ILFree(nint item);
-
-    [DllImport("shell32.dll", ExactSpelling = true)]
-    private static extern int SHOpenFolderAndSelectItems(nint folder, uint count, nint items, uint flags);
 }
