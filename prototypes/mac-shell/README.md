@@ -1213,8 +1213,19 @@ displayed “Drive found one item with the reviewed name. The transfer remains
 unconfirmed.” The adapter received the same source, account, pinned folder ID
 and review token for that review, upload and lookup. The SMB file still matched
 the original bytes. The production Rust, rclone and Go transfer was exercised
-in the separate loopback check above. Visible **Stop Upload** and acceptance
-with a production NAS and live Shared Drive credentials remain open.
+in the separate loopback check above.
+
+A fresh packaged release from `5ebd385` on the same Mac completed the visible
+**Stop Upload** check with a read-only loopback SMB2 mount and a synthetic
+Drive adapter. The sheet showed “Stopping upload…” and disabled **Stop Upload**
+while the adapter stayed alive for 18.8 seconds after receiving the stop
+signal. **Check Drive for Copy** appeared only after the adapter exited. Even
+with a success-shaped reply, the sheet showed “Upload cancelled. Check Google
+Drive for the reviewed copy name before retrying.” The exact-name check found
+one synthetic match and kept the transfer unconfirmed. The review, upload and
+lookup used the same source, account, pinned folder ID and review token. The
+45-byte original was unchanged. Acceptance with a production NAS and live
+Shared Drive credentials remains open.
 
 Choose **SMB…**, enter an address like `smb://server/share`, then choose
 **Connect**. Enter account details in the macOS sign-in prompt if it appears.
