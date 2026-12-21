@@ -34,7 +34,6 @@ struct FinderChecks {
         precondition(!FinderTransfer.write([], to: pasteboard))
         let clipboard = FinderTransfer.read(from: pasteboard)
         precondition(clipboard.map(\.lastPathComponent) == [file, second, destination].map(\.lastPathComponent))
-        checkServices(for: [file, second], pasteboard: pasteboard)
 
         let remote = URL(string: "file://remote-host/file.txt")!
         precondition(!FinderTransfer.write([remote], to: pasteboard))
@@ -225,28 +224,6 @@ struct FinderChecks {
         }
         let replacement = try Data(contentsOf: source)
         precondition(replacement == Data("replacement".utf8) && !manager.fileExists(atPath: destination.path))
-    }
-
-    @MainActor
-    private static func checkServices(for files: [URL], pasteboard: NSPasteboard) {
-        let view = NSView()
-        let original = NSResponder()
-        view.nextResponder = original
-        let services = PaneServicesResponder()
-        services.selection = { files }
-        services.attach(to: view)
-        precondition(view.nextResponder === services && services.nextResponder === original)
-        precondition(services.validRequestor(forSendType: .fileURL, returnType: nil) as? NSResponder === services)
-        precondition(services.validRequestor(forSendType: .fileURL, returnType: .string) == nil)
-        precondition(services.validRequestor(forSendType: .string, returnType: nil) == nil)
-        precondition(services.writeSelection(to: pasteboard, types: [.fileURL]))
-        precondition(FinderTransfer.read(from: pasteboard).map(\.lastPathComponent) == files.map(\.lastPathComponent))
-        precondition(services.writeSelection(to: pasteboard, types: [PaneServicesResponder.filenames]))
-        precondition(pasteboard.propertyList(forType: PaneServicesResponder.filenames) as? [String] == files.map(\.path))
-        services.selection = { [] }
-        precondition(!services.writeSelection(to: pasteboard, types: [.fileURL]))
-        services.detach()
-        precondition(view.nextResponder === original)
     }
 
     private static func path(_ url: URL) -> Data {

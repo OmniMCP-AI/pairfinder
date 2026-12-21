@@ -517,11 +517,7 @@ private struct ShellView: View {
                 .background(.bar)
             }
         }
-        .background(WindowReader(onWindow: { window = $0 }, serviceSelection: {
-            guard let window, NSApp.keyWindow === window, window.attachedSheet == nil,
-                  Self.isPaneResponder(window.firstResponder), let pane = focus else { return [] }
-            return (pane == .left ? left : right).selectedItems.map(\.fileURL)
-        }))
+        .background(WindowReader { window = $0 })
         .toolbar {
             Button {
                 openWindow(id: "free-space")
@@ -1481,38 +1477,17 @@ struct QuickLookView: NSViewRepresentable {
 
 private struct WindowReader: NSViewRepresentable {
     let onWindow: (NSWindow?) -> Void
-    let serviceSelection: () -> [URL]
 
-    func makeNSView(context: Context) -> WindowView {
-        let view = WindowView(onWindow: onWindow)
-        view.services.selection = serviceSelection
-        return view
-    }
-
-    func updateNSView(_ view: WindowView, context: Context) {
-        view.onWindow = onWindow
-        view.services.selection = serviceSelection
-    }
-
-    static func dismantleNSView(_ view: WindowView, coordinator: ()) {
-        view.services.detach()
-        view.services.selection = { [] }
-    }
+    func makeNSView(context: Context) -> WindowView { WindowView(onWindow: onWindow) }
+    func updateNSView(_ view: WindowView, context: Context) { view.onWindow = onWindow }
 
     final class WindowView: NSView {
         var onWindow: (NSWindow?) -> Void
-        let services = PaneServicesResponder()
         init(onWindow: @escaping (NSWindow?) -> Void) { self.onWindow = onWindow; super.init(frame: .zero) }
         required init?(coder: NSCoder) { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             let current = window
-            // A controller-owned view forwards updates of nextResponder to its
-            // controller. Insert after the controller to avoid a responder loop.
-            services.attach(to: (current?.contentViewController as NSResponder?) ?? current?.contentView)
-            if current != nil {
-                NSApp.registerServicesMenuSendTypes([.fileURL, PaneServicesResponder.filenames], returnTypes: [])
-            }
             DispatchQueue.main.async { [weak self] in self?.onWindow(current) }
         }
     }
