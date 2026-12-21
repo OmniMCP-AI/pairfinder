@@ -10,9 +10,12 @@ final class PaneServicesTests: XCTestCase {
         _ = NSApplication.shared
         let files = ["/Selection/First draft #é.txt", "/Selection/Approved.txt"]
         let paths = files.map { URL(fileURLWithPath: $0) }
-        let rows = (paths + [URL(fileURLWithPath: "/Selection/Unselected.txt")]).map {
-            ListingRow(id: $0.path, path: Data($0.path.utf8), directory: false,
-                       name: $0.lastPathComponent, rawName: Data($0.lastPathComponent.utf8))
+        let items = paths.map { ($0, ListingRow.Kind.file) } + [
+            (URL(fileURLWithPath: "/Selection/Named pipe"), .unsupported)
+        ]
+        let rows = items.map { url, kind in
+            ListingRow(id: url.path, path: Data(url.path.utf8), kind: kind,
+                       name: url.lastPathComponent, rawName: Data(url.lastPathComponent.utf8))
         }
         let pane = PaneTable(label: "File pane", rows: rows, order: 0, selection: [],
                              rowHeight: 20, wantsFocus: false,
@@ -45,6 +48,12 @@ final class PaneServicesTests: XCTestCase {
         XCTAssertEqual(pasteboard.propertyList(forType: legacy) as? [String], files)
         XCTAssertNil(firstResponder.validRequestor(forSendType: .fileURL, returnType: .string))
         XCTAssertNil(firstResponder.validRequestor(forSendType: .string, returnType: nil))
+
+        table.selectRowIndexes(IndexSet([0, 2]), byExtendingSelection: false)
+        XCTAssertNil(firstResponder.validRequestor(forSendType: .fileURL, returnType: nil))
+        XCTAssertNil(firstResponder.validRequestor(forSendType: legacy, returnType: nil))
+        XCTAssertEqual(urlsRequestor.writeSelection?(to: pasteboard, types: [.fileURL]), false)
+        table.selectRowIndexes(IndexSet(integersIn: 0..<2), byExtendingSelection: false)
 
         window.pretendsToBeKey = false
         XCTAssertNil(firstResponder.validRequestor(forSendType: .fileURL, returnType: nil))

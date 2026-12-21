@@ -58,23 +58,25 @@ fn list_native(path: &OsStr) -> io::Result<()> {
         let entry = entry?;
         let path = entry.path();
         // Use the type reported by directory enumeration when available. Only
-        // symlinks need a separate lookup to decide whether they can be opened as folders.
-        let directory = entry.file_type().and_then(|kind| {
+        // symlinks need a separate lookup to classify their targets.
+        let kind = entry.file_type().and_then(|kind| {
             if kind.is_symlink() {
-                std::fs::metadata(&path).map(|target| target.is_dir())
+                std::fs::metadata(&path).map(|target| target.file_type())
             } else {
-                Ok(kind.is_dir())
+                Ok(kind)
             }
         });
-        let directory = match directory {
-            Ok(directory) => directory,
+        let marker = match kind {
+            Ok(kind) if kind.is_dir() => b'd',
+            Ok(kind) if kind.is_file() => b'f',
+            Ok(_) => b'u',
             Err(error) => {
                 metadata_failures += 1;
                 first_failure.get_or_insert_with(|| (path.clone(), error));
-                false
+                b'u'
             }
         };
-        out.write_all(if directory { b"d" } else { b"f" })?;
+        out.write_all(&[marker])?;
         out.write_all(path.as_os_str().as_bytes())?;
         out.write_all(&[0])?;
         count += 1;

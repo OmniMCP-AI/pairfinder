@@ -39,8 +39,10 @@ struct PaneTable: NSViewRepresentable {
         table.doubleAction = #selector(Coordinator.openClickedRow(_:))
         table.onFocus = { [weak coordinator] in coordinator?.view.onFocus() }
         table.selectedFileURLs = { [weak coordinator, weak table] in
-            guard let table else { return [] }
-            return coordinator?.selectedItems(in: table).map(\.fileURL) ?? []
+            guard let coordinator, let table else { return [] }
+            let selected = coordinator.selectedItems(in: table)
+            guard selected.allSatisfy(\.supportsFileHandoff) else { return [] }
+            return selected.map(\.fileURL)
         }
         table.menuForEvent = { [weak coordinator, weak table] event in
             guard let table else { return nil }
