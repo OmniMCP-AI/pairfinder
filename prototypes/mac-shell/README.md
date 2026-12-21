@@ -889,7 +889,8 @@ folder-open request, use `open -a /path/to/PairFinder.app /path/to/folder` or
 pass two folders to compare. PairFinder accepts local folder URLs through the
 macOS open event.
 
-Choose **SSH…**, enter an existing OpenSSH host alias and choose **Connect**.
+Choose **File → Browse SSH…** or **SSH…** in the toolbar. Enter an existing
+OpenSSH host alias and choose **Connect**.
 The browser starts in the remote login directory. Select a folder to open it, or
 use **Up** and **Refresh**. OpenSSH uses the configured account, identity, agent
 and known-hosts files. The host key must already be trusted and authentication
@@ -947,6 +948,19 @@ The upload and download round trip passed against an isolated loopback OpenSSH
 server with temporary keys and a pretrusted host identity. It checked that
 confirming a preview was required before writing the destination, then
 verified matching bytes in both directions.
+
+The packaged app on macOS 27.2.1 (26B131) verified **File → Browse SSH…** at a
+900-point window width. The native browser showed the configured alias, listed
+its remote login folder and a nested folder, and offered **Up** and **Refresh**.
+Its file and folder pickers started in the active local pane. Both directions
+showed the exact paths for review before copying byte-identical files. A second
+download skipped the occupied destination. During a throttled download,
+**Cancel Download** closed the connection after 32 KiB had staged and removed
+the local stage without publishing a file. The remote source retained its
+bytes. **Disconnect** returned to the alias field. Separate connections with
+an unauthorized identity and a mismatched host key showed their respective
+errors. The fixture passed a temporary client configuration to OpenSSH and
+retained strict host checking.
 
 Choose **Google Drive…** to browse an existing rclone remote. Set up each
 account separately in rclone with the Google Drive read-only scope. Use

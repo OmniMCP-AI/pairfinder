@@ -379,6 +379,7 @@ struct MacShellSpike: App {
         .commands {
             ScheduledReviewCommands(model: schedule)
             WikiTopicCommands()
+            SSHBrowserCommands()
         }
         Window("Wiki Topic", id: "wiki-topic") { WikiTopicView(schedule: schedule) }
             .handlesExternalEvents(matching: [])
@@ -403,6 +404,28 @@ struct MacShellSpike: App {
             if let request { DiskUsageWindow(request: request).environmentObject(space) }
         }
         .handlesExternalEvents(matching: [])
+    }
+}
+
+private struct SSHBrowserPresentationKey: FocusedValueKey {
+    typealias Value = Binding<Bool>
+}
+
+private extension FocusedValues {
+    var sshBrowserPresentation: Binding<Bool>? {
+        get { self[SSHBrowserPresentationKey.self] }
+        set { self[SSHBrowserPresentationKey.self] = newValue }
+    }
+}
+
+private struct SSHBrowserCommands: Commands {
+    @FocusedBinding(\.sshBrowserPresentation) private var isPresented
+
+    var body: some Commands {
+        CommandGroup(after: .newItem) {
+            Button("Browse SSH…") { isPresented = true }
+                .disabled(isPresented != false)
+        }
     }
 }
 
@@ -770,6 +793,7 @@ private struct ShellView: View {
                 imageOverlay: imageOverlay
             )
         }
+        .focusedSceneValue(\.sshBrowserPresentation, $sshBrowserOpen)
         .sheet(isPresented: $sshBrowserOpen) {
             SSHBrowserSheet(localFolder: activeModel.navigation.rawPath, recoveryFolder: recoveryFolder) {
                 left.reload()
