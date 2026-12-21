@@ -87,6 +87,29 @@ The searches cover selected U.S. federal wordmark fields. The formal review
 still needs to consider the complete names, artwork, relevant unregistered
 uses and intended markets. [USPTO clearance guidance](https://www.uspto.gov/trademarks/search/comprehensive-clearance-search-similar-trademarks)
 
+### Public app catalog screen
+
+On 2026-12-21, Apple's public Search API returned no title using PairFinder,
+Pair Finder, or Pair-Finder in the returned U.S. and U.K. results. The queries
+used each spelling with `desktopSoftware` and `software`, with a limit of 100
+results per query. The Mac queries returned 5, 32 and 36 results in the U.S.
+and 2, 32 and 36 in the U.K., respectively. The Mac control query for
+Commander One returned its published file manager listing in both stores.
+Availability in App Store Connect, App Review, and trademark clearance
+remain separate release checks.
+[Apple Search API](https://performance-partners.apple.com/search-api)
+· [Commander One in the U.S.](https://apps.apple.com/us/app/commander-one-file-manager/id1035236694?mt=12)
+· [Commander One in the U.K.](https://apps.apple.com/gb/app/commander-one-file-manager/id1035236694?mt=12)
+· [App Store Connect name rules](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-a-new-app)
+
+Google Play has two relevant public listings. Simplified Media LLC uses the
+exact name **PairFinder** for a copper cable reference and DSL toolkit. The
+Crystal Mobi uses **Pair Finder** in the title of its Bluetooth scanner.
+Both listings belong in the review of existing software names, alongside
+Path Finder in the desktop file-manager market.
+[PairFinder by Simplified Media](https://play.google.com/store/apps/details?id=net.simplifiedmedia.pairfinder)
+· [Bluetooth scanner Pair Finder](https://play.google.com/store/apps/details?id=com.tcm.Bluetoothpair.bluetoothfinder.connector)
+
 ### Branding guardrails
 
 1. Use original two-pane artwork. Avoid the Finder face, a face-derived “F,” and Finder-like colors
