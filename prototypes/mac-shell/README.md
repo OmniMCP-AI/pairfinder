@@ -1299,13 +1299,16 @@ for one accessible browser, finds the first visible filename, moves the native
 scrollbar and confirms a different visible filename. It then waits for the
 native table to expose all 100,000 rows. These are Accessibility observations
 with a 5 ms polling interval. The script removes its processes, temporary
-Launch Services registration and files when it exits.
+Launch Services registration, fixture preferences and files when it exits.
+The benchmark bundle uses a unique identifier with Finder Services and URL
+scheme registrations removed.
 
 On 2026-12-21, commit `135562e4ebd20bafba3e69c8222608527aca1e51` was
 measured on an Apple M4 Mac mini with 24 GiB RAM, macOS 27.2.1 (26B131),
 Swift 6.4, Rust 1.98.0 and an internal APFS SSD. The fixture was newly
 created and cache-warm. No caches were cleared. The release build finished
-with a Rust debug-info stripping warning.
+with a Rust debug-info stripping warning. The measurements below used the
+standard bundle identifier before the benchmark bundle was isolated.
 
 | Trial | First accessible window | First visible file | Scroll confirmed | All 100,000 rows |
 | --- | ---: | ---: | ---: | ---: |
