@@ -22,6 +22,7 @@ extension ListingRow {
 private struct RecoveryRequest: Identifiable {
     let id = UUID()
     let selectedItems: [Data]
+    let paneDirectory: Data
 }
 
 final class PaneModel: ObservableObject {
@@ -571,7 +572,9 @@ private struct ShellView: View {
             }
             .help("Review probable revisions in the active local folder")
             Button("Recovery") {
-                recoveryRequest = RecoveryRequest(selectedItems: activeModel.selectedItems.map(\.path))
+                let model = activeModel
+                recoveryRequest = RecoveryRequest(selectedItems: model.selectedItems.map(\.path),
+                                                  paneDirectory: model.navigation.rawPath)
             }
             Menu("New") {
                 Button("New File…") {
@@ -758,7 +761,7 @@ private struct ShellView: View {
             }
         }
         .sheet(item: $recoveryRequest) { request in
-            RecoverySheet(selectedItems: request.selectedItems, root: $recoveryFolder) {
+            RecoverySheet(selectedItems: request.selectedItems, paneDirectory: request.paneDirectory, root: $recoveryFolder) {
                 left.reload()
                 right.reload()
                 space.sample()
