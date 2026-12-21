@@ -3,13 +3,17 @@ set -euo pipefail
 
 configuration=debug
 cargo_profile=dev
-if [[ ${1:-} == "--release" ]]; then
-    configuration=release
-    cargo_profile=release
+with_drive_create=false
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --release) configuration=release; cargo_profile=release ;;
+        --with-drive-create) with_drive_create=true ;;
+        *) break ;;
+    esac
     shift
-fi
+done
 if [[ $# -ne 1 ]]; then
-    printf 'Usage: bash %s [--release] EXISTING_DESTINATION_DIRECTORY\n' "$0" >&2
+    printf 'Usage: bash %s [--release] [--with-drive-create] EXISTING_DESTINATION_DIRECTORY\n' "$0" >&2
     exit 2
 fi
 
@@ -21,12 +25,27 @@ if [[ -e "$app" || -L "$app" ]]; then
     printf 'An entry already exists at %s\n' "$app" >&2
     exit 1
 fi
+if "$with_drive_create" && ! command -v go >/dev/null; then
+    printf 'Go 1.26 or later is required to build with --with-drive-create.\n' >&2
+    exit 1
+fi
 
 scratch="$(mktemp -d "$destination/.pairfinder-build.XXXXXX")"
 trap 'find "$scratch" -depth -delete' EXIT
 contents="$scratch/Contents"
 notices="$shell_root/CARGO-THIRD-PARTY-NOTICES.txt"
 mkdir -p "$contents/MacOS" "$contents/Resources/Helpers"
+
+if "$with_drive_create"; then
+    (
+        cd "$project_root/connectors/drive-create"
+        export GOTOOLCHAIN=local GOWORK=off GOFLAGS='' CGO_ENABLED=0 GOOS=darwin
+        GOARCH="$(go env GOHOSTARCH)"
+        export GOARCH
+        go build -mod=readonly -o "$contents/Resources/Helpers/pairfinder-drive-create" .
+    )
+    test -x "$contents/Resources/Helpers/pairfinder-drive-create"
+fi
 
 icon_source="$project_root/assets/brand/pairfinder-icon-v2-dark-1024.png"
 iconset="$scratch/PairFinder.iconset"

@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
@@ -132,6 +133,7 @@ esac
         command
             .args(args)
             .env("PAIRFINDER_RCLONE", self.0.path().join("rclone"))
+            .env_remove("PAIRFINDER_DRIVE_CREATE")
             .env("MOCK_MODE", mode);
         command
     }
@@ -523,21 +525,96 @@ fn rejects_local_source_and_unreviewed_relay() {
     let fixture = Fixture::new();
     let file = fixture.0.path().canonicalize().unwrap().join("report.txt");
     fs::write(&file, b"hello").unwrap();
-    let (_, response) = fixture.run(
-        &[
-            "relay-review",
-            "Team Work",
-            "Reports",
-            "reports-id",
-            file.to_str().unwrap(),
-            "0123456789abcdef0123456789abcdef",
-        ],
-        "",
-    );
+    let output = fixture
+        .command(
+            &[
+                "relay-review",
+                "Team Work",
+                "Reports",
+                "reports-id",
+                file.to_str().unwrap(),
+                "0123456789abcdef0123456789abcdef",
+            ],
+            "",
+        )
+        .env("PAIRFINDER_DRIVE_CREATE", "/usr/bin/true")
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(response["error"]
         .as_str()
         .unwrap()
         .contains("mounted SMB share"));
     assert!(response["copyName"].is_null());
     assert_eq!(fs::read(file).unwrap(), b"hello");
+}
+
+#[test]
+fn drive_relay_requires_a_create_only_review_and_an_executable_helper() {
+    let fixture = Fixture::new();
+    let bundle_helpers = fixture.0.path();
+    let adapter = bundle_helpers.join("pairfinder-cloud");
+    fs::copy(env!("CARGO_BIN_EXE_pairfinder-cloud"), &adapter).unwrap();
+    let source = bundle_helpers.join("report.txt");
+    fs::write(&source, b"hello").unwrap();
+    let common = [
+        "Team Work",
+        "Reports",
+        "reports-id",
+        source.to_str().unwrap(),
+        "0123456789abcdef0123456789abcdef",
+    ];
+    let run = |operation: &str, extra: &[&str], override_path: Option<&Path>| -> Value {
+        let mut command = Command::new(&adapter);
+        command
+            .arg(operation)
+            .args(common)
+            .args(extra)
+            .env("PAIRFINDER_RCLONE", bundle_helpers.join("rclone"))
+            .env_remove("PAIRFINDER_DRIVE_CREATE");
+        if let Some(path) = override_path {
+            command.env("PAIRFINDER_DRIVE_CREATE", path);
+        }
+        serde_json::from_slice(&command.output().unwrap().stdout).unwrap()
+    };
+
+    let review = || run("relay-review", &[], None);
+    assert!(review()["error"]
+        .as_str()
+        .unwrap()
+        .contains("upload helper"));
+    let sibling = bundle_helpers.join("pairfinder-drive-create");
+    fs::write(&sibling, "#!/bin/sh\nexit 1\n").unwrap();
+    assert!(review()["error"]
+        .as_str()
+        .unwrap()
+        .contains("upload helper"));
+    fs::set_permissions(&sibling, fs::Permissions::from_mode(0o700)).unwrap();
+    // Discovery passes the helper check and reaches the real local-source rejection.
+    assert!(review()["error"]
+        .as_str()
+        .unwrap()
+        .contains("mounted SMB share"));
+    let invalid = run(
+        "relay-review",
+        &[],
+        Some(Path::new("./pairfinder-drive-create")),
+    );
+    assert!(invalid["error"].as_str().unwrap().contains("upload helper"));
+    let override_path = bundle_helpers.join("custom-drive-create");
+    fs::rename(&sibling, &override_path).unwrap();
+    let explicit = run("relay-review", &[], Some(&override_path));
+    assert!(explicit["error"]
+        .as_str()
+        .unwrap()
+        .contains("mounted SMB share"));
+
+    let upload_args = [DIGEST, "5", "--create-only"];
+    let missing = run("relay-upload", &upload_args, None);
+    assert!(missing["error"].as_str().unwrap().contains("upload helper"));
+    let legacy = run("relay-upload", &upload_args[..2], Some(&override_path));
+    assert!(legacy["error"]
+        .as_str()
+        .unwrap()
+        .contains("Review the SMB file again"));
 }

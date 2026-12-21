@@ -193,7 +193,13 @@ impl Bridge {
             .ok_or("rclone was not found. Configure an installed rclone to browse Google Drive.")?;
         Ok(Self {
             executable,
-            create_helper: env::var_os("PAIRFINDER_DRIVE_CREATE").map(PathBuf::from),
+            create_helper: env::var_os("PAIRFINDER_DRIVE_CREATE")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    env::current_exe()
+                        .ok()
+                        .map(|path| path.with_file_name("pairfinder-drive-create"))
+                }),
             #[cfg(test)]
             source_fixture: None,
             terminate: signal(SignalKind::terminate())
@@ -280,12 +286,12 @@ impl Bridge {
                 )
                 .await
             }
-            (Some("relay-upload"), [id, source, nonce, identity, size, reviewed @ ..])
-                if reviewed.is_empty() || reviewed == ["--create-only"] =>
+            (Some("relay-upload"), [_, _, _, _, _]) => {
+                Err("Review the SMB file again to approve a create-only Google Drive copy.")
+            }
+            (Some("relay-upload"), [id, source, nonce, identity, size, reviewed])
+                if reviewed == "--create-only" =>
             {
-                if !reviewed.is_empty() && self.relay_create_helper()?.is_none() {
-                    return Err(relay::CREATE_HELPER_UNAVAILABLE);
-                }
                 let size = relay_arg(size)?
                     .parse()
                     .map_err(|_| "Review the SMB file again.")?;
