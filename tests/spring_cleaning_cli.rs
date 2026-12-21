@@ -348,7 +348,7 @@ impl NativeReview {
             .args(flags)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
@@ -659,6 +659,110 @@ fn applies_only_selected_steps_and_undoes_from_a_new_process() {
         b"proposal"
     );
     assert!(!root.join("Acme").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn excludes_a_locked_source_from_the_moves_that_can_be_approved() {
+    use std::os::fd::AsRawFd;
+
+    struct LockedFile(fs::File);
+    impl Drop for LockedFile {
+        fn drop(&mut self) {
+            unsafe { libc::fchflags(self.0.as_raw_fd(), 0) };
+        }
+    }
+
+    let (_fixture, root, journal) = approval_fixture();
+    let proposal = root.join("Acme proposal.docx");
+    let locked = LockedFile(fs::File::open(&proposal).unwrap());
+    assert_eq!(
+        unsafe { libc::fchflags(locked.0.as_raw_fd(), libc::UF_IMMUTABLE) },
+        0,
+        "{}",
+        std::io::Error::last_os_error()
+    );
+
+    let mut review = NativeReview::open(&root, &journal);
+    let plan = &review.preview["plan"];
+    let source = serde_json::json!(["Acme proposal.docx"]);
+    assert!(review.moves().iter().all(|step| step["source"] != source));
+    assert!(plan["skipped"].as_array().unwrap().iter().any(|step| {
+        step["source"] == source && step["reason"].as_str().unwrap().contains("locked")
+    }));
+    drop(review.child.stdin.take());
+    assert!(review.child.wait().unwrap().success());
+    assert_eq!(fs::read(&proposal).unwrap(), b"proposal");
+    assert!(!root.join("Acme").exists());
+    assert!(!journal.exists());
+}
+
+#[test]
+fn skips_a_move_when_its_destination_loses_write_permission() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Elevated users can write through this directory mode.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+
+    let (_fixture, root, journal) = approval_fixture();
+    let destination = root.join("Acme");
+    fs::create_dir(&destination).unwrap();
+    let mut review = NativeReview::open(&root, &journal);
+    let id = review
+        .moves()
+        .iter()
+        .find(|step| step["source"] == serde_json::json!(["Acme proposal.docx"]))
+        .unwrap()["id"]
+        .clone();
+
+    let permissions = fs::metadata(&destination).unwrap().permissions();
+    fs::set_permissions(&destination, fs::Permissions::from_mode(0o555)).unwrap();
+    review.approval(vec![id]);
+    let result = review.result();
+    fs::set_permissions(&destination, permissions).unwrap();
+
+    assert_eq!(result["steps"][0]["status"], "skipped");
+    assert!(result["steps"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Permission denied"));
+    assert_eq!(
+        fs::read(root.join("Acme proposal.docx")).unwrap(),
+        b"proposal"
+    );
+    assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+}
+
+#[test]
+fn approved_changes_require_a_private_recovery_journal() {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_fixture, root, journal) = approval_fixture();
+    let mut review = NativeReview::open(&root, &journal);
+    let selected = review.moves()[0]["id"].clone();
+    fs::create_dir(&journal).unwrap();
+    fs::set_permissions(&journal, fs::Permissions::from_mode(0o755)).unwrap();
+    review.approval(vec![selected]);
+    let mut error = String::new();
+    review
+        .child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut error)
+        .unwrap();
+    assert!(!review.child.wait().unwrap().success());
+    assert!(error.contains("recovery directory must be owned by the user and private"));
+    assert_eq!(fs::read_dir(journal).unwrap().count(), 0);
+    assert!(!root.join("Acme").exists());
+    assert_eq!(fs::read(root.join("Acme signed.pdf")).unwrap(), b"signed");
+    assert_eq!(
+        fs::read(root.join("Acme proposal.docx")).unwrap(),
+        b"proposal"
+    );
 }
 
 #[test]
@@ -1620,6 +1724,41 @@ fn refusal_and_unreviewed_ids_leave_no_journal_or_changes() {
 }
 
 #[test]
+#[ignore = "waits for the native review's real five-minute deadline"]
+fn expires_an_unfinished_approval_without_writing_to_disk() {
+    use std::io::{Read, Write};
+    use std::time::{Duration, Instant};
+
+    let (_fixture, root, journal) = approval_fixture();
+    let started = Instant::now();
+    let mut review = NativeReview::open(&root, &journal);
+    let selected = review.moves()[0]["id"].clone();
+    // Send a valid selection but keep the pipe open past expiry, without
+    // completing the live approval that the worker requires.
+    let input = review.child.stdin.as_mut().unwrap();
+    writeln!(input, "{}", serde_json::json!({"selected": [selected]})).unwrap();
+    let status = loop {
+        if let Some(status) = review.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(started.elapsed() < Duration::from_secs(310));
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(status.success());
+    assert!(started.elapsed() >= Duration::from_secs(299));
+    let mut output = String::new();
+    review.output.read_to_string(&mut output).unwrap();
+    assert!(output.is_empty());
+    assert!(!journal.exists());
+    assert!(!root.join("Acme").exists());
+    assert_eq!(fs::read(root.join("Acme signed.pdf")).unwrap(), b"signed");
+    assert_eq!(
+        fs::read(root.join("Acme proposal.docx")).unwrap(),
+        b"proposal"
+    );
+}
+
+#[test]
 fn skips_a_changed_file_and_a_destination_folder_replaced_by_a_link() {
     let (fixture, root, journal) = approval_fixture();
     let outside = fixture.path().join("outside");
@@ -1663,6 +1802,39 @@ fn skips_a_changed_file_and_a_destination_folder_replaced_by_a_link() {
         b"later edit"
     );
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
+fn an_approved_move_requires_the_same_review_root() {
+    let (fixture, root, journal) = approval_fixture();
+    let mut review = NativeReview::open(&root, &journal);
+    let selected = review
+        .moves()
+        .iter()
+        .find(|step| step["source"] == serde_json::json!(["Acme proposal.docx"]))
+        .unwrap()["id"]
+        .clone();
+
+    let original = fixture.path().join("original handoff");
+    fs::rename(&root, &original).unwrap();
+    fs::create_dir(&root).unwrap();
+    let proposal = "Acme proposal.docx";
+    fs::write(root.join(proposal), b"new proposal").unwrap();
+    review.approval(vec![selected]);
+    let result = review.result();
+
+    let moved = result["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["action"]["move"].is_object())
+        .unwrap();
+    assert_eq!(moved["status"], "skipped");
+    assert_eq!(moved["message"], "An item or folder changed after review.");
+    assert_eq!(fs::read(original.join(proposal)).unwrap(), b"proposal");
+    assert_eq!(fs::read(root.join(proposal)).unwrap(), b"new proposal");
+    assert!(!original.join("Acme").exists());
+    assert!(!root.join("Acme").exists());
 }
 
 #[test]
