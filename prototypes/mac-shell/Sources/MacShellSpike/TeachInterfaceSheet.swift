@@ -3,6 +3,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SelectionStatusInput: Identifiable {
+    static let previewLimit = 20
+
     let items: [ListingRow]
     let count: Int
     let id = UUID()
@@ -49,9 +51,17 @@ struct TeachInterfaceSheet: View {
         var definition: SelectionFieldDefinition? { SelectionFieldDefinition(kind: kind, label: label) }
     }
 
+    private struct ModelRequest: Identifiable {
+        let prompt: String
+        var id: String { prompt }
+    }
+
     @State private var request = ""
     @State private var draft: Draft?
     @State private var unsupportedRequest = false
+    @State private var modelRequest: ModelRequest?
+    @State private var modelTask: Task<Void, Never>?
+    @State private var generationError: String?
     @State private var importing = false
     @State private var exporting = false
     @State private var exportDocument: InterfaceFeatureDocument?
@@ -73,12 +83,13 @@ struct TeachInterfaceSheet: View {
                         .lineLimit(2...4)
                         .onChange(of: request) { _ in
                             draft = nil
-                            unsupportedRequest = false
+                            clearGeneration()
                         }
                     Text("Try “Show the total size of selected files.”")
                         .font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Button("Generate Preview") {
+                            clearGeneration()
                             if let kind = BrowserPreferences.suggestSelectionField(description) {
                                 preview(kind)
                             } else {
@@ -87,12 +98,17 @@ struct TeachInterfaceSheet: View {
                             }
                         }
                         .disabled(description.isEmpty)
+                        Button("Generate with Ollama…") { modelRequest = ModelRequest(prompt: description) }
+                            .disabled(description.isEmpty || modelTask != nil)
+                    }
+                    HStack {
                         Menu("Choose a Field") {
                             ForEach(SelectionFieldKind.allCases, id: \.self) { kind in
                                 Button(kind.title) { preview(kind) }
                             }
                         }
                         Button("Import Field…") {
+                            clearGeneration()
                             fileError = nil
                             importing = true
                         }
@@ -101,10 +117,17 @@ struct TeachInterfaceSheet: View {
                         }
                         .disabled(description.isEmpty)
                     }
+                    if modelTask != nil {
+                        HStack {
+                            ProgressView("Waiting for Ollama…").controlSize(.small)
+                            Button("Cancel", action: clearGeneration)
+                        }
+                    }
                     if unsupportedRequest {
-                        Text("Choose video duration or selected file size, or export your request to share another feature idea.")
+                        Text("Teach supports status fields for total video duration and total selected file size. Export your request to share another feature idea.")
                             .foregroundStyle(.secondary)
                     }
+                    if let generationError { Text(generationError).foregroundStyle(.red) }
                     if let fileError { Text(fileError).foregroundStyle(.red) }
                 }
                 if let draft {
@@ -113,7 +136,11 @@ struct TeachInterfaceSheet: View {
                         case .videoDuration:
                             Text("This field totals video durations in the active pane using your video inspection preferences. It checks up to \(SelectionVideoDuration.limit) selected rows.")
                         case .fileSize:
-                            Text("This field adds the logical sizes of selected regular files from filesystem metadata. Folders and links are skipped.")
+                            Text("This field adds the logical sizes of selected regular files. Folders and links are skipped.")
+                            if selection.count > selection.items.count {
+                                Text("The preview shows \(selection.items.count) of \(selection.count) selected rows. The enabled field checks the full selection.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                         TextField("Display name", text: Binding(get: { draft.label }, set: { self.draft?.label = $0 }))
                         SelectionStatusReadout(kind: draft.kind, label: draft.label, selection: selection, showsSampleDetails: true)
@@ -138,6 +165,13 @@ struct TeachInterfaceSheet: View {
         }
         .padding()
         .frame(width: 650, height: 480)
+        .onDisappear(perform: clearGeneration)
+        .sheet(item: $modelRequest) { request in
+            OllamaConsentSheet(title: "Send Feature Request to Ollama", prompt: request.prompt, sendTitle: "Generate Preview") { model in
+                modelRequest = nil
+                generate(request.prompt, model: model)
+            }
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json], onCompletion: importField)
         .fileExporter(isPresented: $exporting, document: exportDocument, contentType: exportDocument?.contentType ?? .plainText,
                       defaultFilename: exportDocument?.contentType == .json ? "PairFinder Status Field" : "PairFinder Feature Request") { result in
@@ -168,7 +202,40 @@ struct TeachInterfaceSheet: View {
     }
 
     private func preview(_ kind: SelectionFieldKind) {
+        clearGeneration()
         draft = Draft(kind: kind, label: preferences.selectionField(kind)?.label ?? kind.title)
+    }
+
+    private func generate(_ prompt: String, model: String) {
+        clearGeneration()
+        draft = nil
+        modelTask = Task { @MainActor in
+            do {
+                let field = try await LocalQuestionModel.selectionField(description: prompt, model: model)
+                guard !Task.isCancelled else { return }
+                modelTask = nil
+                preview(field)
+            } catch {
+                guard !Task.isCancelled else { return }
+                modelTask = nil
+                switch error {
+                case LocalQuestionModel.Failure.unsupported:
+                    unsupportedRequest = true
+                case LocalQuestionModel.Failure.invalidInput:
+                    generationError = "Use up to 1,024 bytes of text and the name of an installed local model."
+                case LocalQuestionModel.Failure.invalidReply:
+                    generationError = "Ollama did not return a valid status field. Choose a field to preview it directly."
+                default:
+                    generationError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func clearGeneration() {
+        modelTask?.cancel()
+        modelTask = nil
+        generationError = nil
         unsupportedRequest = false
     }
 
