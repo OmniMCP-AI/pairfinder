@@ -454,6 +454,67 @@ fn compares_the_reviewed_word_body_text_without_changing_the_documents() {
     assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 2);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn previews_text_changes_between_a_reviewed_word_draft_and_signed_pdf() {
+    use pdf_fixture::pdf_fixture;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let draft = root.join("Agreement v2.docx");
+    let signed = root.join("Agreement signed.PDF");
+    let before = word_body("Delivery in June");
+    let after = pdf_fixture(&["Client agreement", "Delivery in July"]);
+    fs::write(&draft, &before).unwrap();
+    fs::write(&signed, &after).unwrap();
+    let selection = reviewed_pair(root);
+    let compare = |selection: &Value| {
+        let output = Command::new(env!("CARGO_BIN_EXE_pairfinder-revisions"))
+            .arg("--compare-reviewed-body")
+            .arg(root)
+            .arg(selection.to_string())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+
+    let diff = compare(&selection);
+    assert_eq!(diff["status"], "compared");
+    assert_eq!(diff["rows"][0]["kind"], "equal");
+    assert_eq!(diff["rows"][1]["kind"], "replace");
+    assert_eq!(diff["rows"][1]["left"]["text"], "Delivery in June");
+    assert_eq!(diff["rows"][1]["right"]["text"], "Delivery in July");
+    assert_eq!(fs::read(&draft).unwrap(), before);
+    assert_eq!(fs::read(&signed).unwrap(), after);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+
+    fs::write(&signed, pdf_fixture(&["Unreviewed replacement text"])).unwrap();
+    let skipped = compare(&selection);
+    assert_eq!(skipped["status"], "skipped");
+    assert_eq!(
+        skipped["inputs"],
+        json!([{
+            "side": "right",
+            "reason": "The original changed or is unavailable. Review the folder again."
+        }])
+    );
+
+    fs::write(&signed, pdf_fixture(&["Client agreement", ""])).unwrap();
+    let partial = compare(&reviewed_pair(root));
+    assert_eq!(partial["status"], "skipped");
+    assert_eq!(partial["inputs"][0]["side"], "right");
+    assert!(partial["inputs"][0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("Some PDF pages could not be checked"));
+    assert!(partial.get("rows").is_none());
+}
+
 fn compare_selected_word_files(left: &Path, right: &Path) -> Value {
     compare_selected_files("--compare-word-files", left, right)
 }

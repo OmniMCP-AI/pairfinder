@@ -76,8 +76,12 @@ private struct RevisionReport: Decodable {
             ["txt", "md", "markdown"].contains((name as NSString).pathExtension.lowercased())
         }
 
-        var isWordDocument: Bool {
-            (name as NSString).pathExtension.lowercased() == "docx"
+        var bodyTextFormat: TextDiffRequest.BodyText? {
+            switch (name as NSString).pathExtension.lowercased() {
+            case "docx": return .word
+            case "pdf": return .includesPDF
+            default: return nil
+            }
         }
     }
 
@@ -94,7 +98,7 @@ private struct ReviewedBodyScope: Encodable {
     let rootIdentity: CleaningPreviewSource.RootIdentity
 }
 
-private struct ReviewedWordPair: Encodable {
+private struct ReviewedRevisionPair: Encodable {
     struct Document: Encodable {
         let name: String
         let size: Int64
@@ -256,7 +260,10 @@ struct DocumentRevisionsSheet: View {
                         evidenceDetails(pair, includesPDF: true)
                         if let word = group.versions.first(where: { $0.name == pair.left }),
                            let pdf = group.versions.first(where: { $0.name == pair.right }) {
-                            Button("Preview These Files…") { compare(word, pdf, rootIdentity, asText: false) }
+                            HStack {
+                                Button("Preview These Files…") { compare(word, pdf, rootIdentity, asText: false) }
+                                Button("Compare Their Text…") { compareBody(word, pdf, rootIdentity, format: .includesPDF) }
+                            }
                         }
                     }
                 }
@@ -278,8 +285,12 @@ struct DocumentRevisionsSheet: View {
                             if earlier.supportsTextDiff && file.supportsTextDiff {
                                 Button("Text Diff with Previous…") { compare(earlier, file, rootIdentity, asText: true) }
                             }
-                            if earlier.isWordDocument && file.isWordDocument {
-                                Button("Word Body Text Diff with Previous…") { compareWord(earlier, file, rootIdentity) }
+                            if let earlierFormat = earlier.bodyTextFormat, let fileFormat = file.bodyTextFormat {
+                                let format = earlierFormat == .word && fileFormat == .word
+                                    ? TextDiffRequest.BodyText.word : .includesPDF
+                                Button("\(format.title) with Previous…") {
+                                    compareBody(earlier, file, rootIdentity, format: format)
+                                }
                             }
                         }
                     }
@@ -328,17 +339,19 @@ struct DocumentRevisionsSheet: View {
         }
     }
 
-    private func compareWord(_ earlier: RevisionReport.Version, _ later: RevisionReport.Version,
-                             _ rootIdentity: CleaningPreviewSource.RootIdentity) {
+    private func compareBody(_ earlier: RevisionReport.Version, _ later: RevisionReport.Version,
+                             _ rootIdentity: CleaningPreviewSource.RootIdentity, format: TextDiffRequest.BodyText) {
         comparisonError = nil
-        let selection = ReviewedWordPair(rootIdentity: rootIdentity, left: .init(earlier), right: .init(later))
+        let selection = ReviewedRevisionPair(rootIdentity: rootIdentity, left: .init(earlier), right: .init(later))
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         do {
-            diff = TextDiffRequest(source: .wordRevisions(root: request.root, selection: try encoder.encode(selection)),
-                                   leftName: earlier.name, rightName: later.name)
+            let source = TextDiffRequest.Source.reviewedRevisions(
+                root: request.root, selection: try encoder.encode(selection), bodyText: format
+            )
+            diff = TextDiffRequest(source: source, leftName: earlier.name, rightName: later.name)
         } catch {
-            comparisonError = "Could not prepare the Word comparison. \(error.localizedDescription)"
+            comparisonError = "Could not prepare the document comparison. \(error.localizedDescription)"
         }
     }
 
