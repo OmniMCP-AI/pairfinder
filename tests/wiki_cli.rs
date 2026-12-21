@@ -412,6 +412,77 @@ fn refresh_saves_two_separate_revisions_with_handwritten_material() {
 }
 
 #[test]
+fn reviewed_refresh_rejects_a_new_source_version_outside_the_sample() {
+    let fixture = tempfile::tempdir().unwrap();
+    let vault = fixture.path().join("Vault");
+    fs::create_dir(&vault).unwrap();
+    let source = fixture.path().join("Field notes.txt");
+    let original = vault.join("Migration.md");
+    let revision = vault.join("Revision.md");
+    let initial = "The pilot starts in April.\nOriginal follow-up.\n";
+    let reviewed = "The pilot starts in April.\nFirst follow-up.\n";
+    let current = "The pilot starts in April.\nSecond follow-up.\n";
+    fs::write(&source, initial).unwrap();
+    markdown(
+        Command::new(CLI)
+            .arg("publish")
+            .arg(&vault)
+            .args(["Migration.md", "Migration"])
+            .arg(&source)
+            .output()
+            .unwrap(),
+    );
+    let original_text = format!(
+        "{}\nHandwritten note: contact the field team.\n",
+        fs::read_to_string(&original).unwrap()
+    );
+    fs::write(&original, &original_text).unwrap();
+    let preview = || {
+        markdown(
+            Command::new(CLI)
+                .arg("refresh")
+                .arg(&vault)
+                .args(["Migration.md", "Migration"])
+                .arg(&source)
+                .output()
+                .unwrap(),
+        )
+    };
+    let save = |report: &str| {
+        let digest = format!("{:x}", Sha256::digest(report.as_bytes()));
+        Command::new(CLI)
+            .args(["--expect-preview", &digest, "refresh"])
+            .arg(&vault)
+            .args(["Migration.md", "--save-as", "Revision.md", "Migration"])
+            .arg(&source)
+            .output()
+            .unwrap()
+    };
+
+    fs::write(&source, reviewed).unwrap();
+    let stale_report = preview();
+    assert!(stale_report.contains("Changed:"));
+    assert!(stale_report.contains("No changes in generated evidence."));
+    fs::write(&source, current).unwrap();
+
+    let rejected = save(&stale_report);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("preview again"));
+    assert!(!revision.exists());
+    assert_eq!(fs::read_to_string(&original).unwrap(), original_text);
+
+    let current_report = preview();
+    assert!(current_report.contains("No changes in generated evidence."));
+    assert!(!current_report.contains("Second follow-up."));
+    markdown(save(&current_report));
+    let revision_text = fs::read_to_string(&revision).unwrap();
+    assert!(revision_text.ends_with("Handwritten note: contact the field team.\n"));
+    assert!(!revision_text.contains("Second follow-up."));
+    assert_eq!(fs::read_to_string(&source).unwrap(), current);
+    assert_eq!(fs::read_to_string(&original).unwrap(), original_text);
+}
+
+#[test]
 fn refresh_surfaces_generated_section_edits_for_review_on_each_attempt() {
     let fixture = tempfile::tempdir().unwrap();
     let vault = fixture.path().join("Vault");
