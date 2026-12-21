@@ -139,3 +139,30 @@ Checked on 2026-12-21 using the selected spelling.
 
 Registrar availability and pricing require a separate check. The registry results describe package and
 domain records only.
+
+## U.S. icon comparison
+
+The current dark SVG uses two upright rounded rectangular outlines on either
+side of a cyan bar. On 2026-12-21, the USPTO search returned 40 live records for
+the two-rectangle design code in classes 009 or 042 with file-related goods
+or services containing management, browsing or organization terms.
+[PairFinder icon master](../../assets/brand/pairfinder-icon-v2-dark.svg)
+· [USPTO geometric codes](https://tmdesigncodes.uspto.gov/category/26)
+· [USPTO design search guidance](https://www.uspto.gov/trademarks/search/design-search-codes)
+
+```text
+DC:261113 AND LD:true AND IC:(009 OR 042) AND GS:(file AND (manag* OR brows* OR organiz*))
+```
+
+| Record examined | Software and design described in the filing |
+| --- | --- |
+| Saison Technology | File transmission and data management software. Eight slanted segments form a numeral 8. [USPTO 79157150](https://tmsearch.uspto.gov/search/search-results/79157150) |
+| Dream Broker | Messaging software. Two arrows trace a single blue rectangle. [USPTO 79383290](https://tmsearch.uspto.gov/search/search-results/79383290) |
+| Microsoft | Messaging and file sharing software. Overlapping shapes and circles sit behind a square with a T. [USPTO 88351249](https://tmsearch.uspto.gov/search/search-results/88351249) |
+| Atlassian | Project tracking, project management and content sharing software. Two angled shapes form an A. [USPTO 87573553](https://tmsearch.uspto.gov/search/search-results/87573553) |
+
+The four filing descriptions show different overall forms from PairFinder's
+side-by-side pane outlines. The search covers one design code and selected
+federal records. The launch review still needs a broader design and name
+comparison, including relevant unregistered uses and the intended launch
+markets. [USPTO clearance guidance](https://www.uspto.gov/trademarks/search/comprehensive-clearance-search-similar-trademarks)

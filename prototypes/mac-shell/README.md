@@ -250,6 +250,19 @@ verified its bytes, validated the plist and verified a strict ad hoc signature
 on the assembled test app. The local Rust 1.98 install also reported a debug
 stripping warning and lacked the two matching compiler-builtins notice files.
 
+A hosted macOS 15.8.3 Apple Silicon run repeated the experiment at `753f74c`
+with Xcode 16.4, Swift 6.1.2 and Rust 1.100.1 with matching `rust-src`. The
+linked Swift executable again used the public object and listed no static
+archive members. The signed test bundle had all 18 default helpers. Byte
+comparisons passed for all eight Rust toolchain notices, the locked Cargo
+notice file, PairFinder's license and the pinned LLVM notice. The run logged
+a SHA-256 inventory of the assembled bundle. Native checks verified a plain
+launch, one browser at the exact 100,000-entry folder on cold open, and the
+exact browser and comparison destinations on warm opens. The runner removed
+the bundle, owned processes and registrations, temporary preferences and the
+`rust-src` component installed for this run.
+[Hosted bundle and launch receipt](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50875339498/job/157032686521)
+
 The source carries Apache-2.0 with the LLVM exception. The default packager
 still uses its stock Swift link. Issue 2 tracks review of the actual release
 bundle, its notices, and the applicable Apple terms.
