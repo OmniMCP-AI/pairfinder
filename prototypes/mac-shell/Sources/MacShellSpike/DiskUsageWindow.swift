@@ -303,9 +303,15 @@ struct DiskUsageWindow: View {
     @EnvironmentObject private var space: SpaceModel
     @State private var showList = false
     @State private var selection: DiskUsageEntry?
-    @State private var growthReview: SpringCleaningRequest?
-    @State private var growthEvidence: CleanupFolderGrowth?
+    @State private var growthReview: GrowthReview?
     @State private var reviewWorker = ListingWorker()
+
+    private struct GrowthReview: Identifiable {
+        let request: SpringCleaningRequest
+        let evidence: CleanupFolderGrowth
+
+        var id: UUID { request.id }
+    }
 
     init(request: DiskUsageRequest) {
         _model = StateObject(wrappedValue: DiskUsageModel(root: request.root))
@@ -431,9 +437,9 @@ struct DiskUsageWindow: View {
         .frame(minWidth: 620, minHeight: 430)
         .onAppear(perform: model.startIfNeeded)
         .onDisappear(perform: model.close)
-        .sheet(item: $growthReview) { request in
-            SpringCleaningSheet(request: request, worker: reviewWorker, space: space,
-                                folderGrowth: growthEvidence, onChange: { space.sample() })
+        .sheet(item: $growthReview) { review in
+            SpringCleaningSheet(request: review.request, worker: reviewWorker, space: space,
+                                folderGrowth: review.evidence, onChange: { space.sample() })
         }
     }
 
@@ -467,9 +473,9 @@ struct DiskUsageWindow: View {
                         subtreeChanges(change.subtrees)
                         if case .increased = change.allocated, !model.isScanning, let identity = model.localIdentity {
                             Button("Review Folder Growth…") {
-                                growthEvidence = CleanupFolderGrowth(change: change, device: identity.device,
-                                                                     inode: identity.inode, revision: model.frame.historyRevision)
-                                growthReview = SpringCleaningRequest(root: model.root)
+                                let evidence = CleanupFolderGrowth(change: change, device: identity.device,
+                                                                   inode: identity.inode, revision: model.frame.historyRevision)
+                                growthReview = GrowthReview(request: SpringCleaningRequest(root: model.root), evidence: evidence)
                             }
                             .help("Preview which files may be worth keeping or archiving. This uses the same folder as the disk usage scan.")
                         }
