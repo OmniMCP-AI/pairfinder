@@ -38,6 +38,10 @@ struct PaneTable: NSViewRepresentable {
         table.target = coordinator
         table.doubleAction = #selector(Coordinator.openClickedRow(_:))
         table.onFocus = { [weak coordinator] in coordinator?.view.onFocus() }
+        table.selectedFileURLs = { [weak coordinator, weak table] in
+            guard let table else { return [] }
+            return coordinator?.selectedItems(in: table).map(\.fileURL) ?? []
+        }
         table.menuForEvent = { [weak coordinator, weak table] event in
             guard let table else { return nil }
             return coordinator?.menu(for: event, in: table)
@@ -112,7 +116,11 @@ struct PaneTable: NSViewRepresentable {
         }
 
         private func selectedIDs(in table: NSTableView) -> Set<Item.ID> {
-            Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
+            Set(selectedItems(in: table).map(\.id))
+        }
+
+        func selectedItems(in table: NSTableView) -> [Item] {
+            table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -199,9 +207,55 @@ struct PaneTable: NSViewRepresentable {
         }
     }
 
-    final class FileTable: NSTableView {
+    final class FileTable: NSTableView, @preconcurrency NSServicesMenuRequestor {
+        private static let filenames = NSPasteboard.PasteboardType("NSFilenamesPboardType")
         var onFocus: (() -> Void)?
         var menuForEvent: ((NSEvent) -> NSMenu?)?
+        var selectedFileURLs: () -> [URL] = { [] }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                NSApp.registerServicesMenuSendTypes([.fileURL, Self.filenames], returnTypes: [])
+            }
+        }
+
+        override func validRequestor(
+            forSendType sendType: NSPasteboard.PasteboardType?, returnType: NSPasteboard.PasteboardType?
+        ) -> Any? {
+            if returnType?.rawValue.isEmpty ?? true, let sendType {
+                if sendType == .fileURL {
+                    let urls = focusedFileURLs
+                    if !urls.isEmpty, urls.allSatisfy({ FinderTransfer.path(for: $0) != nil }) { return self }
+                } else if sendType == Self.filenames, legacyNames(for: focusedFileURLs) != nil {
+                    return self
+                }
+            }
+            return super.validRequestor(forSendType: sendType, returnType: returnType)
+        }
+
+        func writeSelection(to pasteboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+            let urls = focusedFileURLs
+            if types.contains(.fileURL), FinderTransfer.write(urls, to: pasteboard) { return true }
+            guard types.contains(Self.filenames), let names = legacyNames(for: urls) else { return false }
+            pasteboard.clearContents()
+            pasteboard.declareTypes([Self.filenames], owner: nil)
+            return pasteboard.setPropertyList(names, forType: Self.filenames)
+        }
+
+        private var focusedFileURLs: [URL] {
+            guard let window, window.isKeyWindow, window.attachedSheet == nil,
+                  window.firstResponder === self else { return [] }
+            return selectedFileURLs()
+        }
+
+        private func legacyNames(for urls: [URL]) -> [String]? {
+            guard !urls.isEmpty else { return nil }
+            let names = urls.compactMap { url in
+                FinderTransfer.path(for: url).flatMap { String(data: $0, encoding: .utf8) }
+            }
+            return names.count == urls.count ? names : nil
+        }
 
         override func becomeFirstResponder() -> Bool {
             guard super.becomeFirstResponder() else { return false }
