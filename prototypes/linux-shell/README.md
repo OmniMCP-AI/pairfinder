@@ -20,17 +20,20 @@ Both panes start in your home directory. Pass `--left` and `--right` with absolu
 
 ## Open folders from the desktop
 
-After building the Rust helpers, register PairFinder for your user account. The
-desktop entry points to this checkout and the built helpers. Keep both in place
-or remove the entry and register it again after moving either location.
+After building the Rust helpers, install `desktop-file-utils` and register
+PairFinder for your user account. The installer refreshes the desktop MIME
+cache so GIO can discover PairFinder as a folder handler. The desktop entry
+points to this checkout and the built helpers. Keep both in place or remove the
+entry and register it again after moving either location.
 
 ```sh
 /usr/bin/python3 prototypes/linux-shell/install-desktop.py --core-dir target/debug
 ```
 
-Choose **PairFinder** in the application launcher or the desktop's **Open With**
-menu. One selected local folder opens in the left pane. Two folders open in the
-order supplied by the desktop. PairFinder also accepts absolute folder paths or
+Choose **PairFinder** in the application launcher or in **Open With** on
+desktops that offer that menu for folders. One selected local folder opens in
+the left pane. Two folders open in the order supplied by the desktop.
+PairFinder also accepts absolute folder paths or
 local `file:` URLs after `--` on its command line. [Desktop Entry Specification](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html)
 
 Registration does not edit your MIME defaults. On desktops that support
@@ -45,7 +48,8 @@ xdg-mime default ai.omnimcp.PairFinder.desktop inode/directory
 
 To restore the previous handler, run `xdg-mime default` with the recorded ID and
 `inode/directory`. To unregister PairFinder, remove the desktop entry printed by
-the installer. [Default application rules](https://specifications.freedesktop.org/mime-apps/latest/default.html)
+the installer and run `update-desktop-database "${XDG_DATA_HOME:-$HOME/.local/share}/applications"`.
+[Default application rules](https://specifications.freedesktop.org/mime-apps/latest/default.html)
 
 ## Safe Delete and Recovery
 
@@ -74,6 +78,24 @@ Use a disposable fixture with separate left, right and drop folders, a nested di
 | Safe Delete a second file and create another file at its old location. | Restore reports the conflict and preserves both sets of contents. |
 
 Close the test windows and remove the disposable files and volume. Run the repository's listing and Recovery tests to check the shared core.
+
+### Installed folder handler in CI
+
+The Ubuntu 24.04 CI job launches PairFinder from the registered GIO folder
+association in an isolated D-Bus session under Xvfb. AT-SPI reads both pane
+paths and the fixture filenames from the GTK window after one-folder and
+two-folder launches. The check also verifies that registration preserves the
+session's existing folder default. This covers the GIO handoff to PairFinder.
+The Xfce results below cover file-manager interaction, drag-out and volume handling.
+
+To repeat the CI check on Ubuntu, install `at-spi2-core`, `dbus-daemon`,
+`desktop-file-utils`, `gir1.2-atspi-2.0`, `gir1.2-gtk-4.0`,
+`libglib2.0-bin`, `python3-gi`, `xauth` and `xvfb`. Build the Rust helpers
+as shown above and run the desktop check.
+
+```sh
+sh prototypes/linux-shell/check-desktop.sh target/debug
+```
 
 ### Observed results
 
