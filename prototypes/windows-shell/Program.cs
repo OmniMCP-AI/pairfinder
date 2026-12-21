@@ -262,12 +262,33 @@ internal sealed class FolderPane : GroupBox
         }
     }
 
-    private void ShowInExplorer()
+    private async void ShowInExplorer()
     {
-        if (Selection is { } item)
-            DesktopActions.Reveal(Path.Combine(CurrentFolder, item.Name));
-        else
-            DesktopActions.Open(CurrentFolder);
+        var item = Selection;
+        string? folder = location;
+        try
+        {
+            if (item is null)
+            {
+                DesktopActions.Open(CurrentFolder);
+                return;
+            }
+
+            string path = Path.Combine(CurrentFolder, item.Name);
+            nint owner = FindForm()?.Handle ?? 0;
+            report(string.Empty);
+            bool selected = await ExplorerReveal.ShowAsync(path, owner);
+            if (IsCurrentSelection())
+                report(selected ? $"Selected {item.Name} in Explorer." :
+                    $"Explorer could not confirm selection of {item.Name}.");
+        }
+        catch (Exception error) when (IsActionError(error))
+        {
+            if (IsCurrentSelection())
+                report(error.Message);
+        }
+
+        bool IsCurrentSelection() => !IsDisposed && location == folder && ReferenceEquals(Selection, item);
     }
 
     private void CopyToOtherPane()

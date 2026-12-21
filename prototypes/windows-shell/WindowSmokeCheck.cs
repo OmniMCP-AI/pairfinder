@@ -17,7 +17,7 @@ internal static class WindowSmokeCheck
         var recovery = new RecoveryStore(Path.Combine(fixture, "Recovery"));
         using var window = new BrowserWindow(desktop, recovery);
         Exception? failure = null;
-        window.Shown += (_, _) =>
+        window.Shown += async (_, _) =>
         {
             try
             {
@@ -27,7 +27,7 @@ internal static class WindowSmokeCheck
                         Open(window, fixture);
                         break;
                     case "explorer":
-                        Reveal(window, fixture);
+                        await Reveal(window, fixture);
                         break;
                     case "exercise":
                         Exercise(window, fixture);
@@ -88,13 +88,18 @@ internal static class WindowSmokeCheck
         Console.WriteLine($"Windows launched the default Open handler, process {arguments[0]}, for {arguments[1]}.");
     }
 
-    private static void Reveal(BrowserWindow window, string fixture)
+    private static async Task Reveal(BrowserWindow window, string fixture)
     {
         var (entries, source) = SelectAssociatedFile(window, fixture);
+        window.Activate();
         Key(entries, Keys.E, controlPressed: true);
         var status = Find<StatusStrip>(window, _ => true);
-        Expect(string.IsNullOrEmpty(status.Items[0].Text), $"Show in Explorer failed: {status.Items[0].Text}");
-        Console.WriteLine($"PairFinder requested an Explorer selection via Ctrl+E for {source}.");
+        var deadline = Stopwatch.StartNew();
+        while (string.IsNullOrEmpty(status.Items[0].Text) && deadline.Elapsed < TimeSpan.FromSeconds(8))
+            await Task.Delay(50);
+        Expect(status.Items[0].Text == $"Selected {Path.GetFileName(source)} in Explorer.",
+            $"Show in Explorer did not confirm selection. PairFinder status: {status.Items[0].Text}");
+        Console.WriteLine($"PairFinder confirmed an Explorer selection via Ctrl+E for {source}.");
     }
 
     private static void Exercise(BrowserWindow window, string fixture)
