@@ -32,6 +32,19 @@ struct SpringCleaningRequest: Identifiable {
 }
 
 struct SpringCleaningSkill: Equatable {
+    struct Recipe {
+        let draftsWithCustomers: Bool
+
+        func afterApplying(_ batch: CleaningBatch) -> Self? {
+            guard !batch.steps.isEmpty, batch.steps.allSatisfy({ $0.status == .completed }) else { return nil }
+            return self
+        }
+
+        func named(_ name: String) throws -> SpringCleaningSkill {
+            try SpringCleaningSkill(name: name, draftsWithCustomers: draftsWithCustomers)
+        }
+    }
+
     enum SkillError: LocalizedError {
         case invalidName
         case destinationExists

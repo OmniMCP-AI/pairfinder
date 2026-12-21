@@ -434,7 +434,8 @@ later edit at the third file's moved path, along with its containing folder.
 The interrupted move stayed at its source and remained marked for inspection.
 The unattempted files and a deselected signed record stayed in place.
 
-After reviewing or refining the draft grouping, choose **Export Skill…**.
+Choose **Export Skill…** during a review or after the approved changes complete
+successfully. The skill uses the draft grouping from that review.
 In **Spring Cleaning Preferences…**, turn on **Suggest saving recurring
 reviews as skills** to get an inline **Save as Skill…** offer after the same
 grouping correction in two reviews of a folder. The workflow offer and the
