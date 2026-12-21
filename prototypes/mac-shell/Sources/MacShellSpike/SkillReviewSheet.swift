@@ -4,10 +4,10 @@ import SwiftUI
 struct SkillReviewSheet: View {
     let review: SkillReview
     let replacing: ReviewedSkills.Entry?
-    let enable: () throws -> Void
+    let enable: (SkillSampleSelection.Preview) throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var worker = ListingWorker()
-    @State private var preview: [CleaningReport.Entry]?
+    @State private var preview: SkillSampleSelection.Preview?
     @State private var loading = false
     @State private var error: String?
 
@@ -38,7 +38,7 @@ struct SkillReviewSheet: View {
                                     Text("Original").fontWeight(.semibold)
                                     Text("Proposed").fontWeight(.semibold)
                                 }
-                                ForEach(preview, id: \.path) { entry in
+                                ForEach(preview.entries, id: \.path) { entry in
                                     GridRow {
                                         Text(verbatim: entry.path.joined(separator: "/"))
                                         Text(verbatim: entry.proposed?.joined(separator: "/") ?? "Keep in place")
@@ -96,15 +96,16 @@ struct SkillReviewSheet: View {
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             HStack {
                 if loading { ProgressView("Reviewing sample…").controlSize(.small) }
-                if let skill, toolAvailable {
-                    Button("Try Sample") { trySample(skill) }.disabled(loading)
+                if skill != nil, toolAvailable {
+                    Button("Try Sample") { trySample() }.disabled(loading)
                 }
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 if skill != nil {
                     Button(replacing == nil ? "Enable Menu Item" : "Enable Update") {
+                        guard let preview else { return }
                         do {
-                            try enable()
+                            try enable(preview)
                             dismiss()
                         } catch { self.error = error.localizedDescription }
                     }
@@ -117,27 +118,19 @@ struct SkillReviewSheet: View {
         .onDisappear { worker.cancel() }
     }
 
-    private func trySample(_ skill: SpringCleaningSkill) {
+    private func trySample() {
         preview = nil
         error = nil
         do {
-            let sample = try SkillSampleSelection()
-            guard let arguments = sample.request(for: skill).reviewArguments(
+            let sample = try SkillSampleSelection(review: review)
+            guard let arguments = sample.request.reviewArguments(
                 folderApproved: true, draftsWithCustomers: nil, exclusions: "", purposeStorage: nil
             ) else { return }
             loading = true
             worker.submit(executable: CleaningCommands.builtInExecutable, arguments: arguments) { result in
-                defer { withExtendedLifetime(sample) {} }
                 loading = false
                 do {
-                    let report = try CleaningCommands.decode(CleaningReport.self, from: result.get())
-                    let originals = report.entries.filter { !$0.directory }.map(\.path)
-                    guard !report.limited, report.entries.count == SkillSampleSelection.names.count,
-                          Set(originals) == Set(SkillSampleSelection.names.map { [$0] }) else {
-                        error = "The reviewer did not return the complete sample selection."
-                        return
-                    }
-                    preview = report.entries
+                    preview = try sample.preview(from: result.get())
                 } catch { self.error = error.localizedDescription }
             }
         } catch { self.error = error.localizedDescription }

@@ -464,6 +464,12 @@ a reference excerpt, such as “Show the total duration of selected videos.” C
 and any unsupported files or missing tool capabilities. **Export Request…** saves
 the request as a plain-text file for sharing, including requests for other features.
 
+Use **Generate with Ollama…** for a description or reference the built-in matcher
+doesn't recognize. After you confirm local-only mode, PairFinder sends your text
+and the supported-field instructions to the local Ollama endpoint. The preview
+checks selected rows on your Mac. It requires a separate **Enable Field** or
+**Save Edit** action to change your status fields.
+
 Choose **Enable Field** to show the readout beneath the panes. It updates with the
 active selection and checks up to 20 rows in pane order. The readout distinguishes
 measured, unsupported, unavailable, and unchecked files. It uses the same local
@@ -475,7 +481,8 @@ preserve the browser's existing preferences and access grants.
 
 For another field, try “Show the total size of selected files.” The size readout
 adds the logical sizes of selected regular files. It skips folders and links and
-reports unavailable items. Both readouts can be enabled and managed independently.
+reports unavailable items. The size preview checks up to 20 rows. Once enabled,
+it checks the full selection. Both readouts can be enabled and managed independently.
 
 Choose **Export Field…** to share a saved status field as a JSON definition with
 its display name. In another PairFinder installation, select sample files and

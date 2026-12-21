@@ -446,12 +446,11 @@ private struct ShellView: View {
     }
 
     private var activeModel: PaneModel { lastActive.active == .right ? right : left }
-    private func statusSelection(includeFileSizes: Bool) -> SelectionStatusInput {
+    private func statusSelection(limit: Int?) -> SelectionStatusInput {
         let model = activeModel
         let selected = model.selection
         guard !selected.isEmpty else { return SelectionStatusInput(items: [], count: 0) }
-        let limit = includeFileSizes ? selected.count : SelectionVideoDuration.limit
-        let items = model.items.lazy.filter { selected.contains($0.id) }.prefix(min(limit, selected.count))
+        let items = model.items.lazy.filter { selected.contains($0.id) }.prefix(limit ?? selected.count)
         return SelectionStatusInput(items: Array(items), count: selected.count)
     }
     private var sendToDestinations: [SendToDestination] {
@@ -503,7 +502,7 @@ private struct ShellView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             let enabled = SelectionFieldKind.allCases.filter { browserPreferences.selectionField($0)?.isEnabled == true }
             if !enabled.isEmpty {
-                let selection = statusSelection(includeFileSizes: enabled.contains(.fileSize))
+                let selection = statusSelection(limit: enabled.contains(.fileSize) ? nil : SelectionVideoDuration.limit)
                 VStack(spacing: 4) {
                     Divider()
                     ForEach(enabled, id: \.self) { kind in
@@ -555,7 +554,7 @@ private struct ShellView: View {
                 questionRequest = FolderQuestionRequest(root: model.navigation.rawPath, selection: leaf,
                                                         pane: lastActive.active, generation: model.generation)
             }
-            Button("Teach Interface…") { teachingSelection = statusSelection(includeFileSizes: true) }
+            Button("Teach Interface…") { teachingSelection = statusSelection(limit: SelectionStatusInput.previewLimit) }
                 .help("Preview, enable, or manage a selection status field")
             Button("Compare") { comparisonRequest = ComparisonRequest(left: left, right: right) }
             Button("Google Drive…") { cloudBrowserOpen = true }
@@ -607,9 +606,9 @@ private struct ShellView: View {
             .help("Select a file in each pane to compare their text")
         }
         .sheet(item: $skillInspection) { inspection in
-            SkillReviewSheet(review: inspection.review, replacing: inspection.replacing) {
+            SkillReviewSheet(review: inspection.review, replacing: inspection.replacing) { sample in
                 var library = reviewedSkills
-                try library.enable(inspection.review, replacing: inspection.replacing)
+                try library.enable(inspection.review, replacing: inspection.replacing, sample: sample)
                 storedReviewedSkills = try JSONEncoder().encode(library)
             }
         }
