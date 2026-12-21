@@ -8,20 +8,13 @@ struct DesktopFolderRequest: Codable, Hashable, Sendable {
 
     init(urls: [URL], localVolumeOnly: Bool = false) throws {
         guard (1...2).contains(urls.count) else { throw Rejected.selection }
-        let folders = try urls.map { url in
-            let path = try Self.folderPath(url)
-            if localVolumeOnly {
-                let properties = try? url.resourceValues(forKeys: [.volumeIsLocalKey, .isReadableKey])
-                guard properties?.volumeIsLocal == true, properties?.isReadable == true else { throw Rejected.folder }
-            }
-            return path
-        }
+        let folders = try urls.map { try Self.folderPath($0, localVolumeOnly: localVolumeOnly) }
         id = UUID()
         left = folders[0]
         right = folders.count == 2 ? folders[1] : nil
     }
 
-    static func folderPath(_ url: URL) throws -> Data {
+    static func folderPath(_ url: URL, localVolumeOnly: Bool = false) throws -> Data {
         guard url.isFileURL, [nil, "", "localhost"].contains(url.host),
               url.user == nil, url.password == nil, url.port == nil, url.query == nil, url.fragment == nil,
               !url.path.utf8.contains(0), !url.absoluteString.contains("%00"),
@@ -29,6 +22,10 @@ struct DesktopFolderRequest: Codable, Hashable, Sendable {
               path.first == 47 else { throw Rejected.folder }
         guard let properties = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]),
               properties.isDirectory == true, properties.isPackage != true else { throw Rejected.folder }
+        if localVolumeOnly {
+            let properties = try? url.resourceValues(forKeys: [.volumeIsLocalKey, .isReadableKey])
+            guard properties?.volumeIsLocal == true, properties?.isReadable == true else { throw Rejected.folder }
+        }
         return path
     }
 

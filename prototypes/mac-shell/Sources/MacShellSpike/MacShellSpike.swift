@@ -379,7 +379,7 @@ struct MacShellSpike: App {
         .commands {
             ScheduledReviewCommands(model: schedule)
             WikiTopicCommands()
-            SSHBrowserCommands()
+            BrowserFileCommands()
         }
         Window("Wiki Topic", id: "wiki-topic") { WikiTopicView(schedule: schedule) }
             .handlesExternalEvents(matching: [])
@@ -411,18 +411,30 @@ private struct SSHBrowserPresentationKey: FocusedValueKey {
     typealias Value = Binding<Bool>
 }
 
+private struct OrganizeFolderKey: FocusedValueKey {
+    typealias Value = () -> Void
+}
+
 private extension FocusedValues {
     var sshBrowserPresentation: Binding<Bool>? {
         get { self[SSHBrowserPresentationKey.self] }
         set { self[SSHBrowserPresentationKey.self] = newValue }
     }
+
+    var organizeFolder: (() -> Void)? {
+        get { self[OrganizeFolderKey.self] }
+        set { self[OrganizeFolderKey.self] = newValue }
+    }
 }
 
-private struct SSHBrowserCommands: Commands {
+private struct BrowserFileCommands: Commands {
+    @FocusedValue(\.organizeFolder) private var organizeFolder
     @FocusedBinding(\.sshBrowserPresentation) private var isPresented
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
+            Button("Organize a Folder…") { organizeFolder?() }
+                .disabled(organizeFolder == nil)
             Button("Browse SSH…") { isPresented = true }
                 .disabled(isPresented != false)
         }
@@ -635,6 +647,7 @@ private struct ShellView: View {
             Button("Workspaces") { workspacesOpen = true }
             Button("Tag Collections…") { openWindow(id: "tag-collections") }
             Menu("Spring Cleaning") {
+                Button("Organize a Folder…", action: chooseFolderToOrganize)
                 Button("Review Folder…") {
                     cleaningRequest = SpringCleaningRequest(root: activeModel.navigation.rawPath)
                 }
@@ -643,7 +656,7 @@ private struct ShellView: View {
                 reviewedSkillMenu
                 Button("History…") { cleaningHistoryOpen = true }
             }
-            .help("Review the active folder using local filenames and metadata")
+            .help("Review a folder using local filenames and metadata")
             Button("Ask PairFinder…") {
                 let model = activeModel
                 let item = model.selection.count == 1 ? model.selectedItem : nil
@@ -793,6 +806,7 @@ private struct ShellView: View {
                 imageOverlay: imageOverlay
             )
         }
+        .focusedSceneValue(\.organizeFolder, chooseFolderToOrganize)
         .focusedSceneValue(\.sshBrowserPresentation, $sshBrowserOpen)
         .sheet(isPresented: $sshBrowserOpen) {
             SSHBrowserSheet(localFolder: activeModel.navigation.rawPath, recoveryFolder: recoveryFolder) {
@@ -1060,6 +1074,19 @@ private struct ShellView: View {
             let review = try SkillImport.inspect(from: entry.id)
             skillInspection = SkillInspection(review: review, replacing: entry)
         } catch { showSkillError(error) }
+    }
+
+    private func chooseFolderToOrganize() {
+        guard let window, window.attachedSheet == nil, cleaningRequest == nil else { return }
+        FolderPanel.choose(in: window, message: "Choose an existing folder to review with Spring Cleaning.",
+                           directory: nil, canCreate: false) { folder in
+            guard let folder else { return }
+            Task { @MainActor in
+                guard window.isVisible else { return }
+                do { cleaningRequest = try SpringCleaningRequest(selectedFolder: folder) }
+                catch { NSAlert(error: error).beginSheetModal(for: window) }
+            }
+        }
     }
 
     private func openCleaningSkill(addToMenu: Bool = false) {
