@@ -1,6 +1,27 @@
 #![cfg(all(unix, feature = "experimental-mcp"))]
-use rmcp::{model::CallToolRequestParams, ServiceExt};
+use rmcp::{
+    model::{
+        CacheScope, CallToolRequestParams, ClientConfig, GetMeta, ProtocolVersion,
+        ServerNotification, SubscriptionFilter,
+    },
+    service::{ClientLifecycleMode, ClientServiceExt, NotificationContext},
+    ClientHandler, RoleClient, ServiceExt,
+};
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+struct LegacyClient(tokio::sync::mpsc::UnboundedSender<()>);
+
+impl ClientHandler for LegacyClient {
+    fn get_info(&self) -> ClientConfig {
+        ClientConfig::default().with_protocol_version(ProtocolVersion::V_2025_11_25)
+    }
+
+    async fn on_tool_list_changed(&self, context: NotificationContext<RoleClient>) {
+        assert!(context.meta.subscription_id().is_none());
+        self.0.send(()).unwrap();
+    }
+}
 
 struct ChildGuard(Child);
 impl Drop for ChildGuard {
@@ -52,7 +73,14 @@ async fn explicit_root_enables_a_stdio_client() {
     let pid = child.0.id();
     let stdout = tokio::process::ChildStdout::from_std(child.0.stdout.take().unwrap()).unwrap();
     let stdin = tokio::process::ChildStdin::from_std(child.0.stdin.take().unwrap()).unwrap();
-    let client = ().serve((stdout, stdin)).await.unwrap();
+    let (changed, mut changes) = tokio::sync::mpsc::unbounded_channel();
+    let client = LegacyClient(changed).serve((stdout, stdin)).await.unwrap();
+    let server = client.peer_info().unwrap();
+    assert_eq!(server.protocol_version, ProtocolVersion::V_2025_11_25);
+    assert_eq!(
+        server.capabilities.tools.as_ref().unwrap().list_changed,
+        Some(true)
+    );
     let tools = client.list_all_tools().await.unwrap();
     assert!(tools.iter().any(|tool| tool.name == "find_duplicates"));
     assert!(!tools
@@ -136,24 +164,18 @@ async fn explicit_root_enables_a_stdio_client() {
         }
     }
     assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGUSR1) }, 0);
-    let args = serde_json::json!({"path": tree.path().to_str().unwrap(), "limit": 5});
-    let mut denied = false;
-    for _ in 0..100 {
-        let result = client
-            .call_tool(
-                CallToolRequestParams::new("list")
-                    .with_arguments(args.as_object().unwrap().clone()),
-            )
-            .await
-            .unwrap();
-        if result.is_error == Some(true) {
-            denied = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(denied, "grant was not revoked");
+    tokio::time::timeout(Duration::from_secs(5), changes.recv())
+        .await
+        .expect("legacy client should receive a list-change notification")
+        .unwrap();
     assert!(client.list_all_tools().await.unwrap().is_empty());
+    let stale = client
+        .call_tool(
+            CallToolRequestParams::new("list").with_arguments(args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stale.is_error, Some(true));
     assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while child.0.try_wait().unwrap().is_none() {
@@ -191,9 +213,39 @@ async fn explicitly_granted_spring_cleaning_v1_can_be_reviewed_and_revoked_over_
     let pid = child.0.id();
     let stdout = tokio::process::ChildStdout::from_std(child.0.stdout.take().unwrap()).unwrap();
     let stdin = tokio::process::ChildStdin::from_std(child.0.stdin.take().unwrap()).unwrap();
-    let client = ().serve((stdout, stdin)).await.unwrap();
+    let client = ()
+        .serve_with_lifecycle(
+            (stdout, stdin),
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            },
+        )
+        .await
+        .unwrap();
+    let server = client.peer_info().unwrap();
+    assert_eq!(server.protocol_version, ProtocolVersion::V_2026_07_28);
+    assert_eq!(
+        server.capabilities.tools.as_ref().unwrap().list_changed,
+        Some(true)
+    );
+    let mut changes = client
+        .listen(
+            SubscriptionFilter::builder()
+                .tools_list_changed()
+                .prompts_list_changed()
+                .build(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        changes.acknowledged(),
+        &SubscriptionFilter::builder().tools_list_changed().build()
+    );
     let name = "spring_cleaning_review_v1";
-    let tools = client.list_all_tools().await.unwrap();
+    let list = client.list_tools(None).await.unwrap();
+    assert_eq!(list.ttl_ms, Some(0));
+    assert_eq!(list.cache_scope, Some(CacheScope::Private));
+    let tools = list.tools;
     let tool = tools.iter().find(|tool| tool.name == name).unwrap();
     let move_tool = "spring_cleaning_propose_move_v1";
     assert!(!tools.iter().any(|tool| tool.name == move_tool));
@@ -263,24 +315,32 @@ async fn explicitly_granted_spring_cleaning_v1_can_be_reviewed_and_revoked_over_
     assert_eq!(std::fs::read_dir(tree.path()).unwrap().count(), 3);
 
     assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGUSR1) }, 0);
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while client
-            .list_all_tools()
-            .await
-            .unwrap()
-            .iter()
-            .any(|tool| tool.name == name)
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("revocation should remove the reviewed skill");
+    let notification = tokio::time::timeout(Duration::from_secs(5), changes.next())
+        .await
+        .expect("modern subscriber should receive a list-change notification")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        notification,
+        ServerNotification::ToolListChangedNotification(_)
+    ));
+    assert_eq!(
+        notification.get_meta().subscription_id().as_ref(),
+        Some(changes.id())
+    );
+    assert!(client.list_all_tools().await.unwrap().is_empty());
     assert!(client
         .call_tool(CallToolRequestParams::new(name))
         .await
         .is_err());
     client.cancel().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while child.0.try_wait().unwrap().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("EOF should close the host with an active subscription");
     drop(child);
     assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
 }
