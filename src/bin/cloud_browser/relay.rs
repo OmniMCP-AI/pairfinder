@@ -2,7 +2,7 @@ use super::{
     listed_entries, valid_hash, valid_leaf, Bridge, DriveRow, VerifiedWriter, CANCELLED,
     MAX_ENTRIES,
 };
-use rustix::fs::{open, Mode, OFlags};
+use rustix::fs::{access, open, Access, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -19,8 +19,6 @@ use tokio::process::Command;
 const MAX_UPLOAD: u64 = 512 * 1024 * 1024;
 const TRANSFER_PROPERTY: &str = "pairfinder-relay-id";
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
-// rclone's documented exit status for --error-on-no-transfer.
-const RCLONE_NO_TRANSFER: i32 = 9;
 const DESTINATION: &str =
     "Choose a unique, accessible Google Drive subfolder and save it again if it has moved.";
 const DESTINATION_CHANGED: &str =
@@ -29,8 +27,7 @@ const READ_ONLY_REMOTE: &str = "This Google Drive remote is configured for read-
 const SOURCE: &str = "Choose an accessible regular file directly on a mounted SMB share. If the file changed, review it again.";
 const LOCAL_STAGE: &str =
     "Can’t stage the SMB file. Check the share connection and available space on this Mac.";
-pub(super) const CREATE_HELPER_UNAVAILABLE: &str =
-    "The reviewed create-only Google Drive upload helper is unavailable. Check its configured path.";
+const CREATE_HELPER_UNAVAILABLE: &str = "The create-only Google Drive upload helper is unavailable. Set PAIRFINDER_DRIVE_CREATE to its absolute executable path, or unset it and use a build with the helper included.";
 const CONFIG_PATH: &str =
     "PairFinder couldn’t find the rclone configuration for the create-only upload.";
 const STAGE_EXISTS: &str = "This reviewed copy is already being sent or has temporary files from an interrupted relay. Check Drive before reviewing it again.";
@@ -143,7 +140,7 @@ impl Bridge {
         source: &str,
         nonce: &str,
     ) -> Result<Value, &'static str> {
-        let create_only = self.relay_create_helper()?.is_some();
+        self.relay_create_helper()?;
         let name = copy_name(source, nonce)?;
         let mut bytes = Vec::new();
         let command = self.source_worker(&["__relay-source", source])?;
@@ -157,7 +154,7 @@ impl Bridge {
         self.relay_destination(remote, folder, Some(id)).await?;
         self.check_copy_name(remote, id, &name).await?;
         Ok(
-            json!({"copyName": name, "sourceIdentity": info.identity, "size": info.size, "maxUpload": MAX_UPLOAD, "createOnly": create_only}),
+            json!({"copyName": name, "sourceIdentity": info.identity, "size": info.size, "maxUpload": MAX_UPLOAD, "createOnly": true}),
         )
     }
 
@@ -187,7 +184,7 @@ impl Bridge {
         identity: &str,
         size: u64,
     ) -> Result<Value, &'static str> {
-        let helper = self.relay_create_helper()?.map(Path::to_owned);
+        let helper = self.relay_create_helper()?.to_owned();
         let name = copy_name(source, nonce)?;
         if size > MAX_UPLOAD || !valid_hash(identity) {
             return Err(SOURCE);
@@ -237,18 +234,14 @@ impl Bridge {
         self.check_relay_write_scope(remote).await?;
         self.relay_destination(remote, folder, Some(id)).await?;
         self.check_copy_name(remote, id, &name).await?;
-        let command = if let Some(helper) = &helper {
-            self.create_only_command(helper, remote, id, &name, transfer_id, path)
-                .await?
-        } else {
-            self.stock_upload_command(remote, id, &name, transfer_id, path)?
-        };
+        let command = self
+            .create_only_command(&helper, remote, id, &name, transfer_id, path)
+            .await?;
         let (_, status) = self
             .run_command(command, None, 0, &mut io::sink(), TRANSFER_TIMEOUT, None)
             .await
             .map_err(unconfirmed)?;
-        let skipped = helper.is_none() && status.code() == Some(RCLONE_NO_TRANSFER);
-        if !status.success() && !skipped {
+        if !status.success() {
             return Err(UNCERTAIN);
         }
         // Use the same scoped selector again before reporting an upload to this path.
@@ -259,13 +252,6 @@ impl Bridge {
             .relay_copy_rows(remote, id, &name)
             .await
             .map_err(unconfirmed)?;
-        if skipped {
-            return Err(if rows.is_empty() {
-                UNCERTAIN
-            } else {
-                COLLISION
-            });
-        }
         let uploaded = match rows.as_slice() {
             [uploaded] => uploaded,
             [] => return Err(UNCERTAIN),
@@ -291,11 +277,13 @@ impl Bridge {
         Ok(json!({"uploaded": name}))
     }
 
-    pub(super) fn relay_create_helper(&self) -> Result<Option<&Path>, &'static str> {
-        match self.create_helper.as_deref() {
-            Some(path) if !path.is_absolute() || !path.is_file() => Err(CREATE_HELPER_UNAVAILABLE),
-            helper => Ok(helper),
-        }
+    fn relay_create_helper(&self) -> Result<&Path, &'static str> {
+        self.create_helper
+            .as_deref()
+            .filter(|path| {
+                path.is_absolute() && path.is_file() && access(*path, Access::EXEC_OK).is_ok()
+            })
+            .ok_or(CREATE_HELPER_UNAVAILABLE)
     }
 
     async fn create_only_command(
@@ -324,47 +312,6 @@ impl Bridge {
             .arg(path);
         isolate_relay_environment(&mut command);
         Ok(command)
-    }
-
-    fn stock_upload_command(
-        &self,
-        remote: &str,
-        id: &str,
-        name: &str,
-        transfer_id: &str,
-        path: &Path,
-    ) -> Result<Command, &'static str> {
-        Ok(self.relay_command(&[
-            "copyto",
-            path.to_str().ok_or(LOCAL_STAGE)?,
-            &format!("{remote}:{name}"),
-            "--drive-root-folder-id",
-            id,
-            "--ignore-existing",
-            "--error-on-no-transfer",
-            "--immutable",
-            "--inplace",
-            // A retryable error can leave a committed copy. Both rclone
-            // retry layers can repeat the upload and resolve the name again.
-            "--retries=1",
-            "--low-level-retries=1",
-            "--stats=0",
-            "--metadata",
-            "--metadata-set",
-            &format!("{TRANSFER_PROPERTY}={transfer_id}"),
-            // rclone's standard path encoding as the Drive encoding passes
-            // the reviewed UTF-8 filename through unchanged.
-            "--drive-encoding=Slash,Ctl,Del,Dot",
-            // Shared and starred views replace the parent-ID predicate on a
-            // root lookup. The transfer must search the same live namespace
-            // as the exact-name check above, regardless of remote settings.
-            "--drive-shared-with-me=false",
-            "--drive-starred-only=false",
-            "--drive-trashed-only=false",
-            "--drive-skip-shortcuts",
-            "--drive-skip-gdocs",
-            "--drive-import-formats=",
-        ]))
     }
 
     async fn check_copy_name(

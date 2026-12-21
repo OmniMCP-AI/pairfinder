@@ -73,10 +73,6 @@ backend:query)
         exit 0
         ;;
     esac
-    if [ -f concurrent-entry ]; then
-        printf '%s' '[{{"id":"concurrent-id","name":"{NAME}","mimeType":"text/plain","parents":["reports-id"]}}]'
-        exit 0
-    fi
     if [ ! -f uploaded ]; then
         printf '%s' 'null'
         exit 0
@@ -94,7 +90,7 @@ backend:query)
     if [ "$mode" = incomplete-verification ]; then
         printf '%s\n' 'ERROR : search result INCOMPLETE' >&2
     fi
-    if [ "$mode" = duplicate ]; then
+    if [ -f concurrent-entry ]; then
         printf '[%s,{{"id":"concurrent-id","name":"{NAME}","mimeType":"text/plain","parents":["reports-id"]}}]' "$row"
     else
         printf '[%s]' "$row"
@@ -112,57 +108,7 @@ lsjson:'Team Work:')
     ;;
 copyto:*)
     touch stock-upload
-    [ "$3" = 'Team Work:{NAME}' ] && [ "$4" = --drive-root-folder-id ] && [ "$5" = reports-id ]
-    case " $* " in
-    *" --ignore-existing --error-on-no-transfer --immutable "*) ;;
-    *) exit 3 ;;
-    esac
-    # Both rclone's command and object-copy layers can repeat the write.
-    for setting in retries low-level-retries; do
-        case " $* " in
-        *" --$setting=1 "*) ;;
-        *) exit 3 ;;
-        esac
-    done
-    if [ "$mode" = configured-scope ]; then
-        # A remote configured to show starred or shared files searches
-        # outside the reviewed parent unless copyto disables those views.
-        for setting in shared-with-me starred-only trashed-only; do
-            case " $* " in
-            *" --drive-$setting=false "*) ;;
-            *) printf 'replaced' > out-of-scope-file; exit 1 ;;
-            esac
-        done
-    fi
-    case "$mode" in
-    collision|native-document|revoked) touch invalid-write; exit 1 ;;
-    late-collision|late-collision-unknown)
-        printf '%s' 'another writer wrote this' > concurrent-entry
-        if [ "$mode" = late-collision ]; then exit 9; else exit 1; fi
-        ;;
-    skipped) exit 9 ;;
-    interrupted) exit 1 ;;
-    waiting)
-        if [ -f upload-pid ]; then
-            touch concurrent-write
-            exit 1
-        fi
-        printf '%s' "$2" > staged-path
-        printf '%s' "$$" > upload-pid
-        exec /bin/sleep 15
-        ;;
-    esac
-    printf '%s' "$2" > staged-path
-    for arg in "$@"; do
-        case "$arg" in
-        pairfinder-relay-id=*) printf '%s' "${{arg#*=}}" > upload-marker ;;
-        esac
-    done
-    /bin/cp "$2" uploaded
-    if [ "$mode" = committed-before-disconnect ]; then
-        printf '%s\n' '{NAME}' >> upload-attempts
-        exit 1
-    fi
+    exit 1
     ;;
 *) exit 2 ;;
 esac
@@ -184,7 +130,7 @@ esac
         }
     }
 
-    fn enable_create_only(&mut self) {
+    fn install_create_only_helper(&mut self) {
         let helper = self.directory.path().join("create-only");
         fs::write(
             &helper,
@@ -201,10 +147,15 @@ waiting)
     printf '%s' "$$" > upload-pid
     exec /bin/sleep 15
     ;;
-create-failed) exit 1 ;;
+collision|native-document|revoked) touch invalid-write; exit 1 ;;
+duplicate) printf '%s' 'another writer wrote this' > concurrent-entry ;;
+interrupted) exit 1 ;;
 esac
 /bin/cp "$6" uploaded
-if [ "$mode" = committed-before-disconnect ]; then exit 1; fi
+if [ "$mode" = committed-before-disconnect ]; then
+    printf '%s\n' '{NAME}' >> upload-attempts
+    exit 1
+fi
 "#
             ),
         )
@@ -235,7 +186,7 @@ if [ "$mode" = committed-before-disconnect ]; then exit 1; fi
 
     fn upload_arguments(&self) -> Vec<OsString> {
         let mut args = self.arguments("relay-upload");
-        args.extend([IDENTITY.into(), "5".into()]);
+        args.extend([IDENTITY.into(), "5".into(), "--create-only".into()]);
         args
     }
 }
@@ -250,23 +201,6 @@ async fn assert_upload_uses_reviewed_folder(fixture: &mut Fixture) {
         "contents outside the reviewed folder"
     );
     assert_eq!(result.unwrap(), json!({"uploaded": NAME}));
-}
-
-async fn assert_late_collision_requires_skipped_upload_and_scoped_match(fixture: &mut Fixture) {
-    let upload = fixture.upload_arguments();
-    for (mode, expected) in [
-        ("late-collision", COLLISION),
-        ("late-collision-unknown", UNCERTAIN),
-        ("skipped", UNCERTAIN),
-    ] {
-        fixture.prepare(mode);
-        assert_eq!(
-            fixture.bridge.request(&upload).await.unwrap_err(),
-            expected,
-            "{mode}"
-        );
-        assert!(!fixture.directory.path().join("uploaded").exists());
-    }
 }
 
 async fn assert_interrupted_copy_name_can_be_checked_without_the_source(fixture: &mut Fixture) {
@@ -293,7 +227,7 @@ async fn assert_interrupted_copy_name_can_be_checked_without_the_source(fixture:
         b"hello"
     );
 
-    fs::write(fixture.directory.path().join("mode"), "duplicate").unwrap();
+    fs::write(fixture.directory.path().join("concurrent-entry"), b"race").unwrap();
     assert_eq!(
         fixture.bridge.request(&check).await.unwrap(),
         json!({"copyName": NAME, "copyMatches": 2})
@@ -356,15 +290,16 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     // Cancellation sends a process-wide signal. Run the relay cases together
     // so it cannot interrupt another fixture's command.
     let mut fixture = Fixture::new();
+    assert_missing_helper_stops_before_staging(&mut fixture).await;
+    fixture.install_create_only_helper();
     assert_read_only_remote_cannot_be_used_for_a_relay_write(&mut fixture).await;
     assert_upload_uses_reviewed_folder(&mut fixture).await;
-    assert_late_collision_requires_skipped_upload_and_scoped_match(&mut fixture).await;
     assert_interrupted_copy_name_can_be_checked_without_the_source(&mut fixture).await;
     fixture.prepare("");
     let review = fixture.arguments("relay-review");
     assert_eq!(
         fixture.bridge.request(&review).await.unwrap(),
-        json!({"copyName":NAME,"size":5,"maxUpload":536870912,"sourceIdentity":IDENTITY,"createOnly":false})
+        json!({"copyName":NAME,"size":5,"maxUpload":536870912,"sourceIdentity":IDENTITY,"createOnly":true})
     );
     assert!(!fixture.directory.path().join("uploaded").exists());
 
@@ -416,7 +351,17 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
         let error = fixture.bridge.request(&upload).await.unwrap_err();
         match mode {
             "collision" => assert!(error.contains("already exists")),
-            "duplicate" => assert!(error.contains("more than one match"), "{error}"),
+            "duplicate" => {
+                assert_eq!(error, COLLISION_AFTER_UPLOAD);
+                assert_eq!(
+                    fs::read(fixture.directory.path().join("concurrent-entry")).unwrap(),
+                    b"another writer wrote this"
+                );
+                assert_eq!(
+                    fs::read(fixture.directory.path().join("uploaded")).unwrap(),
+                    b"hello"
+                );
+            }
             "revoked" => assert!(error.contains("access")),
             _ => assert!(error.contains("could not be confirmed")),
         }
@@ -427,14 +372,11 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     assert!(!Path::new(&staged).parent().unwrap().exists());
 
     assert_cancellation(&mut fixture).await;
-    assert_create_only_relay(&mut fixture).await;
+    assert!(!fixture.directory.path().join("stock-upload").exists());
 }
 
 async fn assert_cancellation(fixture: &mut Fixture) {
-    let mut upload = fixture.upload_arguments();
-    if fixture.bridge.create_helper.is_some() {
-        upload.push("--create-only".into());
-    }
+    let upload = fixture.upload_arguments();
     fixture.prepare("waiting");
     let pid_file = fixture.directory.path().join("upload-pid");
     let _ = fs::remove_file(&pid_file);
@@ -478,46 +420,28 @@ async fn assert_cancellation(fixture: &mut Fixture) {
     );
 }
 
-async fn assert_create_only_relay(fixture: &mut Fixture) {
-    let stock_upload = fixture.directory.path().join("stock-upload");
-    fs::remove_file(&stock_upload).unwrap();
-    fixture.enable_create_only();
+async fn assert_missing_helper_stops_before_staging(fixture: &mut Fixture) {
     fixture.prepare("");
     let review = fixture.arguments("relay-review");
-    assert_eq!(
-        fixture.bridge.request(&review).await.unwrap()["createOnly"],
-        true
-    );
-
-    let mut upload = fixture.upload_arguments();
-    upload.push("--create-only".into());
-    assert_eq!(
-        fixture.bridge.request(&upload).await.unwrap(),
-        json!({"uploaded": NAME})
-    );
-
-    for (mode, error) in [
-        ("collision", COLLISION),
-        ("duplicate", COLLISION_AFTER_UPLOAD),
-        ("wrong-hash", UNCERTAIN),
-        ("replacement", UNCERTAIN),
-        ("create-failed", UNCERTAIN),
-        ("committed-before-disconnect", UNCERTAIN),
-    ] {
-        fixture.prepare(mode);
-        assert_eq!(fixture.bridge.request(&upload).await, Err(error), "{mode}");
-        assert_eq!(fs::read(&fixture.source).unwrap(), b"hello");
+    let upload = fixture.upload_arguments();
+    // With the stage already reserved, a staging attempt would report STAGE_EXISTS.
+    let reserved = tempfile::Builder::new()
+        .prefix(&format!(".pairfinder-relay-{NONCE}"))
+        .rand_bytes(0)
+        .tempdir()
+        .unwrap();
+    for args in [&review, &upload] {
+        assert_eq!(
+            fixture.bridge.request(args).await,
+            Err(CREATE_HELPER_UNAVAILABLE)
+        );
     }
+    reserved.close().unwrap();
+    assert!(!Path::new(&format!("{}.contacted", fixture.source)).exists());
+    assert!(!fixture.directory.path().join("stock-upload").exists());
     let check = fixture.arguments("relay-check");
     assert_eq!(
         fixture.bridge.request(&check).await.unwrap()["copyMatches"],
-        1
+        0
     );
-    assert!(!stock_upload.exists());
-    assert_cancellation(fixture).await;
-
-    let helper = fixture.bridge.create_helper.take();
-    assert!(fixture.bridge.request(&upload).await.is_err());
-    assert!(!stock_upload.exists());
-    fixture.bridge.create_helper = helper;
 }

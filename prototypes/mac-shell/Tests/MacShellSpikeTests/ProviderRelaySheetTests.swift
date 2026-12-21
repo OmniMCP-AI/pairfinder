@@ -86,6 +86,24 @@ final class ProviderRelaySheetTests: XCTestCase {
     }
 
     @MainActor
+    func testHostedReviewRejectsAnOldAdapterBeforeOfferingApproval() throws {
+        let fixture = try RelayFixture(createOnly: false)
+        defer { fixture.cleanUp() }
+        let window = hostReview()
+        defer { window.close() }
+        let host = try XCTUnwrap(window.contentView)
+
+        try eventually("adapter review request") { fixture.arguments("relay-review") != nil }
+        XCTAssertEqual(buttons(in: host).count, 1)
+        let pendingHeight = host.fittingSize.height
+        try fixture.release("review")
+        // Wait for the review response to change the sheet before inspecting its controls.
+        try eventually("review response") { host.fittingSize.height != pendingHeight }
+        XCTAssertEqual(buttons(in: host).count, 1, "An old review should offer only Close")
+        XCTAssertNil(fixture.arguments("relay-upload"))
+    }
+
+    @MainActor
     private func hostReview() -> NSWindow {
         _ = NSApplication.shared
         let host = NSHostingView(rootView: ProviderRelaySheet(request: request).buttonStyle(HostedButtonStyle()))
@@ -158,13 +176,14 @@ private struct RelayFixture {
     private let directory: URL
     private let originalAdapter = ProcessInfo.processInfo.environment["PAIRFINDER_CLOUD"]
 
-    init() throws {
+    init(createOnly: Bool = true) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         do {
             let adapter = directory.appendingPathComponent("pairfinder-cloud")
             try Self.script.write(to: adapter, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: adapter.path)
+            if !createOnly { try Data().write(to: directory.appendingPathComponent("legacy-review")) }
             setenv("PAIRFINDER_CLOUD", adapter.path, 1)
         } catch {
             cleanUp()
@@ -205,7 +224,7 @@ private struct RelayFixture {
         } catch {
             XCTFail("Could not stop fixture adapters: \(error)")
         }
-        for pid in ["relay-upload", "relay-check"].compactMap(processID) {
+        for pid in ["relay-review", "relay-upload", "relay-check"].compactMap(processID) {
             let deadline = Date().addingTimeInterval(15)
             while kill(pid, 0) == 0 && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
             XCTAssertNotEqual(kill(pid, 0), 0, "Owned adapter PID \(pid) did not exit")
@@ -243,8 +262,12 @@ private struct RelayFixture {
         }
     }
     if ($command eq "relay-review") {
-        record($command, encode_json(\@ARGV));
-        print '{"copyName":"Quarterly report.txt","sourceIdentity":"fixture-identity","size":45,"maxUpload":268435456,"createOnly":true}';
+        my $legacy = -e "$FindBin::Bin/legacy-review";
+        if ($legacy) { wait_for_release("review"); }
+        else { record($command, encode_json(\@ARGV)); }
+        print encode_json({copyName => 'Quarterly report.txt', sourceIdentity => 'fixture-identity',
+            size => 45, maxUpload => 268435456,
+            createOnly => $legacy ? JSON::PP::false : JSON::PP::true});
     } elsif ($command eq "relay-upload") {
         $SIG{TERM} = sub { record("stopping", "") };
         wait_for_release("upload");
