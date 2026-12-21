@@ -14,7 +14,7 @@ Checked against crates.io, the npm registry, domain registration and public trad
 
 | Name | crates.io | npm | Domain | Trademark risk | Verdict |
 | --- | --- | --- | --- | --- | --- |
-| **PairFinder** | Clear | Clear | Exact spelling `pairfinder.com` awaits a separate check | None found | **Selected** |
+| **PairFinder** | Clear | Clear | See the exact-name registry check below | None found | **Selected** |
 | TwinDeck | Clear | Clear | `.com` taken since 2010; `.app` free | Stemid (Netherlands, composite building materials) TwinDeck and Water Lane TWINDECK (aluminium decking), neither software | Runner-up; would need `twindeck.app` or `.dev` |
 | PariFinder | Clear | Clear | `.com` free | None found | Rejected: easily misspelled |
 | Scout | Taken | Taken | `.com` taken since 1985 | Multiple Class 9 and 42 registrations and applications, including AI software | Rejected |
@@ -94,6 +94,12 @@ The drafts use two outlined panes and a separator with no face, standalone
 wordmark, or magnifier. Owner review of the exports and formal search for
 similar names and logos are pending before public launch.
 
+A raster check on 2026-12-21 rendered both drafts at 32 and 128 pixels on light
+and dark backgrounds. The pane outlines and cyan seam remained readable in the
+dark draft at 32 pixels. The light draft's tile edge was less distinct on the
+light background. The dark PNG also round-tripped through macOS `iconutil` with
+alpha at 32, 128, and 1024 pixels.
+
 Icon guidance for future iterations, given the dual-pane and AI positioning:
 
 - Core image: two panels or doors opening, corresponding directly to the dual pane; the left may read
@@ -105,13 +111,20 @@ Icon guidance for future iterations, given the dual-pane and AI positioning:
 - Form: macOS rounded-rectangle tile with a simple geometric glyph; a dark and a light variant; verify at
   32px and 128px.
 
-## Follow-ups
+## Exact-name registry check
 
-1. Check domain availability for the selected spelling, `pairfinder.com`, and
-   optionally `pairfinder.app` and `pairfinder.dev`. The earlier `parifinder.com`
-   result applies to PariFinder.
-2. Reserve the `pairfinder` crate name on crates.io.
-3. Commission a Class 9 and Class 42 clearance search with counsel before finalizing.
+Checked on 2026-12-21 using the selected spelling.
+
+| Name | Registry result |
+| --- | --- |
+| `pairfinder.com` | Registered. The registry records a creation date of 2004-09-24. [Verisign RDAP](https://rdap.verisign.com/com/v1/domain/pairfinder.com) |
+| `pairfinder.app` | No registration record returned. [Google Registry RDAP](https://pubapi.registry.google/rdap/domain/pairfinder.app) |
+| `pairfinder.dev` | No registration record returned. [Google Registry RDAP](https://pubapi.registry.google/rdap/domain/pairfinder.dev) |
+| `pairfinder`, `pairfinder-core` | No crate entries returned. [PairFinder crate index](https://index.crates.io/pa/ir/pairfinder), [PairFinder Core crate index](https://index.crates.io/pa/ir/pairfinder-core) |
+| `pairfinder` on npm | No package entry returned. [npm registry](https://registry.npmjs.org/pairfinder) |
+
+Registrar availability and pricing require a separate check. Formal name and logo clearance
+remain open in [#25](https://github.com/OmniMCP-AI/pairfinder/issues/25).
 
 ## Sources
 
