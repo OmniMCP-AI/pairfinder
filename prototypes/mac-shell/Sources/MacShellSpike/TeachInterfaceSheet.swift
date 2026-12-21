@@ -128,9 +128,9 @@ struct TeachInterfaceSheet: View {
                             .foregroundStyle(.secondary)
                     }
                     if let generationError { Text(generationError).foregroundStyle(.red) }
-                    if let fileError { Text(fileError).foregroundStyle(.red) }
                 }
                 if let draft {
+                    let definition = draft.definition
                     Section("Preview") {
                         switch draft.kind {
                         case .videoDuration:
@@ -143,21 +143,31 @@ struct TeachInterfaceSheet: View {
                             }
                         }
                         TextField("Display name", text: Binding(get: { draft.label }, set: { self.draft?.label = $0 }))
+                        if definition == nil {
+                            Text("Enter a display name of up to \(SelectionFieldDefinition.maximumLabelLength) characters that fits in the 4 KB definition.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         SelectionStatusReadout(kind: draft.kind, label: draft.label, selection: selection, showsSampleDetails: true)
                         HStack {
                             Button("Discard Preview") { self.draft = nil }
+                            Button("Export Preview…") {
+                                guard let definition else { return }
+                                exportField(definition)
+                            }
+                            .disabled(definition == nil)
                             Button(preferences.selectionField(draft.kind) == nil ? "Enable Field" : "Save Edit") {
-                                guard let definition = self.draft?.definition else { return }
+                                guard let definition else { return }
                                 preferences.applySelectionField(definition)
                                 self.draft = nil
                                 request = ""
                             }
-                            .disabled(draft.definition == nil)
+                            .disabled(definition == nil)
                         }
                     }
                 }
             }
             .formStyle(.grouped)
+            if let fileError { Text(fileError).foregroundStyle(.red) }
             HStack {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -192,7 +202,13 @@ struct TeachInterfaceSheet: View {
                     preferences.rollbackSelectionField(kind)
                 }
                 .disabled(!preferences.canRollBackSelectionField(kind))
-                Button("Export Field…") { exportField(kind, label: field.label) }
+                Button("Export Field…") {
+                    guard let definition = SelectionFieldDefinition(kind: kind, label: field.label) else {
+                        fileError = "Edit the status field's display name before exporting it."
+                        return
+                    }
+                    exportField(definition)
+                }
                 Button("Remove", role: .destructive) {
                     if draft?.kind == kind { draft = nil }
                     preferences.removeSelectionField(kind)
@@ -258,16 +274,8 @@ struct TeachInterfaceSheet: View {
         }
     }
 
-    private func exportField(_ kind: SelectionFieldKind, label: String) {
-        guard let definition = SelectionFieldDefinition(kind: kind, label: label) else {
-            fileError = "Edit the status field's display name before exporting it."
-            return
-        }
-        do {
-            export(try definition.encoded(), as: .json)
-        } catch {
-            fileError = error.localizedDescription
-        }
+    private func exportField(_ definition: SelectionFieldDefinition) {
+        export(definition.encoded(), as: .json)
     }
 
     private func export(_ data: Data, as contentType: UTType) {

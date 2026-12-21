@@ -58,12 +58,17 @@ struct SelectionFieldDefinition {
 
     let kind: SelectionFieldKind
     let label: String
+    private let portableData: Data
 
     init?(kind: SelectionFieldKind, label: String) {
         let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !label.isEmpty, label.count <= Self.maximumLabelLength else { return nil }
+        guard !label.isEmpty, label.count <= Self.maximumLabelLength,
+              let data = try? JSONSerialization.data(withJSONObject: ["format": kind.rawValue, "label": label],
+                                                      options: [.prettyPrinted, .sortedKeys]),
+              data.count <= Self.maximumFileSize else { return nil }
         self.kind = kind
         self.label = label
+        portableData = data
     }
 
     init(data: Data) throws {
@@ -75,12 +80,7 @@ struct SelectionFieldDefinition {
         self = definition
     }
 
-    func encoded() throws -> Data {
-        let data = try JSONSerialization.data(withJSONObject: ["format": kind.rawValue, "label": label],
-                                              options: [.prettyPrinted, .sortedKeys])
-        guard data.count <= Self.maximumFileSize else { throw Failure.tooLarge }
-        return data
-    }
+    func encoded() -> Data { portableData }
 
     private enum Failure: LocalizedError {
         case tooLarge, invalidFile, unsupportedFormat, invalidLabel
@@ -90,7 +90,7 @@ struct SelectionFieldDefinition {
             case .tooLarge: return "Status-field definitions must fit in 4 KB."
             case .invalidFile: return "Choose a PairFinder status-field definition exported as JSON."
             case .unsupportedFormat: return "Choose a version 1 definition for video duration or selected file size."
-            case .invalidLabel: return "The status field needs a display name of 1 to \(SelectionFieldDefinition.maximumLabelLength) characters."
+            case .invalidLabel: return "Use a display name of 1 to \(SelectionFieldDefinition.maximumLabelLength) characters that fits in the 4 KB definition."
             }
         }
     }

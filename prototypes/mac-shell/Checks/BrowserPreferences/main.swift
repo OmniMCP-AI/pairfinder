@@ -142,6 +142,16 @@ func checkPortableField(defaults: UserDefaults) throws {
     try expect(preview.label == "Clip Runtime", "A supported definition supplies the preview label.")
     try expect(preferences.selectionField(.videoDuration) == nil, "Opening a definition does not enable the field.")
 
+    let edit = try requireDefinition(kind: preview.kind, label: "  Selected Runtime  ")
+    let exportedPreview = try SelectionFieldDefinition(data: edit.encoded())
+    try expect(exportedPreview.kind == .videoDuration && exportedPreview.label == "Selected Runtime",
+               "Sharing an edited preview preserves its kind and display name.")
+    try expect(BrowserPreferences(defaults: defaults).selectionField(.videoDuration) == nil,
+               "Sharing a preview does not enable the field.")
+    let oversizedLabel = "e" + String(repeating: "\u{301}", count: 2_100)
+    try expect(SelectionFieldDefinition(kind: .videoDuration, label: oversizedLabel) == nil,
+               "A display name that cannot fit in the shared definition requires a shorter name.")
+
     preferences.applySelectionField(preview)
     try expect(preferences.selectionField(.videoDuration)?.label == "Clip Runtime", "Saving the preview enables the field.")
     preferences.setSelectionFieldEnabled(.videoDuration, false)
