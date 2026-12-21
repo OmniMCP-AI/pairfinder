@@ -44,7 +44,7 @@ final class PaneModel: ObservableObject {
     private var filterScannedRows = 0
     private let worker = ListingWorker()
     private let listingExecutable: String
-    private var unmountedVolume: MountedVolumePath?
+    private var unmountedVolumes: [MountedVolumePath: String] = [:]
     @Published private var smbConnection: SMBPaneConnection?
 
     var navigation: PaneNavigation { tabState.navigation }
@@ -82,26 +82,24 @@ final class PaneModel: ObservableObject {
     }
     func open(_ path: String) { tabState.navigation.open(path); reload() }
     func openSMBMount(_ path: String, address: SMBShareAddress) {
+        unmountedVolumes.removeValue(forKey: MountedVolumePath(path))
         smbConnection = SMBPaneConnection(address: address, mountPath: path)
         open(path)
     }
     func volumeDidUnmount(_ url: URL) {
         let volume = MountedVolumePath(url.path)
-        guard volume.contains(navigation.rawPath) else { return }
-        resetListing()
-        unmountedVolume = volume
-        worker.cancel()
-        waiting = false
-        loading = false
         if let smbConnection, smbConnection.matchesMount(at: url.path) {
-            listingError = "The SMB share on \(smbConnection.address.host) was unmounted."
+            unmountedVolumes[volume] = "The SMB share on \(smbConnection.address.host) was unmounted."
         } else {
-            listingError = "The volume \(url.lastPathComponent) was unmounted."
+            unmountedVolumes[volume] = "The volume \(url.lastPathComponent) was unmounted."
         }
+        if volume.contains(navigation.rawPath) { reload() }
     }
     func volumeDidMount(_ url: URL) {
-        guard unmountedVolume == MountedVolumePath(url.path) else { return }
-        reload()
+        let volume = MountedVolumePath(url.path)
+        if unmountedVolumes.removeValue(forKey: volume) != nil, volume.contains(navigation.rawPath) {
+            reload()
+        }
     }
     func open(rawPath: Data) { tabState.navigation.open(rawPath: rawPath); reload() }
     func restore(_ tabs: PaneTabs) { tabState = tabs; reload() }
@@ -162,7 +160,6 @@ final class PaneModel: ObservableObject {
         unpublishedItems.removeAll()
         error = nil
         listingError = nil
-        unmountedVolume = nil
         rowOrder += 1
         items = []
         filteredItems = []
@@ -171,6 +168,13 @@ final class PaneModel: ObservableObject {
 
     func reload() {
         resetListing()
+        if let unmounted = unmountedVolumes.first(where: { $0.key.contains(navigation.rawPath) }) {
+            worker.cancel()
+            waiting = false
+            loading = false
+            listingError = unmounted.value
+            return
+        }
         let request = generation
         loading = true
         waiting = worker.submitListing(executable: listingExecutable, rawPath: navigation.rawPath, onStart: { [weak self] in

@@ -1,8 +1,73 @@
 import Darwin
+import PaneNavigation
 import XCTest
 @testable import MacShellSpike
 
 final class VolumeReconnectTests: XCTestCase {
+    @MainActor
+    func testRetryAndBackKeepSMBFolderDisconnectedUntilRemount() async throws {
+        let files = FileManager.default
+        let fixture = files.temporaryDirectory.appendingPathComponent("pairfinder-volume-\(UUID().uuidString)")
+        try files.createDirectory(at: fixture, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: fixture) }
+
+        let share = fixture.appendingPathComponent("Team Share", isDirectory: true)
+        let projects = share.appendingPathComponent("Projects", isDirectory: true)
+        let local = fixture.appendingPathComponent("Local", isDirectory: true)
+        let hidden = fixture.appendingPathComponent("offline", isDirectory: true)
+        try files.createDirectory(at: projects, withIntermediateDirectories: true)
+        try files.createDirectory(at: local, withIntermediateDirectories: true)
+        try Data().write(to: projects.appendingPathComponent("Before.txt"))
+        try Data().write(to: local.appendingPathComponent("Local.txt"))
+        let adapter = fixture.appendingPathComponent("pairfinder-list")
+        try """
+        #!/bin/sh
+        for file in "$1"/*; do
+            if [ -f "$file" ]; then printf 'f%s\\0' "$file"; fi
+        done
+        """.write(to: adapter, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: adapter.path)
+
+        let pane = PaneModel(path: Data(local.path.utf8), listingExecutable: adapter.path)
+        defer { pane.stop() }
+        pane.openSMBMount(share.path, address: try XCTUnwrap(SMBShareAddress("smb://nas.example.test/Team")))
+        pane.open(projects.path)
+        try await waitUntil("the share folder lists the original file") {
+            !pane.loading && pane.items.map(\.name) == ["Before.txt"]
+        }
+
+        try files.moveItem(at: share, to: hidden)
+        try files.createDirectory(at: projects, withIntermediateDirectories: true)
+        try Data().write(to: projects.appendingPathComponent("Unrelated.txt"))
+        pane.volumeDidUnmount(share)
+        let warning = "The SMB share on nas.example.test was unmounted."
+
+        pane.reload()
+        try await waitUntil("retry settles while the share is unmounted") { !pane.loading }
+        XCTAssertEqual(pane.listingError, warning)
+        XCTAssertTrue(pane.items.isEmpty)
+
+        pane.open(local.path)
+        try await waitUntil("navigation away from the share lists the local file") {
+            !pane.loading && pane.items.map(\.name) == ["Local.txt"]
+        }
+        pane.back()
+        try await waitUntil("back navigation settles while the share is unmounted") { !pane.loading }
+        XCTAssertEqual(pane.navigation.path, projects.path)
+        XCTAssertEqual(pane.listingError, warning)
+        XCTAssertTrue(pane.items.isEmpty)
+
+        try files.removeItem(at: share)
+        try files.moveItem(at: hidden, to: share)
+        try files.moveItem(at: projects.appendingPathComponent("Before.txt"),
+                           to: projects.appendingPathComponent("After.txt"))
+        pane.volumeDidMount(share)
+        try await waitUntil("the same mount path lists the restored share") {
+            !pane.loading && pane.items.map(\.name) == ["After.txt"]
+        }
+        XCTAssertNil(pane.listingError)
+    }
+
     @MainActor
     func testRemountRelistsDisconnectedPaneAndPreservesOtherPane() async throws {
         let files = FileManager.default
