@@ -284,7 +284,7 @@ fn a_directory_replaced_during_a_scan_has_no_comparison_identity() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn moving_a_child_during_a_scan_withholds_subtree_comparison() {
+fn moving_a_child_during_a_scan_withholds_growth_evidence() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().join("chosen");
     let child = root.join("child");
@@ -300,6 +300,15 @@ fn moving_a_child_during_a_scan_withholds_subtree_comparison() {
     })
     .unwrap();
     assert!(moved);
+    assert_eq!(summary.status, ScanStatus::Complete);
     assert_eq!(summary.totals.logical_bytes, 13);
-    assert!(serde_json::to_value(summary).unwrap()["subtrees"].is_null());
+    let evidence = serde_json::to_value(summary).unwrap();
+    assert!(evidence["local_root"].is_null());
+    assert!(evidence["subtrees"].is_null());
+
+    let stable = scan(&root, &[], &AtomicBool::new(false), |_| Ok(())).unwrap();
+    assert_eq!(stable.totals.logical_bytes, 0);
+    let evidence = serde_json::to_value(stable).unwrap();
+    assert!(evidence["local_root"].is_object());
+    assert_eq!(evidence["subtrees"], serde_json::json!([]));
 }

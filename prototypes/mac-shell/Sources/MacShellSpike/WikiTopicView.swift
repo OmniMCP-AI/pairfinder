@@ -229,7 +229,14 @@ struct WikiTopicView: View {
                 .font(.headline)
             ScrollView {
                 if let review {
-                    reportText(review.text)
+                    let text = review.inputs.workflow == .revision
+                        ? review.text.replacingOccurrences(
+                            of: #"\nSource version fingerprint: [0-9a-f]{64}\n\z"#,
+                            with: "",
+                            options: .regularExpression
+                        )
+                        : review.text
+                    reportText(text)
                 } else {
                     Text(inputs.workflow == .saved ? "Preview against the reviewed paths to see changes." :
                         "Preview the evidence before saving a new note.")

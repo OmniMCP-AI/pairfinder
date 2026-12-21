@@ -11,7 +11,9 @@ PairFinder asks for a new preview.
 To revisit a topic, select **Refresh Topic**, pick a starting note in the vault root, and
 choose a fresh revision filename. **Preview** shows source changes and the diff.
 **Save Revision** creates a separate copy and carries forward handwritten material outside
-the generated section. Edits inside the generated section require a manual merge.
+the generated section. If a readable source changes after you preview, review it again before
+saving, even if the sampled lines are the same. Edits inside the generated section
+require a manual merge.
 
 To preview the same set of sources again, select **Saved Sources**, choose the vault and
 starting note, and click **Review Saved Paths**. Check the recorded paths and fingerprint

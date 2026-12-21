@@ -33,6 +33,8 @@ the saved baseline. **Child Folder Changes** compares matching immediate
 subfolders from the two complete scans. New, missing, replaced and hard-linked
 subfolders receive a status without a byte estimate. Use **Clear Scan History**
 in Disk Usage to forget those folder baselines.
+If Disk Usage detects changes to the selected folder or its immediate entries during the scan,
+it skips saving or comparing a growth baseline because the totals may include paths that moved away.
 
 When space needs attention, the browser shows a single notice for the monitored volumes.
 **Review Free Space** opens the Free Space window with a warned volume selected. The window
