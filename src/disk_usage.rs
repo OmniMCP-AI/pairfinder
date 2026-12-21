@@ -194,22 +194,18 @@ fn scan_with_directory(
         device: 0,
         next_update: Instant::now(),
     };
-    let mut local_root = None;
-    let mut root_stat = None;
+    let mut comparison_root = None;
     (scanner.emit)(Event::Progress(scanner.totals))?;
     if !scanner.cancelled() {
         match open() {
             Ok((mut directory, stat)) => {
                 scanner.scope.check_directory(Path::new(""), &stat)?;
-                if comparison_path.is_some() {
-                    local_root = local_identity(&directory, &stat);
-                    if local_root
-                        .as_ref()
-                        .is_some_and(|root| root.volume.is_some())
-                    {
+                if let Some(root) = comparison_path.and_then(|_| local_identity(&directory, &stat))
+                {
+                    if root.volume.is_some() {
                         scanner.subtrees = Some(Vec::new());
-                        root_stat = Some(stat);
                     }
+                    comparison_root = Some((root, stat));
                 }
                 let root_id = identity(&stat);
                 scanner.device = root_id.0;
@@ -226,28 +222,19 @@ fn scan_with_directory(
     } else {
         ScanStatus::Complete
     };
-    // A completed scan may have read the old directory through its open fd
-    // after the selected path was removed, renamed or mounted over.
-    let mut subtrees = None;
-    let local_root = local_root.filter(|expected| {
+    // A completed scan can include bytes from a root or child that was moved
+    // away during traversal. Keep the observed totals for browsing, but don't
+    // use them as growth evidence if the root or its direct entries changed.
+    let local_root = comparison_root.and_then(|(expected, before)| {
         if status != ScanStatus::Complete {
-            return false;
+            return None;
         }
-        let Some((directory, stat)) =
-            comparison_path.and_then(|path| scoped_directory(path, &[]).ok())
-        else {
-            return false;
-        };
-        if local_identity(&directory, &stat).as_ref() != Some(expected) {
-            return false;
-        }
-        // Only attribute changes when the root's direct directory entries
-        // stayed in place for this pass over the live tree.
-        if root_stat.is_some_and(|before| directory_unchanged(&before, &stat)) {
-            subtrees = scanner.subtrees.take();
-        }
-        true
+        let (directory, stat) = scoped_directory(comparison_path?, &[]).ok()?;
+        (directory_unchanged(&before, &stat)
+            && local_identity(&directory, &stat).as_ref() == Some(&expected))
+        .then_some(expected)
     });
+    let subtrees = local_root.as_ref().and(scanner.subtrees);
     let summary = Summary {
         status,
         totals: scanner.totals,
