@@ -533,6 +533,13 @@ if the edited tag or item changed. If another file takes the selected item's
 place while the editor is open, reopen **Finder Tags…** from the replacement's
 row to edit it. The editor supports modern Finder tags.
 
+In a packaged macOS fixture run, Finder’s **Get Info** displayed the original
+tag and the red tag added in PairFinder. After an independent green tag was
+written to the file’s Finder metadata, **Refresh** showed it and **Undo Last
+Tag Edit** removed only the red tag. The original blue tag, the green tag, and
+a separate extended attribute survived. Applying again with the file locked
+reported a write error and left the metadata intact.
+
 Open **Tag Collections…** in the toolbar to save a name, Finder tag, optional
 color and filename filter. Choose the folders to search, then save. **Refresh**
 reads current tags and lists matching original file paths. Each folder reports
