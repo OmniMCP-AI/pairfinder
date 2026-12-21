@@ -1,6 +1,6 @@
 //! Experimental opt-in stdio host. See the security limitations in docs/mcp-experimental.md.
 #[cfg(unix)]
-use pairfinder_core::mcp::{Access, Server, SpringCleaningV1Grant};
+use pairfinder_core::mcp::{Access, Server, SpringCleaningV1Grant, ToolListConnection};
 #[cfg(unix)]
 use rmcp::ServiceExt;
 #[cfg(unix)]
@@ -12,7 +12,10 @@ use std::{
     task::{Context, Poll},
 };
 #[cfg(unix)]
-use tokio::io::{AsyncRead, ReadBuf};
+use tokio::{
+    io::{AsyncRead, ReadBuf},
+    sync::watch,
+};
 
 #[cfg(target_os = "macos")]
 #[path = "mcp_local_approval/mod.rs"]
@@ -94,7 +97,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .then(|| SpringCleaningV1Grant::approve(&root))
             .transpose()?,
     };
-    let mut server = Server::new(access.clone());
+    let (tool_list, connection) = watch::channel(ToolListConnection::Open);
+    let mut server = Server::new(access.clone()).with_tool_list_changes(connection);
     if let Some(grant) = &skill_grant {
         server = server.with_spring_cleaning_v1(grant.clone());
         #[cfg(target_os = "macos")]
@@ -113,11 +117,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let grants = ConnectionGrants {
         metadata: access,
         skill: skill_grant,
+        tool_list,
     };
     let signal_grants = grants.clone();
     let signal_task = tokio::spawn(async move {
         if revoke_signal.recv().await.is_some() {
             signal_grants.revoke();
+            signal_grants.tool_list.send_if_modified(|state| {
+                if *state != ToolListConnection::Open {
+                    return false;
+                }
+                *state = ToolListConnection::Revoked;
+                true
+            });
         }
     });
     let serve = async {
@@ -135,7 +147,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         _ = terminate.recv() => Ok(()),
         _ = interrupt.recv() => Ok(()),
     };
-    grants.revoke();
+    grants.close();
     signal_task.abort();
     result?;
     Ok(())
@@ -146,6 +158,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 struct ConnectionGrants {
     metadata: Arc<Access>,
     skill: Option<SpringCleaningV1Grant>,
+    tool_list: watch::Sender<ToolListConnection>,
 }
 
 #[cfg(unix)]
@@ -155,6 +168,11 @@ impl ConnectionGrants {
             grant.revoke();
         }
         self.metadata.revoke_all();
+    }
+
+    fn close(&self) {
+        self.revoke();
+        self.tool_list.send_replace(ToolListConnection::Closed);
     }
 }
 
@@ -180,7 +198,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for RevokeOnInputEnd<R> {
         // RMCP drains responses before cancelling in-flight requests on EOF.
         if eof || matches!(result, Poll::Ready(Err(_))) {
             if let Some(grants) = reader.grants.take() {
-                grants.revoke();
+                grants.close();
             }
         }
         result
@@ -228,6 +246,7 @@ mod tests {
             grants: Some(ConnectionGrants {
                 metadata: access,
                 skill: Some(grant),
+                tool_list: watch::channel(ToolListConnection::Open).0,
             }),
         };
         let mut byte = [0u8];

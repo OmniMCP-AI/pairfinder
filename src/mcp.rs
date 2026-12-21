@@ -1,6 +1,6 @@
 //! Experimental, opt-in MCP access. See docs/mcp-experimental.md for limitations.
 #[cfg(unix)]
-pub use crate::mcp_server::Server;
+pub use crate::mcp_server::{Server, ToolListConnection};
 #[cfg(unix)]
 #[path = "mcp_disk.rs"]
 mod disk;

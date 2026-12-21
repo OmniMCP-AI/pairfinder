@@ -8,14 +8,22 @@ use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{
         CacheScope, CallToolResult, ContentBlock, ListToolsResult, PaginatedRequestParams,
-        ProtocolVersion, ServerCapabilities, ServerConfig,
+        ProtocolVersion, ServerCapabilities, ServerConfig, SubscriptionFilter,
     },
     schemars,
-    service::RequestContext,
+    service::{NotificationContext, RequestContext, SubscriptionContext},
     tool, tool_handler, tool_router, RoleServer, ServerHandler,
 };
 use serde::{Deserialize, Serialize};
-use std::{io, path::Path, sync::Arc};
+use std::{
+    io,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+use tokio::sync::watch;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct PathRequest {
@@ -54,6 +62,20 @@ pub struct Server {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     spring_cleaning_moves_v1: Option<Arc<SpringCleaningMoveAccess>>,
     slots: Arc<tokio::sync::Semaphore>,
+    tool_list_changes: Option<ToolListChanges>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ToolListConnection {
+    Open,
+    Revoked,
+    Closed,
+}
+
+#[derive(Clone)]
+struct ToolListChanges {
+    connection: watch::Receiver<ToolListConnection>,
+    legacy_initialized: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -113,6 +135,7 @@ impl Server {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             spring_cleaning_moves_v1: None,
             slots: Arc::new(tokio::sync::Semaphore::new(capacity.min(4))),
+            tool_list_changes: None,
         }
     }
 
@@ -123,7 +146,20 @@ impl Server {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             spring_cleaning_moves_v1: None,
             slots: Arc::new(tokio::sync::Semaphore::new(capacity.min(4))),
+            tool_list_changes: None,
         }
+    }
+
+    /// Enable tool-list notifications for a standalone connection, after its grants are revoked.
+    pub fn with_tool_list_changes(
+        mut self,
+        connection: watch::Receiver<ToolListConnection>,
+    ) -> Self {
+        self.tool_list_changes = Some(ToolListChanges {
+            connection,
+            legacy_initialized: Arc::new(AtomicBool::new(false)),
+        });
+        self
     }
 
     /// Enable the reviewed skill on the server instance for the approved connection.
@@ -453,7 +489,76 @@ impl ServerHandler for Server {
     }
 
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let capabilities = ServerCapabilities::builder().enable_tools();
+        let capabilities = if self.tool_list_changes.is_some() {
+            capabilities.enable_tool_list_changed()
+        } else {
+            capabilities
+        };
+        ServerConfig::new(capabilities.build())
+    }
+
+    async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
+        let Some(changes) = &self.tool_list_changes else {
+            return;
+        };
+        if !context
+            .peer
+            .peer_info()
+            .is_some_and(|info| info.protocol_version < ProtocolVersion::V_2026_07_28)
+            || changes.legacy_initialized.swap(true, Ordering::Relaxed)
+        {
+            return;
+        }
+        let revoked = changes
+            .connection
+            .clone()
+            .wait_for(|state| *state != ToolListConnection::Open)
+            .await
+            .is_ok_and(|state| *state == ToolListConnection::Revoked);
+        if revoked {
+            let _ = context.peer.notify_tool_list_changed().await;
+        }
+    }
+
+    fn accepted_subscription_filter(
+        &self,
+        requested: &SubscriptionFilter,
+    ) -> Option<SubscriptionFilter> {
+        let changes = self.tool_list_changes.as_ref()?;
+        let mut accepted = SubscriptionFilter::default();
+        if *changes.connection.borrow() == ToolListConnection::Open {
+            accepted.tools_list_changed = requested.tools_list_changed;
+        }
+        Some(accepted)
+    }
+
+    async fn listen(&self, context: SubscriptionContext) -> Result<(), rmcp::ErrorData> {
+        let Some(changes) = &self.tool_list_changes else {
+            return Ok(());
+        };
+        let mut connection = changes.connection.clone();
+        let listen = async {
+            if context.accepted().tools_list_changed == Some(true) {
+                // Retain the change if a signal arrives while the SDK is sending the acknowledgment.
+                let revoked = connection
+                    .wait_for(|state| *state != ToolListConnection::Open)
+                    .await
+                    .is_ok_and(|state| *state == ToolListConnection::Revoked);
+                if revoked {
+                    let _ = context.sink().notify_tool_list_changed().await;
+                }
+            }
+            let _ = connection
+                .wait_for(|state| *state == ToolListConnection::Closed)
+                .await;
+        };
+        tokio::select! {
+            biased;
+            _ = context.cancelled() => {},
+            _ = listen => {},
+        }
+        Ok(())
     }
 }
 

@@ -93,8 +93,11 @@ Results contain counts, sizes, and relative names. Raw content preview and
 
 Tool discovery reflects the active grants. A metadata-only connection lists
 directory, search, metadata preview and disk usage tools. Duplicate scanning
-appears only with an active duplicate grant. Clients can refresh the tool list
-after grants change, and each call still checks its own path and permissions.
+appears only with an active duplicate grant. After `SIGUSR1` revokes the grants,
+the stdio host sends `notifications/tools/list_changed` to an initialized legacy
+client or to 2026-07-28 clients that requested `toolsListChanged` through
+`subscriptions/listen`. Modern tool lists have a zero cache TTL. Each call
+checks its own path and permissions, including calls made with cached tool names.
 
 Both disk tools take a directory `path` and a numeric `limit` for result details.
 They use the same counting and byte comparison as the local tools. Both scan up
