@@ -1111,11 +1111,11 @@ must work without a prompt.
 
 Choose **Open Remote Terminal…** in the SSH browser or a connected Send To
 SSH folder. Review the OpenSSH account, host alias and current remote folder,
-then choose **Open Terminal**. Allow PairFinder to control Terminal if macOS
-asks. Terminal opens a separate interactive SSH session and shows connection
-errors if the host goes offline or the folder is unavailable. The remote
-folder must have a UTF-8 path without control characters, and the remote
-account must allow a shell session.
+then choose **Open Terminal**. PairFinder asks macOS to open a temporary,
+single-use command file in Terminal. Terminal opens a separate interactive SSH
+session and shows connection errors if the host goes offline or the folder is
+unavailable. The remote folder must have a UTF-8 path without control characters,
+and the remote account must allow a shell session.
 
 The packaged fixture displayed the saved account, host alias and exact current
 folder in the remote Terminal confirmation. A follow-up on macOS 27.2.1 ran
@@ -1131,8 +1131,8 @@ a new Apple Terminal shell. Two working-directory samples matched the exact
 Left pane folder, including spaces, an apostrophe and Unicode. Teardown stopped
 the owned processes and removed the fixture. [Hosted local Terminal check](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50803348330/job/156782789073)
 
-Live SSH Terminal remains open. macOS reported that the fixture needed consent
-to send Terminal the remote launch command.
+The earlier AppleScript handoff required Automation consent. Live SSH Terminal
+acceptance for the command file handoff is still pending.
 
 Choose **Download…** beside a regular file, pick a local folder and review the
 remote path and local destination before choosing **Download**. The picker starts
