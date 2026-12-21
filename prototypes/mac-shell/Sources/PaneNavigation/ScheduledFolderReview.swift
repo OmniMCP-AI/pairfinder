@@ -27,6 +27,7 @@ public struct ScheduledFolderReview: Codable, Sendable {
     private var offline = false
     private var volumeArrival: VolumeArrival?
     private var snapshot: ScheduledReviewFolder.Snapshot?
+    private var lastCompleteSnapshot: ScheduledReviewFolder.Snapshot?
     public private(set) var isPaused = false
     public private(set) var isStopped = false
     public private(set) var history: [Entry] = []
@@ -49,6 +50,7 @@ public struct ScheduledFolderReview: Codable, Sendable {
         offline = false
         volumeArrival = nil
         snapshot = nil
+        lastCompleteSnapshot = nil
     }
 
     public mutating func pause() {
@@ -105,7 +107,7 @@ public struct ScheduledFolderReview: Codable, Sendable {
             clearGrant()
             return
         }
-        let added = current.additions(since: snapshot)
+        let added = current.additions(since: lastCompleteSnapshot)
         let scheduled = due.map { $0 <= now } ?? true
         let trigger: Trigger?
         if offline || volumeArrival == .pending {
@@ -116,6 +118,7 @@ public struct ScheduledFolderReview: Codable, Sendable {
         else { trigger = scheduled ? .scheduled : nil }
         offline = false
         snapshot = current
+        if !current.partial { lastCompleteSnapshot = current }
         if let trigger {
             record(.reviewed(files: current.files.count, folders: current.folders, added: added, partial: current.partial),
                    triggeredBy: trigger, folder: grant.path, at: now)
@@ -136,6 +139,7 @@ public struct ScheduledFolderReview: Codable, Sendable {
         offline = false
         volumeArrival = nil
         snapshot = nil
+        lastCompleteSnapshot = nil
         isPaused = false
     }
 
