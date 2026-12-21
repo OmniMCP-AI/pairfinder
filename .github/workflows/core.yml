@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Check portable operations on Windows
-        run: cargo test --no-default-features --lib --test listing --test listing_cli --test create --test zip_cli --test free_space --test space_cli --test compare_unsupported
+        run: cargo test --locked --no-default-features --lib --test listing --test listing_cli --test create --test zip_cli --test free_space --test space_cli --test compare_unsupported
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
@@ -19,7 +19,7 @@ jobs:
         id: windows-shell
         timeout-minutes: 5
         run: |
-          cargo build --no-default-features --bin pairfinder-list
+          cargo build --locked --no-default-features --bin pairfinder-list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet build prototypes/windows-shell
       - name: Check Windows shell listing, copies, and Recovery
@@ -73,7 +73,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends at-spi2-core dbus-daemon desktop-file-utils \
             gir1.2-atspi-2.0 gir1.2-gtk-4.0 libglib2.0-bin python3-gi xauth xdg-utils xvfb
       - name: Build the Linux shell helpers
-        run: cargo build --no-default-features --bin pairfinder-list --bin pairfinder-recovery
+        run: cargo build --locked --no-default-features --bin pairfinder-list --bin pairfinder-recovery
       - name: Check folder launches and reversible default selection
         timeout-minutes: 2
         run: sh prototypes/linux-shell/check-desktop.sh target/debug
@@ -85,8 +85,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test
-      - run: cargo test --features experimental-mcp --lib --bin pairfinder-mcp --test mcp --test mcp_protocol --test mcp_stdio
+      - run: cargo test --locked
+      - run: cargo test --locked --features experimental-mcp --lib --bin pairfinder-mcp --test mcp --test mcp_protocol --test mcp_stdio
       - name: Check the Mac shell and native fixtures
         if: runner.os == 'macOS'
         run: |
