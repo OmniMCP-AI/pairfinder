@@ -236,6 +236,10 @@ impl Bridge {
             "--error-on-no-transfer",
             "--immutable",
             "--inplace",
+            // A retryable error can leave a committed copy. Both rclone
+            // retry layers can repeat the upload and resolve the name again.
+            "--retries=1",
+            "--low-level-retries=1",
             "--stats=0",
             "--metadata",
             "--metadata-set",

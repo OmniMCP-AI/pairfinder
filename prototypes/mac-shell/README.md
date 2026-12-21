@@ -1040,7 +1040,8 @@ If Drive lists multiple matches, PairFinder reports the collision and asks you
 to check the reviewed name before retrying. The marker is stored as a Drive
 file property.
 Cancellation removes local staging data. A lost connection or cancellation
-after upload starts can leave a Drive object at the reviewed name. Choose
+after upload starts can leave a Drive object at the reviewed name. PairFinder
+disables rclone’s automatic retries for this upload. Choose
 **Check Drive for Copy** in the review to search the saved folder for that name
 using the selected account. This read-only check works if the SMB share is
 offline. It reports how many exact matches Drive returns and leaves the
