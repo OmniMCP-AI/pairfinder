@@ -118,6 +118,13 @@ final class VolumeReconnectTests: XCTestCase {
         XCTAssertFalse(left.loading)
         XCTAssertEqual(left.listingError, "The volume Team Share was unmounted.")
 
+        left.open("/Local")
+        try await waitUntil("the same pane lists a reachable folder after cancellation") {
+            !left.loading && left.items.map(\.name) == ["Local.txt"]
+        }
+        left.back()
+        XCTAssertEqual(left.listingError, "The volume Team Share was unmounted.")
+
         left.volumeDidMount(other)
         XCTAssertEqual(left.listingError, "The volume Team Share was unmounted.")
         XCTAssertTrue(files.createFile(atPath: remounted.path, contents: nil))
@@ -138,6 +145,57 @@ final class VolumeReconnectTests: XCTestCase {
         let processError = errno
         XCTAssertEqual(result, -1)
         XCTAssertEqual(processError, ESRCH)
+    }
+
+    @MainActor
+    func testStalledRemountListingPreservesPartialRowsAndCanBeRetried() async throws {
+        let files = FileManager.default
+        let fixture = files.temporaryDirectory.appendingPathComponent("pairfinder-volume-\(UUID().uuidString)")
+        try files.createDirectory(at: fixture, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: fixture) }
+
+        let share = URL(fileURLWithPath: "/Volumes/Team Share", isDirectory: true)
+        let folder = share.appendingPathComponent("Projects").path
+        let stall = fixture.appendingPathComponent("stall")
+        let adapter = fixture.appendingPathComponent("pairfinder-list")
+        try """
+        #!/bin/sh
+        if [ -e '\(stall.path)' ]; then
+            for row in One Two Three Four Five; do
+                printf 'f%s/%s.txt\\0' "$1" "$row"
+                /bin/sleep 0.3
+            done
+            exec /bin/sleep 20
+        fi
+        printf 'f%s/Complete.txt\\0' "$1"
+        """.write(to: adapter, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: adapter.path)
+
+        let pane = PaneModel(path: Data("/Local".utf8), listingExecutable: adapter.path, listingIdleTimeout: 1)
+        defer { pane.stop() }
+        pane.open(folder)
+        try await waitUntil("the share lists successfully before detaching") {
+            !pane.loading && pane.items.map(\.name) == ["Complete.txt"]
+        }
+        pane.volumeDidUnmount(share)
+        try Data().write(to: stall)
+        pane.volumeDidMount(share)
+        try await waitUntil("the remounted share keeps streaming rows past the first deadline") {
+            pane.loading && pane.items.contains { $0.name == "Five.txt" }
+        }
+        try await waitUntil("the stalled listing finishes with an error") { !pane.loading }
+        XCTAssertEqual(pane.listingError, "Incomplete listing: The folder listing stopped responding.")
+        XCTAssertEqual(pane.items.map(\.name), ["Five.txt", "Four.txt", "One.txt", "Three.txt", "Two.txt"])
+        XCTAssertNil(pane.listedDirectoryURL(for: Data(folder.utf8)))
+        XCTAssertEqual(pane.navigation.path, folder)
+        XCTAssertTrue(pane.navigation.canGoBack)
+
+        try files.removeItem(at: stall)
+        pane.reload()
+        try await waitUntil("retry replaces the partial listing") {
+            !pane.loading && pane.items.map(\.name) == ["Complete.txt"]
+        }
+        XCTAssertNil(pane.listingError)
     }
 
     @MainActor
