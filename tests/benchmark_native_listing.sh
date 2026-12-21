@@ -5,6 +5,7 @@ repo="$(cd "$(dirname "$0")/.." && pwd -P)"
 scratch="$(mktemp -d /private/tmp/pairfinder-native-listing.XXXXXX)"
 app="$scratch/PairFinder.app"
 fixture_id="ai.omnimcp.pfbench.${scratch##*.}"
+fixture_plist="$HOME/Library/Preferences/$fixture_id.plist"
 probe_pid=
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
@@ -18,7 +19,20 @@ fixture_preferences_present() {
 
 clear_fixture_preferences() {
     if fixture_preferences_present "$@"; then
-        /usr/bin/defaults "$@" delete "$fixture_id" || return
+        if ! /usr/bin/defaults "$@" delete "$fixture_id" 2>/dev/null; then
+            # defaults can read an empty normal plist but report no domain to delete.
+            [[ $# -eq 0 && -f $fixture_plist && ! -L $fixture_plist ]] || return 1
+            python3 - "$fixture_plist" <<'PY' || return
+import plistlib
+from pathlib import Path
+from sys import argv
+
+plist = Path(argv[1])
+if plistlib.loads(plist.read_bytes()) != {}:
+    raise SystemExit(1)
+plist.unlink()
+PY
+        fi
     fi
     ! fixture_preferences_present "$@"
 }
@@ -61,7 +75,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-if fixture_preferences_present || fixture_preferences_present -currentHost; then
+if [[ -e $fixture_plist || -L $fixture_plist ]] ||
+    fixture_preferences_present || fixture_preferences_present -currentHost; then
     printf 'Fixture preferences domain %s is already in use\n' "$fixture_id" >&2
     exit 1
 fi

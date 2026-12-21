@@ -1456,6 +1456,34 @@ Launch Services registration, fixture preferences and files when it exits.
 The benchmark bundle uses a unique identifier with Finder Services and URL
 scheme registrations removed.
 
+On 2026-12-21, commit `de608c2bf74a4d8ca2ceed8301ffdb99aaf85a3d` ran with
+the isolated benchmark bundle on an Apple M4 Mac mini with 24 GiB RAM, macOS
+27.2.1 (26B131) and an internal APFS SSD. Each launch used a fresh app process
+and the same newly created, cache-warm folder of 100,000 empty files. The
+optimized build finished with a debug-info stripping warning because
+`rust-objcopy` could not load `libLLVM`.
+
+| Trial | First accessible window | First visible file | Scroll confirmed | All 100,000 rows |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1.009442 s | 1.117986 s | 1.128493 s | 1.249507 s |
+| 2 | 0.528740 s | 0.571037 s | 0.578406 s | 0.704027 s |
+| 3 | 0.555765 s | 0.596784 s | 0.605681 s | 0.830202 s |
+| 4 | 0.540464 s | 0.585496 s | 0.592843 s | 0.714295 s |
+| 5 | 0.525754 s | 0.650216 s | 0.657960 s | 0.777558 s |
+| 6 | 0.535372 s | 0.579809 s | 0.589825 s | 0.708396 s |
+| 7 | 0.525606 s | 0.624587 s | 0.632324 s | 0.887993 s |
+
+All seven trials met the 1.5-second launch target. Six met the one-second
+scroll target. The first window became accessible at 1.009442 s and scrolling
+was confirmed 119.051 ms later. The first-launch scroll miss remains open in
+[#10](https://github.com/OmniMCP-AI/pairfinder/issues/10).
+
+The probe reported all seven trials. The wrapper exited with status 1 during
+teardown because `defaults read` found the generated domain while
+`defaults delete` reported it absent. The generated normal preferences file
+was verified to contain an empty dictionary and removed manually. The temporary
+Launch Services registration, processes and trial files were verified removed.
+
 On 2026-12-21, commit `135562e4ebd20bafba3e69c8222608527aca1e51` was
 measured on an Apple M4 Mac mini with 24 GiB RAM, macOS 27.2.1 (26B131),
 Swift 6.4, Rust 1.98.0 and an internal APFS SSD. The fixture was newly
