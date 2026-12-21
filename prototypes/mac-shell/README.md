@@ -1037,6 +1037,20 @@ file already at the destination. Set `PAIRFINDER_RECOVERY` to use a custom adapt
 [Safe Delete and Recovery](../../docs/recovery.md) for setup and filesystem
 requirements.
 
+On macOS 27.2.1 (26B131), the packaged app at `0d7c69a` remembered a private
+Recovery folder on a disposable HFS+ disk image. After detaching the image and
+relaunching, the Recovery sheet reported the missing folder, disabled the move,
+and offered **Choose Recovery Folder…**. Canceling the picker preserved the
+selected file byte-for-byte. Choosing an owner-only folder on the source volume
+and approving the move put those same bytes in that folder's Recovery record.
+
+Writing 49,111,040 bytes to a filler file on the 48 MiB image left zero bytes
+available there. The approved move reported **No space left on device**. The source bytes stayed
+intact and the chosen Recovery folder remained empty. The picker still offered
+**Cancel**. After freeing the fixture's allocation, explicitly choosing a second
+private folder on the same volume and approving the move recovered the exact
+bytes. Neither failure offered a Trash or permanent-delete action.
+
 Select files or folders in one pane and choose **Cold Storage…**. Select an archive
 folder outside the selection, preferably on a separate disk. Review the included
 paths and choose **Create Verified Archive**. PairFinder checks the selection
