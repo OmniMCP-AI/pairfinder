@@ -10,6 +10,7 @@ struct PaneTable: NSViewRepresentable {
     let selection: Set<Item.ID>
     let rowHeight: CGFloat
     let wantsFocus: Bool
+    let focusRequest: Int
     let onFocus: () -> Void
     let onSelect: (Set<Item.ID>) -> Void
     let onOpen: (Item) -> Void
@@ -72,7 +73,7 @@ struct PaneTable: NSViewRepresentable {
         private var rows: [Item] = []
         private var order: Int?
         private var updatingSelection = false
-        private var requestedFocus = false
+        private var requestedFocus: Int?
         private var sharingPicker: NSSharingServicePicker?
         private let cellID = NSUserInterfaceItemIdentifier("File")
         private let folderIcon = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
@@ -107,14 +108,14 @@ struct PaneTable: NSViewRepresentable {
                 table.selectRowIndexes(indexes, byExtendingSelection: false)
             }
 
-            if view.wantsFocus && !requestedFocus {
+            if view.wantsFocus && requestedFocus != view.focusRequest {
                 DispatchQueue.main.async { [weak self, weak table] in
                     guard let self, self.view.wantsFocus, let table, let window = table.window,
                           window.attachedSheet == nil, window.firstResponder !== table else { return }
                     window.makeFirstResponder(table)
                 }
             }
-            requestedFocus = view.wantsFocus
+            requestedFocus = view.wantsFocus ? view.focusRequest : nil
         }
 
         private func selectedIDs(in table: NSTableView) -> Set<Item.ID> {

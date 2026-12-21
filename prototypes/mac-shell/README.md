@@ -140,10 +140,14 @@ that pane. Use **Retry** when the location becomes available or choose
 **Open Home** to browse from your home folder. **Back** returns to the original
 path. The other pane and tabs remain usable.
 
-The packaged Mac app restored a named workspace after quitting and relaunching.
-With the left location temporarily unavailable, the right pane still showed its
-filtered listing. **Retry** restored the left listing and its saved filter after
-the folder returned.
+On an Apple M4 Mac mini running macOS 27.2.1, the packaged app restored two tabs
+per pane after quitting and relaunching. Each tab kept its location, filename
+filter and Back history. Opening the workspace immediately after saving also
+returned keyboard focus to the saved pane, where Command-Left navigated Back.
+Closing and reopening a tab preserved its filter and history. With a disposable
+disk image detached, reopening its tab kept the saved path and showed a listing
+error while the other pane continued to navigate. After reattaching the image,
+**Retry** restored the filtered listing.
 
 When macOS restores a window, PairFinder restores its open tabs, filters, groups,
 pins, active pane, and manual grouping choices.
