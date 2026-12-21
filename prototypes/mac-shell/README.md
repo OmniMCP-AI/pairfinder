@@ -1136,6 +1136,19 @@ reports the collision when Drive lists both. A reviewed create-only upload
 requires the helper. The regular app build and browse, preview, download and
 copy-name checks continue to use the existing rclone installation.
 
+A macOS 27.2.1 (26B131) loopback check ran `pairfinder-cloud` with rclone
+1.76.0 and the create-only helper across a real read-only SMB2 mount and a
+synthetic HTTPS Drive provider. The helper used a fixture TLS certificate
+trusted only in its test process. The relay browsed and pinned the Shared Drive
+folder, verified a 45-byte copy by name, size, SHA-256 and transfer marker, and
+preserved the original. A changed folder ID, a read-only account, an existing
+name, a concurrent duplicate, and a provider permission denial all stopped
+confirmation. When the provider committed the file and closed the connection,
+the relay reported an unconfirmed upload. The exact-name check found one match
+after the SMB mount was removed. Cancelling a stalled upload reaped the helper
+and removed the local stage. The native review sheet and live NAS and Shared
+Drive credentials remain separate release checks.
+
 Choose **SMB…**, enter an address like `smb://server/share`, then choose
 **Connect**. Enter account details in the macOS sign-in prompt if it appears.
 Use **Cancel** to stop a pending connection. PairFinder opens the mounted share
