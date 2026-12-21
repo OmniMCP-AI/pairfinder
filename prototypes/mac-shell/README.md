@@ -665,7 +665,7 @@ folder must already exist. Each approved copy rechecks the reviewed file and
 folders and publishes only to an empty destination. Compare shows occupied
 destinations, and **Copy Results** shows which files were copied, cancelled,
 or skipped. Choose **Cancel** to close the review before copying. Use **Stop
-Copying** during the batch to cancel the active file before publication and
+Copying** during the batch to request cancellation before publication and
 skip the rest. PairFinder shows **Stopping copies…** until the helper reports
 the active file's outcome. Use **Undo…** on an unchanged copy to move it into
 an owner-only Recovery folder on the receiving volume.
