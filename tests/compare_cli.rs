@@ -389,6 +389,75 @@ fn reports_nested_differences_and_keeps_an_unavailable_side_explicit() -> std::i
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+fn stopping_a_reviewed_copy_keeps_completed_copies_and_their_undo() -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::net::UnixStream;
+
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path().canonicalize()?;
+    let left = root.join("left");
+    let right = root.join("right");
+    let recovery = root.join("recovery");
+    fs::create_dir(&left)?;
+    fs::create_dir(&right)?;
+    fs::DirBuilder::new().mode(0o700).create(&recovery)?;
+    let files = ["completed", "active", "pending"];
+    for name in files {
+        fs::write(left.join(name), name)?;
+    }
+
+    let compare = env!("CARGO_BIN_EXE_pairfinder-compare");
+    let run = |command: &mut Command| -> std::io::Result<Value> {
+        let output = command.output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let preview = run(Command::new(compare).arg(&left).arg(&right))?;
+    let evidence = |name: &str| {
+        preview["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["path"] == name)
+            .unwrap()["copy"]["evidence"]
+            .as_str()
+            .unwrap()
+    };
+    let (reader, mut writer) = UnixStream::pair()?;
+    let completed = run(Command::new(compare)
+        .args(["--copy", evidence("completed"), "--cancel-stdin"])
+        .stdin(OwnedFd::from(reader.try_clone()?)))?;
+    assert_eq!(completed["status"], "copied");
+
+    writer.write_all(&[1])?;
+    let cancelled = run(Command::new(compare)
+        .args(["--copy", evidence("active"), "--cancel-stdin"])
+        .stdin(OwnedFd::from(reader)))?;
+    assert_eq!(cancelled["status"], "cancelled");
+    assert!(cancelled["undo"].is_null());
+    assert_eq!(fs::read(right.join("completed"))?, b"completed");
+    assert_eq!(fs::read_dir(&right)?.count(), 1);
+    for name in files {
+        assert_eq!(fs::read(left.join(name))?, name.as_bytes());
+    }
+
+    let receipt = completed["undo"].as_str().unwrap();
+    let undone = run(Command::new(compare)
+        .args(["--undo-copy", receipt])
+        .arg(&recovery))?;
+    assert_eq!(undone["status"], "undone");
+    assert_eq!(fs::read_dir(&right)?.count(), 0);
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
 fn selected_copy_preserves_concurrent_edits_and_unselected_entries() -> std::io::Result<()> {
     let fixture = tempfile::tempdir()?;
     let left = fixture.path().join("left");

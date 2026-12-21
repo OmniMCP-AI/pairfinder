@@ -651,6 +651,18 @@ impl OperationJournal {
         write: impl FnOnce(&mut File) -> io::Result<()>,
         revalidate: impl Fn(&File) -> io::Result<()>,
     ) -> io::Result<CopyOutcome> {
+        self.write_file_copy_with_cancellation(source, destination, write, revalidate, None)
+    }
+
+    pub(crate) fn write_file_copy_with_cancellation(
+        &self,
+        source: &Path,
+        destination: &Path,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+        revalidate: impl Fn(&File) -> io::Result<()>,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> io::Result<CopyOutcome> {
+        check_copy_cancelled(cancelled)?;
         self.protect(source)?;
         self.protect(destination)?;
         let (parent, name) = split_open(destination)?;
@@ -676,7 +688,7 @@ impl OperationJournal {
                 tree: None,
                 revalidate: Some(&revalidate),
             },
-            None,
+            cancelled,
         )
     }
 
