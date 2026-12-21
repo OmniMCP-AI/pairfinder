@@ -18,6 +18,8 @@
     <string>13.0</string>
     <key>NSAppleEventsUsageDescription</key>
     <string>PairFinder uses Terminal to open the SSH session you choose.</string>
+    <key>NSNetworkVolumesUsageDescription</key>
+    <string>PairFinder reads the network folders you browse and accesses files for the actions you choose.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
