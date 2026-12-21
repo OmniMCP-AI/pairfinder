@@ -19,6 +19,41 @@ func reviewOutput(_ arguments: [Data]) throws -> Data {
     return output
 }
 
+func applyCorrectedGrouping(_ arguments: [Data], journal: URL) throws -> CleaningBatch {
+    let adapter = Process()
+    let input = Pipe()
+    let stdout = Pipe()
+    adapter.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
+    adapter.arguments = arguments.map { String(decoding: $0, as: UTF8.self) } + ["--native-review", journal.path]
+    adapter.standardInput = input
+    adapter.standardOutput = stdout
+    try adapter.run()
+    defer {
+        try? input.fileHandleForWriting.close()
+        adapter.waitUntilExit()
+    }
+
+    let output = stdout.fileHandleForReading
+    var line = Data()
+    while let byte = try output.read(upToCount: 1), !byte.isEmpty, byte.first != 10 {
+        line.append(byte)
+    }
+    let review = try CleaningCommands.decode(CleaningReport.self, from: line)
+    guard let move = review.plan?.moves.first(where: { $0.source == ["Private draft.docx"] }) else {
+        throw CocoaError(.featureUnsupported)
+    }
+    try check(move.destination == ["Private", "Drafts", "Private draft.docx"],
+              "The corrected plan should group the draft under its customer.")
+    var selection = try JSONEncoder().encode(CleaningSelection(selected: [move.id]))
+    selection.append(10)
+    try input.fileHandleForWriting.write(contentsOf: selection)
+    try input.fileHandleForWriting.close()
+    let result = output.readDataToEndOfFile()
+    adapter.waitUntilExit()
+    try check(adapter.terminationStatus == 0, "Applying the corrected plan failed.")
+    return try CleaningCommands.decode(CleaningBatch.self, from: result)
+}
+
 func samplePreview(for review: SkillReview) throws -> SkillSampleSelection.Preview {
     let selection = try SkillSampleSelection(review: review)
     guard let arguments = selection.request.reviewArguments(
@@ -44,7 +79,44 @@ func runFixture() throws {
     let source = fixture.appendingPathComponent("private-original-folder")
     let recipient = fixture.appendingPathComponent("recipient-folder")
     let original = SpringCleaningRequest(root: Data(source.path.utf8))
-    let portable = try SpringCleaningSkill(name: "customer-draft-review", draftsWithCustomers: true)
+    let journal = fixture.appendingPathComponent("private-journal")
+    let purposeStorage = fixture.appendingPathComponent("private-purpose-store")
+    try files.createDirectory(at: source, withIntermediateDirectories: false)
+    try files.createDirectory(at: source.appendingPathComponent("private-exclusion"), withIntermediateDirectories: false)
+    try Data("synthetic document".utf8).write(to: source.appendingPathComponent("Private draft.docx"))
+    try Data().write(to: source.appendingPathComponent("Private signed.pdf"))
+    let originalArguments = original.reviewArguments(
+        folderApproved: false, draftsWithCustomers: nil, exclusions: "private-exclusion",
+        purposeStorage: purposeStorage.path
+    )
+    guard let originalArguments else { throw CocoaError(.featureUnsupported) }
+    try check(originalArguments.contains(Data("--purpose-storage".utf8)), "Built-in review still reads purpose.")
+    let originalReview = try CleaningCommands.decode(CleaningReport.self, from: reviewOutput(originalArguments))
+    let originalDraft = originalReview.entries.first { $0.path == ["Private draft.docx"] }
+    try check(originalDraft?.proposed == ["Drafts", "Private", "Private draft.docx"],
+              "The initial review should group drafts together before the correction.")
+
+    let correctedRecipe = SpringCleaningSkill.Recipe(draftsWithCustomers: true)
+    guard let correctedArguments = original.reviewArguments(
+        folderApproved: false, draftsWithCustomers: correctedRecipe.draftsWithCustomers, exclusions: "private-exclusion",
+        purposeStorage: purposeStorage.path
+    ) else { throw CocoaError(.featureUnsupported) }
+    let batch = try applyCorrectedGrouping(correctedArguments, journal: journal)
+    let destination = source.appendingPathComponent("Private/Drafts/Private draft.docx")
+    try check(files.fileExists(atPath: destination.path), "The approved correction did not apply.")
+    guard let completedRecipe = correctedRecipe.afterApplying(batch) else {
+        throw NSError(domain: "Spring Cleaning skill fixture", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: "The successful correction lost its export recipe."])
+    }
+    let incomplete = CleaningBatch(id: batch.id, rootDisplay: batch.rootDisplay, steps: [])
+    try check(correctedRecipe.afterApplying(incomplete) == nil, "An empty result counted as a successful correction.")
+    if let completedStep = batch.steps.first {
+        let skipped = CleaningBatch.Step(action: completedStep.action, status: .skipped, message: nil,
+                                         restoreConflict: nil, restorePath: nil)
+        let partial = CleaningBatch(id: batch.id, rootDisplay: batch.rootDisplay, steps: batch.steps + [skipped])
+        try check(correctedRecipe.afterApplying(partial) == nil, "A partial batch counted as a successful correction.")
+    }
+    let portable = try completedRecipe.named("customer-draft-review")
     let package = fixture.appendingPathComponent(portable.name)
     try portable.export(to: package)
     let document = package.appendingPathComponent("SKILL.md")
@@ -53,19 +125,16 @@ func runFixture() throws {
     try check(exported.contains("name: \"customer-draft-review\""), "The export needs the chosen skill name.")
     try check(exported.contains("pairfinder-cleaning"), "The export needs a tools section.")
     try check(exported.contains("Example signed.pdf"), "The export needs a generic sample input.")
-    let originalArguments = original.reviewArguments(
-        folderApproved: false, draftsWithCustomers: nil, exclusions: "private-exclusion",
-        purposeStorage: "/private-purpose-store"
-    )
-    try check(originalArguments?.contains(Data("--purpose-storage".utf8)) == true, "Built-in review still reads purpose.")
-    for marker in [source.path, "private-exclusion", "/private-purpose-store"] {
+    for marker in [source.path, "private-exclusion", purposeStorage.path, journal.path, batch.id, "Private draft.docx",
+                   "Private signed.pdf", "synthetic document"] {
         try check(!exported.contains(marker), "The shareable skill embedded local review data.")
     }
     do {
         try portable.export(to: package)
         try check(false, "Export overwrote an existing skill folder.")
     } catch SpringCleaningSkill.SkillError.destinationExists {}
-    try check(files.contentsOfDirectory(atPath: fixture.path) == [portable.name], "Export left a staging directory.")
+    try check(Set(files.contentsOfDirectory(atPath: fixture.path)) == [portable.name, source.lastPathComponent, journal.lastPathComponent],
+              "Export left a staging directory.")
 
     guard case .replay(let imported) = try SkillImport.open(from: document) else {
         try check(false, "A PairFinder export should offer built-in replay.")
