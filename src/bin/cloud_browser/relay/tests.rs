@@ -112,6 +112,13 @@ copyto:*)
     *" --ignore-existing --error-on-no-transfer --immutable "*) ;;
     *) exit 3 ;;
     esac
+    # Both rclone's command and object-copy layers can repeat the write.
+    for setting in retries low-level-retries; do
+        case " $* " in
+        *" --$setting=1 "*) ;;
+        *) exit 3 ;;
+        esac
+    done
     if [ "$mode" = configured-scope ]; then
         # A remote configured to show starred or shared files searches
         # outside the reviewed parent unless copyto disables those views.
@@ -147,7 +154,10 @@ copyto:*)
         esac
     done
     /bin/cp "$2" uploaded
-    if [ "$mode" = committed-before-disconnect ]; then exit 1; fi
+    if [ "$mode" = committed-before-disconnect ]; then
+        printf '%s\n' '{NAME}' >> upload-attempts
+        exit 1
+    fi
     ;;
 *) exit 2 ;;
 esac
@@ -230,6 +240,10 @@ async fn assert_interrupted_copy_name_can_be_checked_without_the_source(fixture:
     assert_eq!(
         fixture.bridge.request(&upload).await.unwrap_err(),
         UNCERTAIN
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.directory.path().join("upload-attempts")).unwrap(),
+        format!("{NAME}\n")
     );
 
     // The NAS can still be offline when the user checks Drive.
