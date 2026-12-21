@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 import Vision
 
 public struct ComparisonImage: Sendable {
+    private static let featurePrintRevision = VNGenerateImageFeaturePrintRequestRevision1
+
     public let image: CGImage
     public let width: Int
     public let height: Int
@@ -25,13 +27,18 @@ public struct ComparisonImage: Sendable {
         return distance
     }
 
+    /// A conservative review heuristic for revision 1. Distances are visual evidence.
+    static func hasCloseVariantDistance(_ distance: Float) -> Bool {
+        featurePrintRevision == VNGenerateImageFeaturePrintRequestRevision1 && distance <= 15
+    }
+
     func featurePrint() throws -> VNFeaturePrintObservation {
         try Self.featurePrint(of: image)
     }
 
     static func featurePrint(of image: CGImage) throws -> VNFeaturePrintObservation {
         let request = VNGenerateImageFeaturePrintRequest()
-        request.revision = VNGenerateImageFeaturePrintRequestRevision1
+        request.revision = featurePrintRevision
         request.imageCropAndScaleOption = .scaleFit
         try VNImageRequestHandler(cgImage: image).perform([request])
         guard let observation = request.results?.first else {

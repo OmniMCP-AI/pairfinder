@@ -82,6 +82,22 @@ func runChecks() throws {
         throw NSError(domain: "truncated listing did not report an error", code: 1)
     }
 
+    try Data("f/good\0x/unknown\0f\0\0u/unsupported\0".utf8).write(to: records)
+    var retained: [ListingRow] = []
+    var malformedResult: Result<Void, Error>?
+    first.submitListing(executable: "/bin/cat", rawPath: Data(records.path.utf8), onRows: { batch in
+        retained.append(contentsOf: batch)
+    }) { malformedResult = $0 }
+    let malformedDeadline = Date().addingTimeInterval(5)
+    while malformedResult == nil && Date() < malformedDeadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+    }
+    guard case .failure? = malformedResult else {
+        throw NSError(domain: "malformed listing did not report an error", code: 1)
+    }
+    try check(retained.map(\.name) == ["good", "unsupported"] && retained.map(\.supportsFileHandoff) == [true, false],
+              "malformed output dropped valid rows or included invalid rows")
+
     var rawArgumentPassed = false
     first.submit(executable: "/bin/echo", rawPath: nonUTF8) { result in
         if case .success(let data) = result { rawArgumentPassed = data == nonUTF8 + Data([10]) }

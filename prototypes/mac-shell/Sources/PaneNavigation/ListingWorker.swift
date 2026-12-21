@@ -44,7 +44,7 @@ public final class ListingWorker {
             return { onRows(rows) }
         }, completion: { result in
             completion(result.flatMap { _ in
-                guard decoder.partialRecord.isEmpty else {
+                guard decoder.isComplete else {
                     return .failure(NSError(domain: "PairFinder", code: 1,
                                             userInfo: [NSLocalizedDescriptionKey: "invalid output."]))
                 }

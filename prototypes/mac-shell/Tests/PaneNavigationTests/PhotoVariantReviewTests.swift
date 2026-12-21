@@ -24,6 +24,11 @@ final class PhotoVariantReviewTests: XCTestCase {
 
         let report = try PhotoVariantReview.analyze(files)
 
+        XCTAssertEqual(report.groups.map { Set($0.files) }, [Set([original, resized, cropped])])
+        XCTAssertEqual(report.groups.first?.pairs.count, 3)
+        XCTAssertEqual(Set(report.otherPairs.flatMap(\.id)), [original, resized, cropped, unrelated])
+        XCTAssertTrue(report.otherPairs.allSatisfy { $0.id.contains(unrelated) && !$0.hasCloseVisualEvidence })
+
         let againstOriginal = report.pairs.filter { $0.left.url == original }
         XCTAssertEqual(Set(againstOriginal.map { $0.right.url }), [resized, cropped, unrelated])
         XCTAssertEqual(againstOriginal.last?.right.url, unrelated)
@@ -35,9 +40,14 @@ final class PhotoVariantReviewTests: XCTestCase {
         XCTAssertEqual(resizePair.higherResolutionWithMatchingAspectRatio?.url, original)
         let cropPair = try XCTUnwrap(againstOriginal.first { $0.right.url == cropped })
         XCTAssertEqual(cropPair.right.image.width, 156)
+        XCTAssertTrue(cropPair.hasCloseVisualEvidence)
         XCTAssertNil(cropPair.higherResolutionWithMatchingAspectRatio)
         XCTAssertEqual(againstOriginal.last?.right.image.width, 192)
         XCTAssertNil(againstOriginal.last?.higherResolutionWithMatchingAspectRatio)
+        let unrelatedResizePair = try XCTUnwrap(report.pairs.first {
+            Set($0.id) == [resized, unrelated]
+        })
+        XCTAssertNil(unrelatedResizePair.higherResolutionWithMatchingAspectRatio)
         XCTAssertEqual(report.skipped.map(\.url), [unreadable])
         XCTAssertEqual(try files.map { try Data(contentsOf: $0) }, before)
     }

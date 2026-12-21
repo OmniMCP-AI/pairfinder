@@ -16,12 +16,13 @@ public enum PhotoVariantReview {
         public let distance: Float
 
         public var id: [URL] { [left.url, right.url] }
+        public var hasCloseVisualEvidence: Bool { ComparisonImage.hasCloseVariantDistance(distance) }
 
         /// A candidate only if the user confirms the same framing and edits.
         public var higherResolutionWithMatchingAspectRatio: Photo? {
             let a = left.image
             let b = right.image
-            guard a.width != b.width, a.width * b.height == b.width * a.height else { return nil }
+            guard hasCloseVisualEvidence, a.width != b.width, a.width * b.height == b.width * a.height else { return nil }
             return a.width > b.width ? left : right
         }
     }
@@ -34,11 +35,13 @@ public enum PhotoVariantReview {
 
     public struct Report: Sendable {
         public let pairs: [Pair]
+        public let groups: [MediaVariantGroup<Pair>]
+        public let otherPairs: [Pair]
         public let skipped: [Skipped]
         public let unavailablePairs: Int
     }
 
-    /// Rank every measurable pair inside the selection. Vision distance is relative evidence.
+    /// Group close matches and keep all measurable pairs available for inspection.
     public static func analyze(_ files: [URL]) throws -> Report {
         try Task.checkCancellation()
         guard (2...maximumFiles).contains(files.count), Set(files).count == files.count else {
@@ -75,7 +78,9 @@ public enum PhotoVariantReview {
         }
         try Task.checkCancellation()
         pairs.sort { $0.distance < $1.distance }
-        return Report(pairs: pairs, skipped: skipped, unavailablePairs: unavailablePairs)
+        let review = MediaVariantGroup.review(pairs: pairs, files: files, supportsGrouping: \.hasCloseVisualEvidence)
+        return Report(pairs: pairs, groups: review.groups, otherPairs: review.otherPairs,
+                      skipped: skipped, unavailablePairs: unavailablePairs)
     }
 
     private enum ReviewError: LocalizedError {

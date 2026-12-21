@@ -48,18 +48,28 @@ final class VideoVariantReviewTests: XCTestCase {
         let original = folder.appendingPathComponent("original.mov")
         let smaller = folder.appendingPathComponent("smaller.mp4")
         let unrelated = folder.appendingPathComponent("unrelated.mp4")
-        for (file, codec, width) in [(original, AVVideoCodecType.proRes422, 320),
-                                     (smaller, .h264, 160), (unrelated, .h264, 320)] {
-            try await writeVideo(file, codec: codec, width: width, unrelated: file == unrelated)
-        }
-        let files = [original, smaller, unrelated]
+        let edited = folder.appendingPathComponent("edited.mp4")
+        try await writeVideo(original, codec: .proRes422, width: 320)
+        try await writeVideo(smaller, codec: .h264, width: 160)
+        try await writeVideo(unrelated, codec: .h264, width: 160, unrelated: true)
+        try await writeVideo(edited, codec: .h264, width: 160, editedPhase: 1)
+        let files = [original, smaller, unrelated, edited]
         let before = try files.map { try Data(contentsOf: $0) }
 
         let report = try await VideoVariantReview.analyze(files)
 
         XCTAssertTrue(report.skipped.isEmpty, "\(report.skipped)")
-        XCTAssertEqual(report.pairs.count, 3)
-        let best = try XCTUnwrap(report.pairs.first)
+        XCTAssertEqual(report.pairs.count, 6)
+        XCTAssertEqual(report.groups.map { Set($0.files) }, [Set([original, smaller])])
+        XCTAssertEqual(report.groups.first?.pairs.count, 1)
+        XCTAssertEqual(report.otherPairs.count, 5)
+        for other in [unrelated, edited] {
+            let pair = try XCTUnwrap(report.otherPairs.first { Set($0.id) == [original, other] })
+            XCTAssertEqual(pair.samples.count, 3)
+            XCTAssertFalse(pair.hasCloseVisualEvidence)
+            XCTAssertNil(pair.higherResolutionCandidate)
+        }
+        let best = try XCTUnwrap(report.groups.first?.pairs.first)
         XCTAssertEqual(best.left.url, original)
         XCTAssertEqual(best.right.url, smaller)
         XCTAssertEqual(best.left.width, 320)
@@ -92,7 +102,8 @@ final class VideoVariantReviewTests: XCTestCase {
         let report = try await VideoVariantReview.analyze([short, long, alias, pipe, broken])
 
         XCTAssertEqual(report.skipped.map(\.url), [alias, pipe, broken])
-        XCTAssertEqual(report.pairs.count, 1)
+        XCTAssertTrue(report.groups.isEmpty)
+        XCTAssertEqual(report.otherPairs.count, 1)
         let pair = try XCTUnwrap(report.pairs.first)
         XCTAssertFalse(pair.hasSimilarDuration)
         XCTAssertEqual(pair.durationDifference, 1, accuracy: 0.05)
@@ -151,7 +162,7 @@ final class VideoVariantReviewTests: XCTestCase {
     }
 
     private func writeVideo(_ file: URL, codec: AVVideoCodecType, width: Int,
-                            unrelated: Bool = false, frames: Int = 24) async throws {
+                            unrelated: Bool = false, editedPhase: Int? = nil, frames: Int = 24) async throws {
         let height = width * 3 / 4
         let writer = try AVAssetWriter(outputURL: file, fileType: file.pathExtension == "mov" ? .mov : .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -180,7 +191,8 @@ final class VideoVariantReviewTests: XCTestCase {
                 guard ContinuousClock.now < deadline else { throw FixtureError.timedOut }
                 try await Task.sleep(for: .milliseconds(5))
             }
-            let buffer = try draw(pool: pool, phase: index / 8, unrelated: unrelated)
+            let phase = index / 8
+            let buffer = try draw(pool: pool, phase: phase, unrelated: unrelated || phase == editedPhase)
             guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(index), timescale: 12)) else {
                 throw try XCTUnwrap(writer.error)
             }

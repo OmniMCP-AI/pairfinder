@@ -1216,19 +1216,21 @@ crop, edits and resolution before choosing which versions to keep. A distance
 does not establish file equality, identify an original, or trigger file changes.
 
 For several variants in one pane, select 2–12 files and choose **Review Photo
-Variants…**. PairFinder ranks available image pairs by Vision distance and
-shows their dimensions and formats. Inspect a pair in the overlay to confirm
-framing and edits before using resolution to choose a version. The review works
-on local files and preserves every input.
+Variants…**. Each suggested group requires close Vision evidence between every
+pair of files. Other pairs remain available for comparison. The review shows
+each file's dimensions and format. A higher-resolution suggestion requires
+close visual features and the same aspect ratio. Use the overlay to check
+framing, edits, and image quality before choosing which versions to keep. The
+review works on local files and preserves every input.
 
 For video, select 2–6 downloaded MP4, M4V, or MOV files in a local pane and
 choose **Review Video Variants…**. The review shows resolution, encoding, and
 duration. For clips within 0.25 seconds of each other, it compares samples near
-20%, 50%, and 80% of their timelines and ranks complete comparisons by mean
-Vision distance. The frame view shows the sampled times and individual
-distances. Use playback to check edits, motion, audio, and encoding quality
-before choosing a keeper. A higher-resolution candidate assumes matching
-framing and content.
+20%, 50%, and 80% of their timelines. Each pair in a suggested group needs close
+visual evidence at all three positions. The frame view shows the sampled times
+and individual Vision distances. Play the clips to check edits, motion, audio,
+and encoding quality before choosing a keeper. The suggested groups and
+higher-resolution candidates are based on visual evidence and metadata.
 
 Review reads up to 64 MiB from each selected clip and supports self-contained
 files with one video track, up to 8192 pixels per side and 33.6 megapixels per
