@@ -11,10 +11,6 @@ struct SpringCleaningRequest: Identifiable {
         self.skill = skill
     }
 
-    init(selectedFolder: URL) throws {
-        try self.init(root: DesktopFolderRequest.folderPath(selectedFolder, localVolumeOnly: true))
-    }
-
     var folder: String? { String(data: root, encoding: .utf8) }
 
     func reviewArguments(
