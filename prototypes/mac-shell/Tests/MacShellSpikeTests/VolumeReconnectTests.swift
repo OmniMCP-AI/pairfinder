@@ -161,6 +161,7 @@ final class VolumeReconnectTests: XCTestCase {
         try """
         #!/bin/sh
         if [ -e '\(stall.path)' ]; then
+            printf 'f%s/Two.txt\\377\\0f%s/Two.txt\\200\\0' "$1" "$1"
             for row in One Two Three Four Five; do
                 printf 'f%s/%s.txt\\0' "$1" "$row"
                 /bin/sleep 0.3
@@ -185,7 +186,9 @@ final class VolumeReconnectTests: XCTestCase {
         }
         try await waitUntil("the stalled listing finishes with an error") { !pane.loading }
         XCTAssertEqual(pane.listingError, "Incomplete listing: The folder listing stopped responding.")
-        XCTAssertEqual(pane.items.map(\.name), ["Five.txt", "Four.txt", "One.txt", "Three.txt", "Two.txt"])
+        XCTAssertEqual(pane.items.map(\.rawName),
+                       ["Five.txt", "Four.txt", "One.txt", "Three.txt", "Two.txt"].map { Data($0.utf8) } +
+                       [Data("Two.txt".utf8) + Data([0x80]), Data("Two.txt".utf8) + Data([0xff])])
         XCTAssertNil(pane.listedDirectoryURL(for: Data(folder.utf8)))
         XCTAssertEqual(pane.navigation.path, folder)
         XCTAssertTrue(pane.navigation.canGoBack)
