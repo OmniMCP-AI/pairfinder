@@ -1579,7 +1579,7 @@ struct QuickLookView: NSViewRepresentable {
     }
 }
 
-private struct WindowReader: NSViewRepresentable {
+struct WindowReader: NSViewRepresentable {
     let onWindow: (NSWindow?) -> Void
 
     func makeNSView(context: Context) -> WindowView { WindowView(onWindow: onWindow) }
