@@ -1146,8 +1146,17 @@ name, a concurrent duplicate, and a provider permission denial all stopped
 confirmation. When the provider committed the file and closed the connection,
 the relay reported an unconfirmed upload. The exact-name check found one match
 after the SMB mount was removed. Cancelling a stalled upload reaped the helper
-and removed the local stage. The native review sheet and live NAS and Shared
-Drive credentials remain separate release checks.
+and removed the local stage.
+
+A hidden SwiftUI host exercised the native sheet's review, approval, stop and
+copy-check actions against a local adapter fixture. The adapter received the
+same source, account and pinned destination for review, upload and check.
+The sheet withheld upload until approval, kept its Stop Upload control
+disabled until the adapter exited, and offered the copy check after a
+cancelled upload even when the adapter returned a success reply. A one-match
+reply left the copy check available. The test uses AppKit controls to exercise
+the sheet's SwiftUI actions. The on-screen review details, native accessibility
+actions, and live NAS and Shared Drive credentials still need release checks.
 
 Choose **SMB…**, enter an address like `smb://server/share`, then choose
 **Connect**. Enter account details in the macOS sign-in prompt if it appears.
