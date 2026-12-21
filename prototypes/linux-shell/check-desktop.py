@@ -69,6 +69,22 @@ def check_window(pid, folders, rows):
     raise AssertionError(f"Expected panes {folders} with rows {rows}, observed {observed}")
 
 
+def folder_default():
+    return subprocess.check_output(
+        ["xdg-mime", "query", "default", FOLDER_TYPE], text=True,
+    ).strip()
+
+
+def check_default_override(previous_default):
+    try:
+        subprocess.run(["xdg-mime", "default", DESKTOP_ID, FOLDER_TYPE], check=True)
+        assert folder_default() == DESKTOP_ID, "Opting in did not set PairFinder as the folder default"
+    finally:
+        subprocess.run(["xdg-mime", "default", previous_default, FOLDER_TYPE], check=True)
+    assert folder_default() == previous_default, "The previous folder default was not restored"
+    print("The explicit default change selected PairFinder and restored the previous folder handler.")
+
+
 def main(core_dir, fixture):
     checkout = fixture / "launch % folder"
     checkout.mkdir()
@@ -87,11 +103,14 @@ def main(core_dir, fixture):
         "Exec=/usr/bin/true %U\nMimeType=inode/directory;\n", encoding="utf-8",
     )
     subprocess.run(["gio", "mime", FOLDER_TYPE, baseline], check=True)
+    previous_default = folder_default()
+    assert previous_default == baseline, "xdg-mime did not report the fixture folder default"
     subprocess.run([sys.executable, checkout / "install-desktop.py",
                     "--core-dir", helpers], check=True)
 
     default_app = Gio.AppInfo.get_default_for_type(FOLDER_TYPE, False)
     assert default_app and default_app.get_id() == baseline, "Registration changed the folder default"
+    assert folder_default() == previous_default, "Registration changed the xdg-mime folder default"
     app = next((app for app in Gio.AppInfo.get_recommended_for_type(FOLDER_TYPE)
                 if app.get_id() == DESKTOP_ID), None)
     assert app is not None, "GIO does not offer PairFinder as a folder handler"
@@ -109,6 +128,7 @@ def main(core_dir, fixture):
     with launch(app, [right, left]) as pid:
         check_window(pid, [right, left], {"right proof.txt", "left proof.txt"})
     print("Installed folder handler opened one and two folders in the expected GTK panes.")
+    check_default_override(previous_default)
 
 
 def interrupted(signum, _frame):

@@ -71,10 +71,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends at-spi2-core dbus-daemon desktop-file-utils \
-            gir1.2-atspi-2.0 gir1.2-gtk-4.0 libglib2.0-bin python3-gi xauth xvfb
+            gir1.2-atspi-2.0 gir1.2-gtk-4.0 libglib2.0-bin python3-gi xauth xdg-utils xvfb
       - name: Build the Linux shell helpers
         run: cargo build --no-default-features --bin pairfinder-list --bin pairfinder-recovery
-      - name: Check that the installed folder handler opens PairFinder panes
+      - name: Check folder launches and reversible default selection
         timeout-minutes: 2
         run: sh prototypes/linux-shell/check-desktop.sh target/debug
   test:
