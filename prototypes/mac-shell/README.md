@@ -226,9 +226,10 @@ The first-scroll timing target remains open.
 [Hosted routing check](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50771541729/job/156675200493)
 · [First-scroll timing](https://github.com/OmniMCP-AI/pairfinder/issues/10)
 
-Release acceptance still needs live checks of Finder Services, deep-link
-delivery to a cold and running app, and the default folder handler before and
-after installation.
+Earlier packaged tests also exercised Finder Services, Open and Compare links
+with the app cold and running, and default-handler preservation. The
+cross-version run above exercised folder opens through Launch Services.
+[Desktop integration evidence](https://github.com/OmniMCP-AI/pairfinder/issues/36)
 
 ## Browse and organize
 
