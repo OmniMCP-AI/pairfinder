@@ -17,6 +17,14 @@ Select a file and use Ctrl+C and Ctrl+V across panes, or choose **Copy to other 
 
 Use **Show in Explorer** or Ctrl+E to reveal the selected item. Explorer shows the actions and Send To targets available on that machine. PairFinder changes no associations or Send To settings.
 
+To add PairFinder as an optional Send To target, open `shell:sendto` in Explorer and create a shortcut with this target. Use the absolute paths to your build outputs.
+
+```text
+"C:\path\to\PairFinder.Windows.exe" "C:\path\to\pairfinder-list.exe" --select
+```
+
+Send one regular local file to the shortcut. Windows appends the selected path, and PairFinder starts with its folder open and the file highlighted in the left pane. The file and its contents stay in place. Each launch accepts one file path. Remove the shortcut to remove this entry from Send To. [How Explorer passes the file to a Send To shortcut](https://devblogs.microsoft.com/oldnewthing/20170403-00/?p=95885).
+
 Select one file and press Delete or choose **Safe Delete** in the file context menu. PairFinder moves eligible files into the private NTFS store at `%LOCALAPPDATA%\PairFinder.Recovery`. Safe Delete accepts one regular file on that drive with permissions limited to the current account, Windows system and local administrators. If the store or move is unavailable, the file stays in its original location. Files in Recovery continue to occupy disk space.
 
 Open **Recovery** from the menu, including after relaunch, to view original paths. Select a record and choose **Restore** to return it to the original path or **Restore As…** to choose an unused path in an existing folder on the same drive. When an item occupies the destination, PairFinder preserves both files and leaves the record available for another restore attempt. Recovery refuses junctions and symbolic links in source and destination paths.
@@ -35,7 +43,7 @@ In a separate step, CI registers a disposable extension and Open handler under t
 
 The context-menu CI step resolves a disposable file in the Windows Shell folder namespace, lists the file's verbs, and invokes a fixture context-menu verb. The receiver must acknowledge the exact path. This step exercises the registered verb through Windows Shell automation. Explorer selection requires the interactive desktop check below.
 
-The Send To CI step installs a uniquely named shortcut in the runner account's Send To folder. It uses the Windows Shell to drop a fixture file on the shortcut. The shortcut's receiver must acknowledge the exact path, including spaces, Unicode, and brackets. The step removes the shortcut and its temporary files and stops any fixture processes still running. [How Explorer delivers files to Send To shortcuts](https://devblogs.microsoft.com/oldnewthing/20170403-00/?p=95885).
+The Send To CI step installs a uniquely named shortcut to the built app in the runner account's Send To folder. It uses the Windows Shell to drop a fixture file on the shortcut. The normal PairFinder window must show the exact folder and highlight the selected filename, including spaces, Unicode, and brackets. The check also verifies that the selected file and its sibling keep their original contents. It stops the fixture processes and removes the shortcut and temporary files.
 
 The interactive checks cover physical keyboard and mouse input, drag and drop between applications, launching an existing default app, and Explorer's visual context menus and Send To targets.
 
@@ -60,6 +68,7 @@ Use a unique temporary folder with `left` and `right` subfolders and plain text 
 | --- | --- |
 | Enter both fixture paths, browse a subfolder and open a text file with Enter. | Both pane locations and the default handler that opened. |
 | Reveal the text file and use Explorer's context menu. On Windows 11, check **Show more options** if needed. Choose a disposable local **Send to** target, such as a ZIP beside the fixture if offered. | Whether Explorer selected the file, the observed Open/Open With verbs, the Send To target chosen, and whether the output preserved the name and contents of the selected file. |
+| Add the optional PairFinder shortcut above, send a fixture file to it from Explorer, and remove the shortcut after the check. | Whether PairFinder opened the file's folder in the left pane and highlighted the exact file. |
 | Drag a file from one pane to the other and an Explorer file into a pane. Drag a separate file out to an Explorer fixture folder. | Which drops copied, the destination contents, and whether the sources remained. |
 | Use Ctrl+C and Ctrl+V across panes, then repeat the paste. | Whether the first copy succeeded and the conflict preserved both files. |
 | Safe Delete a fixture file, close the shell, relaunch and restore it from **Recovery**. Repeat with a newly created file at the original path and use **Restore As…**. | Whether Recovery found the original path after relaunch, both restore paths preserved content and the conflict preserved the new file. |
