@@ -1525,7 +1525,8 @@ struct QuickLookView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: QLPreviewView, coordinator: ()) {
-        view.close()
+        // Quick Look closes with its window. SwiftUI can remove an already deactivated preview.
+        view.previewItem = nil
     }
 }
 
