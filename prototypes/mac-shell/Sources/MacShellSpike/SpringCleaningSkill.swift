@@ -387,10 +387,24 @@ struct SkillReview: Identifiable {
 }
 
 final class SkillSampleSelection {
+    struct Preview {
+        fileprivate let reviewID: UUID
+        let entries: [CleaningReport.Entry]
+    }
+
+    enum PreviewError: LocalizedError {
+        case incomplete
+
+        var errorDescription: String? { "The reviewer did not return the complete sample selection." }
+    }
+
     static let names = ["Example signed.pdf", "Example draft.docx"]
     let folder: URL
+    let request: SpringCleaningRequest
+    private let reviewID: UUID
 
-    init() throws {
+    init(review: SkillReview) throws {
+        let skill = try review.compatibility.get()
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("pairfinder-skill-sample-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
@@ -404,12 +418,25 @@ final class SkillSampleSelection {
             throw error
         }
         self.folder = folder
+        request = SpringCleaningRequest(root: Data(folder.path.utf8), skill: skill)
+        reviewID = review.id
     }
 
     deinit { try? FileManager.default.removeItem(at: folder) }
 
-    func request(for skill: SpringCleaningSkill) -> SpringCleaningRequest {
-        SpringCleaningRequest(root: Data(folder.path.utf8), skill: skill)
+    func preview(from output: Data) throws -> Preview {
+        let report = try CleaningCommands.decode(CleaningReport.self, from: output)
+        var info = stat()
+        guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+              report.rootIdentity == .init(device: UInt64(truncatingIfNeeded: info.st_dev), inode: info.st_ino),
+              !report.limited, report.entries.count == Self.names.count,
+              report.entries.allSatisfy({
+                  !$0.directory && $0.proposed != nil && [.preserve, .archiveCandidate].contains($0.status)
+              }),
+              Set(report.entries.map(\.path)) == Set(Self.names.map { [$0] }) else {
+            throw PreviewError.incomplete
+        }
+        return Preview(reviewID: reviewID, entries: report.entries)
     }
 }
 
@@ -437,12 +464,13 @@ struct ReviewedSkills: Codable {
     }
 
     enum UpdateError: LocalizedError {
-        case changed, nameChanged
+        case changed, nameChanged, sampleRequired
 
         var errorDescription: String? {
             switch self {
             case .changed: return "The saved skill changed while you were reviewing it. Open it again to continue."
             case .nameChanged: return "A reload must keep the enabled skill’s name."
+            case .sampleRequired: return "Try a sample of this skill before saving it."
             }
         }
     }
@@ -451,8 +479,11 @@ struct ReviewedSkills: Codable {
 
     subscript(source: URL) -> Entry? { entries.first { $0.id == source } }
 
-    mutating func enable(_ review: SkillReview, replacing expected: Entry?) throws {
+    mutating func enable(
+        _ review: SkillReview, replacing expected: Entry?, sample: SkillSampleSelection.Preview?
+    ) throws {
         let skill = try review.compatibility.get()
+        guard sample?.reviewID == review.id else { throw UpdateError.sampleRequired }
         guard self[review.source] == expected else { throw UpdateError.changed }
         let snapshot = Snapshot(review)
         if let index = entries.firstIndex(where: { $0.id == review.source }) {

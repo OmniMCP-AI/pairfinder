@@ -607,9 +607,9 @@ private struct ShellView: View {
             .help("Select a file in each pane to compare their text")
         }
         .sheet(item: $skillInspection) { inspection in
-            SkillReviewSheet(review: inspection.review, replacing: inspection.replacing) {
+            SkillReviewSheet(review: inspection.review, replacing: inspection.replacing) { sample in
                 var library = reviewedSkills
-                try library.enable(inspection.review, replacing: inspection.replacing)
+                try library.enable(inspection.review, replacing: inspection.replacing, sample: sample)
                 storedReviewedSkills = try JSONEncoder().encode(library)
             }
         }

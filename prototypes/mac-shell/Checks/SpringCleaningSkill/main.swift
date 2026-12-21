@@ -6,18 +6,25 @@ func check(_ condition: @autoclosure () throws -> Bool, _ message: String) throw
     }
 }
 
-func reviewEntries(_ arguments: [Data]) throws -> [[String: Any]] {
+func reviewOutput(_ arguments: [Data]) throws -> Data {
     let adapter = Process()
     let stdout = Pipe()
     adapter.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
     adapter.arguments = arguments.map { String(decoding: $0, as: UTF8.self) }
     adapter.standardOutput = stdout
     try adapter.run()
-    let result = stdout.fileHandleForReading.readDataToEndOfFile()
+    let output = stdout.fileHandleForReading.readDataToEndOfFile()
     adapter.waitUntilExit()
     try check(adapter.terminationStatus == 0, "The built-in adapter rejected the approved preview.")
-    let report = try JSONSerialization.jsonObject(with: result) as? [String: Any]
-    return report?["entries"] as? [[String: Any]] ?? []
+    return output
+}
+
+func samplePreview(for review: SkillReview) throws -> SkillSampleSelection.Preview {
+    let selection = try SkillSampleSelection(review: review)
+    guard let arguments = selection.request.reviewArguments(
+        folderApproved: true, draftsWithCustomers: nil, exclusions: "", purposeStorage: nil
+    ) else { throw CocoaError(.featureUnsupported) }
+    return try selection.preview(from: reviewOutput(arguments))
 }
 
 func checkMCPExport(_ document: Data, grouping: String) throws {
@@ -69,12 +76,17 @@ func runFixture() throws {
     try check(try portableReview.compatibility.get() == imported,
               "An exact PairFinder export should also qualify for a reviewed menu item.")
     var portableLibrary = ReviewedSkills()
-    let sampleFolder: URL
     do {
-        let selection = try SkillSampleSelection()
+        try portableLibrary.enable(portableReview, replacing: nil, sample: nil)
+        try check(false, "An inspected skill was enabled before its sample preview.")
+    } catch ReviewedSkills.UpdateError.sampleRequired {}
+    try check(portableLibrary.entries.isEmpty, "A failed activation must leave the library empty.")
+    let sampleFolder: URL
+    let preview: SkillSampleSelection.Preview
+    do {
+        let selection = try SkillSampleSelection(review: portableReview)
         sampleFolder = selection.folder
-        let trial = selection.request(for: imported)
-        guard let trialArguments = trial.reviewArguments(
+        guard let trialArguments = selection.request.reviewArguments(
             folderApproved: true, draftsWithCustomers: nil, exclusions: "", purposeStorage: source.path
         ) else {
             try check(false, "The approved sample did not prepare a preview.")
@@ -82,16 +94,22 @@ func runFixture() throws {
         }
         try check(trialArguments == [Data(sampleFolder.path.utf8), Data("--drafts-with-customers".utf8)],
                   "Trial must reuse the metadata-only review on disposable files.")
-        let preview = try reviewEntries(trialArguments)
-        let draft = preview.first { $0["path"] as? [String] == ["Example draft.docx"] }
-        try check(preview.count == 2 && draft?["proposed"] as? [String] == ["Example", "Drafts", "Example draft.docx"],
+        let output = try reviewOutput(trialArguments)
+        preview = try selection.preview(from: output)
+        let draft = preview.entries.first { $0.path == ["Example draft.docx"] }
+        try check(preview.entries.count == 2 && draft?.proposed == ["Example", "Drafts", "Example draft.docx"],
                   "Sample preview should show the exported skill's grouping on the generated selection.")
+        do {
+            let otherSelection = try SkillSampleSelection(review: portableReview)
+            _ = try otherSelection.preview(from: output)
+            try check(false, "A report for another folder counted as the disposable sample.")
+        } catch SkillSampleSelection.PreviewError.incomplete {}
         try check(files.contentsOfDirectory(atPath: sampleFolder.path).sorted() == ["Example draft.docx", "Example signed.pdf"],
                   "Sample files were changed on disk.")
         try check(portableLibrary.entries.isEmpty, "Export, import and trial must leave the library empty.")
     }
     try check(!files.fileExists(atPath: sampleFolder.path), "Trial left the disposable selection on disk.")
-    try portableLibrary.enable(portableReview, replacing: nil)
+    try portableLibrary.enable(portableReview, replacing: nil, sample: preview)
     portableLibrary = try JSONDecoder().decode(ReviewedSkills.self, from: JSONEncoder().encode(portableLibrary))
     guard let added = portableLibrary[portableReview.source], added.enabled, let menuSkill = added.current.skill else {
         try check(false, "The enabled portable skill must survive reinstantiation.")
@@ -118,12 +136,12 @@ func runFixture() throws {
         try Data("fixture".utf8).write(to: recipient.appendingPathComponent(file))
     }
     try files.createSymbolicLink(at: recipient.appendingPathComponent("outside"), withDestinationURL: package)
-    let entries = try reviewEntries(approved)
-    let draft = entries.first { $0["path"] as? [String] == ["Beta draft.docx"] }
-    try check(draft?["proposed"] as? [String] == ["Beta", "Drafts", "Beta draft.docx"],
+    let entries = try CleaningCommands.decode(CleaningReport.self, from: reviewOutput(approved)).entries
+    let draft = entries.first { $0.path == ["Beta draft.docx"] }
+    try check(draft?.proposed == ["Beta", "Drafts", "Beta draft.docx"],
               "The imported grouping was not applied to the recipient's files.")
-    let outside = entries.first { $0["path"] as? [String] == ["outside"] }
-    try check(outside?["status"] as? String == "unchecked" && entries.count == 3,
+    let outside = entries.first { $0.path == ["outside"] }
+    try check(outside?.status == .unchecked && entries.count == 3,
               "Preview followed a link outside the recipient's folder.")
     try check(files.contentsOfDirectory(atPath: recipient.path).sorted() == (originals + ["outside"]).sorted(),
               "Preview changed the recipient's folder.")
@@ -141,7 +159,17 @@ func runFixture() throws {
     try checkMCPExport(updatedDefinition, grouping: "together")
     try updatedDefinition.write(to: document, options: .atomic)
     let portableUpdate = try SkillImport.inspect(from: document)
-    try portableLibrary.enable(portableUpdate, replacing: added)
+    do {
+        try portableLibrary.enable(portableUpdate, replacing: added, sample: preview)
+        try check(false, "A preview of an older definition enabled a new revision.")
+    } catch ReviewedSkills.UpdateError.sampleRequired {}
+    try check(portableLibrary[portableReview.source] == added,
+              "An untested update replaced the working revision.")
+    let updatePreview = try samplePreview(for: portableUpdate)
+    try check(updatePreview.entries.first { $0.path == ["Example draft.docx"] }?.proposed
+              == ["Drafts", "Example", "Example draft.docx"],
+              "The fresh sample should show the updated draft grouping.")
+    try portableLibrary.enable(portableUpdate, replacing: added, sample: updatePreview)
     try check(portableLibrary[portableReview.source]?.current.skill == updatedSkill,
               "Enabling the update should change the portable skill's grouping.")
     portableLibrary.restore(at: portableReview.source)
@@ -234,7 +262,8 @@ func runFixture() throws {
     var library = ReviewedSkills()
     try check(library.entries.isEmpty, "Inspecting a compatible skill does not enable it.")
 
-    try library.enable(first, replacing: nil)
+    let firstPreview = try samplePreview(for: first)
+    try library.enable(first, replacing: nil, sample: firstPreview)
     let active = try JSONDecoder().decode(ReviewedSkills.self, from: JSONEncoder().encode(library))
     let initial = active.entries.first
     try check(initial?.current.skill == candidate, "A tested, enabled skill should survive reinstantiation.")
@@ -243,7 +272,7 @@ func runFixture() throws {
         of: "required-tools: pairfinder-cleaning", with: "required-tools: terminal"
     ))
     do {
-        try library.enable(broken, replacing: initial)
+        try library.enable(broken, replacing: initial, sample: nil)
         try check(false, "A missing or unsupported tool was accepted.")
     } catch SkillReview.CompatibilityError.tool {}
     try check(library.entries.first == initial, "An invalid update replaced the working revision.")
@@ -258,11 +287,11 @@ func runFixture() throws {
     }
 
     let update = try inspect(revision(2, grouping: "together"))
-    try library.enable(update, replacing: initial)
+    try library.enable(update, replacing: initial, sample: samplePreview(for: update))
     try check(library.entries.first?.current.skill?.draftsWithCustomers == false,
               "A compatible update did not change the enabled review.")
     do {
-        try library.enable(first, replacing: initial)
+        try library.enable(first, replacing: initial, sample: firstPreview)
         try check(false, "A review open during an update replaced a newer revision.")
     } catch ReviewedSkills.UpdateError.changed {}
     library = try JSONDecoder().decode(ReviewedSkills.self, from: JSONEncoder().encode(library))
