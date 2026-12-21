@@ -7,17 +7,19 @@ struct TextDiffRequest: Identifiable {
     enum Source {
         case files(left: Data, right: Data)
         case documentFiles(left: Data, right: Data, bodyText: BodyText)
-        case wordRevisions(root: Data, selection: Data)
+        case reviewedRevisions(root: Data, selection: Data, bodyText: BodyText)
     }
 
     enum BodyText {
         case word
         case includesOpenDocument
+        case includesPDF
 
         var title: String {
             switch self {
             case .word: return "Word Body Text Diff"
             case .includesOpenDocument: return "Document Body Text Diff"
+            case .includesPDF: return "Extracted Text Diff"
             }
         }
 
@@ -27,6 +29,8 @@ struct TextDiffRequest: Identifiable {
                 return "Compares extracted body text, including supported table text. Formatting, tracked-change history, headers, footers, comments and embedded objects are omitted."
             case .includesOpenDocument:
                 return "Compares extracted body text. OpenDocument extraction includes supported paragraphs, headings and lists, and omits tables. Formatting, tracked-change history, headers, footers, comments and embedded objects are omitted."
+            case .includesPDF:
+                return "Compares embedded PDF text and supported Word body text. Line breaks can vary with layout. Use the original previews to check formatting, scanned pages and signatures."
             }
         }
     }
@@ -39,8 +43,7 @@ struct TextDiffRequest: Identifiable {
     var bodyText: BodyText? {
         switch source {
         case .files: return nil
-        case let .documentFiles(_, _, bodyText): return bodyText
-        case .wordRevisions: return .word
+        case let .documentFiles(_, _, bodyText), let .reviewedRevisions(_, _, bodyText): return bodyText
         }
     }
 
@@ -227,7 +230,9 @@ struct TextDiffSheet: View {
             Text("Comparison cancelled.")
         }
         if request.bodyText != nil, report.status == .skipped || report.status == .workLimit {
-            Text("Open the originals in a document editor to inspect their contents.")
+            Text(request.bodyText == .includesPDF
+                 ? "Use the side-by-side preview to inspect the originals."
+                 : "Open the originals in a document editor to inspect their contents.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -284,9 +289,9 @@ struct TextDiffSheet: View {
         case let .documentFiles(left, right, _):
             executable = DocumentRevisionsRequest.executable
             arguments = [Data("--compare-document-files".utf8), left, right]
-        case let .wordRevisions(root, selection):
+        case let .reviewedRevisions(root, selection, _):
             executable = DocumentRevisionsRequest.executable
-            arguments = [Data("--compare-word".utf8), root, selection]
+            arguments = [Data("--compare-reviewed-body".utf8), root, selection]
         }
         waiting = worker.submit(executable: executable, arguments: arguments, onStart: {
             waiting = false

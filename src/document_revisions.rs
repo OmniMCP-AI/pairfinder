@@ -396,11 +396,13 @@ fn open_review_root(root: &Path) -> io::Result<OwnedFd> {
 }
 
 #[derive(Deserialize)]
-pub struct WordPair {
+pub struct ReviewedPair {
     root_identity: RootIdentity,
     left: ReviewedDocument,
     right: ReviewedDocument,
 }
+
+pub type WordPair = ReviewedPair;
 
 #[derive(Clone, Deserialize, Serialize)]
 struct ReviewedDocument {
@@ -422,14 +424,23 @@ pub type WordDiff = DocumentDiff;
 /// Compare the extracted body text of two selected DOCX entries from a local review.
 /// The recorded metadata binds each read to the reviewed revision.
 pub fn compare_word(root: &Path, pair: &WordPair) -> io::Result<WordDiff> {
+    compare_reviewed(root, pair, false)
+}
+
+/// Compare the body text of two reviewed DOCX or PDF entries. PDFs use embedded text.
+pub fn compare_reviewed_body(root: &Path, pair: &ReviewedPair) -> io::Result<DocumentDiff> {
+    compare_reviewed(root, pair, true)
+}
+
+fn compare_reviewed(root: &Path, pair: &ReviewedPair, allow_pdf: bool) -> io::Result<DocumentDiff> {
     let folder = open_review_root(root)?;
     let root_stat = fs::fstat(&folder)?;
     if RootIdentity::from_stat(&root_stat) != pair.root_identity {
         return Err(root_changed());
     }
 
-    let left = read_word(&folder, &root_stat, &pair.left);
-    let right = read_word(&folder, &root_stat, &pair.right);
+    let left = read_reviewed_document(&folder, &root_stat, &pair.left, allow_pdf);
+    let right = read_reviewed_document(&folder, &root_stat, &pair.right, allow_pdf);
     if RootIdentity::from_stat(&fs::fstat(open_review_root(root)?)?) != pair.root_identity {
         return Err(root_changed());
     }
@@ -537,23 +548,42 @@ fn read_selected_document(path: &Path, allow_odt: bool) -> Result<RevisionBody, 
     Ok(extracted)
 }
 
-fn read_word(
+fn read_reviewed_document(
     folder: &OwnedFd,
     root: &Stat,
     entry: &ReviewedDocument,
+    allow_pdf: bool,
 ) -> Result<RevisionBody, String> {
     let path = Path::new(&entry.name);
-    if path.file_name() != Some(path.as_os_str()) || entry.name.starts_with('.') || !is_word(path) {
-        return Err("Select a Word document from the reviewed folder.".into());
-    }
-    read_document_at(
+    let format = if is_word(path) {
+        Some(RevisionFormat::Word)
+    } else if allow_pdf && has_extension(path, "pdf") {
+        Some(RevisionFormat::Pdf)
+    } else {
+        None
+    };
+    let Some(format) = format
+        .filter(|_| path.file_name() == Some(path.as_os_str()) && !entry.name.starts_with('.'))
+    else {
+        return Err(if allow_pdf {
+            "Select a Word document (.docx) or PDF from the reviewed folder."
+        } else {
+            "Select a Word document from the reviewed folder."
+        }
+        .into());
+    };
+    let body = read_document_at(
         folder,
         root,
         path,
         entry.size,
         &entry.preview_stamp,
-        BodyFormat::Revision(RevisionFormat::Word),
-    )
+        BodyFormat::Revision(format),
+    )?;
+    if format == RevisionFormat::Pdf && body.body_incomplete {
+        return Err("Some PDF pages could not be checked as embedded text. Use the original preview to inspect them.".into());
+    }
+    Ok(body)
 }
 
 struct RevisionBody {
