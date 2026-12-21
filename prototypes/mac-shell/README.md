@@ -318,7 +318,8 @@ omissions such as headers, notes, comments and embedded objects. The review
 leaves files in place.
 Set `PAIRFINDER_REVISIONS` to use a custom revision review adapter path.
 
-Choose **Spring Cleaning → Review Folder…** to open a read-only review of the active folder.
+Choose **File → Organize a Folder…** and pick an existing local folder, or choose
+**Spring Cleaning → Review Folder…** to review the active folder. Both open a read-only preview.
 It checks filenames and metadata for up to 1,000 entries and six levels on the
 selected local volume. Set exclusions as relative paths, one per line, then
 choose **Review Folder**. Links, other volumes, excluded and unreadable entries,
