@@ -31,7 +31,9 @@ final class ProviderRelaySheetTests: XCTestCase {
 
         // The sheet orders Close before the confirmation action.
         try XCTUnwrap(buttons(in: host).last).performClick(nil)
-        try eventually("upload start") { fixture.pid != nil && self.buttons(in: host).count == 1 }
+        try eventually("upload start") {
+            self.buttons(in: host).count == 1 && fixture.arguments("relay-upload") != nil
+        }
         XCTAssertEqual(fixture.arguments("relay-upload"), commonArguments + ["fixture-identity", "45", "--create-only"])
 
         // Stop Upload is the only action while the adapter is running.
@@ -45,12 +47,15 @@ final class ProviderRelaySheetTests: XCTestCase {
 
         // Even if the adapter prints a success reply when it exits, a stopped upload
         // must offer the exact-name check. A verified upload offers only Close.
-        try fixture.release()
+        try fixture.release("upload")
         try eventually("copy check after adapter exit") { self.buttons(in: host).count == 2 }
         XCTAssertFalse(fixture.isRunning)
         try XCTUnwrap(buttons(in: host).last).performClick(nil)
-        try eventually("exact-name check") { fixture.arguments("relay-check") != nil }
+        try eventually("running exact-name check") {
+            self.buttons(in: host).last?.isEnabled == false && fixture.arguments("relay-check") != nil
+        }
         XCTAssertEqual(fixture.arguments("relay-check"), commonArguments)
+        try fixture.release("check")
         try eventually("copy check still available after one match") {
             let controls = self.buttons(in: host)
             return controls.count == 2 && controls.last?.isEnabled == true
@@ -134,11 +139,14 @@ private struct RelayFixture {
         }
     }
 
-    var pid: pid_t? {
-        (try? String(contentsOf: directory.appendingPathComponent("pid"), encoding: .utf8)).flatMap(pid_t.init)
-    }
+    var pid: pid_t? { processID("relay-upload") }
 
     var isRunning: Bool { pid.map { kill($0, 0) == 0 } ?? false }
+
+    private func processID(_ command: String) -> pid_t? {
+        let path = directory.appendingPathComponent("\(command).pid")
+        return (try? String(contentsOf: path, encoding: .utf8)).flatMap(pid_t.init)
+    }
 
     func arguments(_ command: String) -> [String]? {
         guard let data = try? Data(contentsOf: directory.appendingPathComponent(command)) else { return nil }
@@ -149,8 +157,8 @@ private struct RelayFixture {
         FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path)
     }
 
-    func release() throws {
-        try Data().write(to: directory.appendingPathComponent("release"))
+    func release(_ action: String) throws {
+        try Data().write(to: directory.appendingPathComponent("release-\(action)"))
     }
 
     func cleanUp() {
@@ -159,15 +167,15 @@ private struct RelayFixture {
         } else {
             unsetenv("PAIRFINDER_CLOUD")
         }
-        if let pid, isRunning {
-            do {
-                try Data().write(to: directory.appendingPathComponent("abort"))
-            } catch {
-                XCTFail("Could not stop owned adapter PID \(pid): \(error)")
-            }
+        do {
+            try Data().write(to: directory.appendingPathComponent("abort"))
+        } catch {
+            XCTFail("Could not stop fixture adapters: \(error)")
+        }
+        for pid in ["relay-upload", "relay-check"].compactMap(processID) {
             let deadline = Date().addingTimeInterval(15)
-            while isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
-            XCTAssertFalse(isRunning, "Owned adapter PID \(pid) did not exit")
+            while kill(pid, 0) == 0 && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+            XCTAssertNotEqual(kill(pid, 0), 0, "Owned adapter PID \(pid) did not exit")
         }
         do {
             try FileManager.default.removeItem(at: directory)
@@ -191,19 +199,25 @@ private struct RelayFixture {
         close($file) or die $!;
         rename("$path.tmp", $path) or die $!;
     }
-    record($command, encode_json(\@ARGV));
-    if ($command eq "relay-review") {
-        print '{"copyName":"Quarterly report.txt","sourceIdentity":"fixture-identity","size":45,"maxUpload":268435456,"createOnly":true}';
-    } elsif ($command eq "relay-upload") {
-        $SIG{TERM} = sub { record("stopping", "") };
+    sub wait_for_release {
+        my ($action, $needs_stop) = @_;
         alarm(15);
-        record("pid", $$);
-        until (-e "$FindBin::Bin/stopping" && -e "$FindBin::Bin/release") {
+        record("$command.pid", $$);
+        record($command, encode_json(\@ARGV));
+        until (-e "$FindBin::Bin/release-$action" && (!$needs_stop || -e "$FindBin::Bin/stopping")) {
             exit if -e "$FindBin::Bin/abort";
             select(undef, undef, undef, 0.01);
         }
+    }
+    if ($command eq "relay-review") {
+        record($command, encode_json(\@ARGV));
+        print '{"copyName":"Quarterly report.txt","sourceIdentity":"fixture-identity","size":45,"maxUpload":268435456,"createOnly":true}';
+    } elsif ($command eq "relay-upload") {
+        $SIG{TERM} = sub { record("stopping", "") };
+        wait_for_release("upload", 1);
         print '{"uploaded":"Quarterly report.txt"}';
     } elsif ($command eq "relay-check") {
+        wait_for_release("check", 0);
         print '{"copyName":"Quarterly report.txt","copyMatches":1}';
     } else {
         die "unexpected relay command: $command";
