@@ -27,6 +27,17 @@ trap 'find "$scratch" -depth -delete' EXIT
 contents="$scratch/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources/Helpers"
 
+icon_source="$project_root/assets/brand/pairfinder-icon-v2-dark-1024.png"
+iconset="$scratch/PairFinder.iconset"
+mkdir "$iconset"
+for size in 16 32 128 256 512; do
+    icon_name="icon_${size}x${size}"
+    retina_size=$((size * 2))
+    sips -z "$size" "$size" "$icon_source" --out "$iconset/$icon_name.png" >/dev/null
+    sips -z "$retina_size" "$retina_size" "$icon_source" --out "$iconset/$icon_name@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$contents/Resources/PairFinder.icns"
+
 (
     cd "$project_root"
     CARGO_TARGET_DIR="$scratch/rust" cargo build --profile "$cargo_profile" --bins
