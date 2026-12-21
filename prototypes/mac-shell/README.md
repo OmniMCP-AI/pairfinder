@@ -912,8 +912,12 @@ If Drive lists multiple matches, PairFinder reports the collision and asks you
 to check the reviewed name before retrying. The marker is stored as a Drive
 file property.
 Cancellation removes local staging data. A lost connection or cancellation
-after upload starts can leave a Drive object at the reviewed name. Check that
-name in Drive before retrying. PairFinder offers no remote undo or resume.
+after upload starts can leave a Drive object at the reviewed name. Choose
+**Check Drive for Copy** in the review to search the saved folder for that name
+using the selected account. This read-only check works if the SMB share is
+offline. It reports how many exact matches Drive returns and leaves the
+transfer unconfirmed. Check again before retrying if Drive shows no match.
+PairFinder offers no remote undo or resume.
 Force-killing the adapter or shutting down the machine abruptly can leave a
 private `.pairfinder-relay-*` directory in the system temporary folder.
 
