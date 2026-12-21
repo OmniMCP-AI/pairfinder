@@ -40,7 +40,7 @@ iconutil -c icns "$iconset" -o "$contents/Resources/PairFinder.icns"
 
 (
     cd "$project_root"
-    CARGO_TARGET_DIR="$scratch/rust" cargo build --profile "$cargo_profile" --bins
+    CARGO_TARGET_DIR="$scratch/rust" cargo build --locked --profile "$cargo_profile" --bins
 )
 swift build --package-path "$shell_root" --scratch-path "$scratch/swift" --configuration "$configuration" --product MacShellSpike
 swift_products="$(swift build --package-path "$shell_root" --scratch-path "$scratch/swift" --configuration "$configuration" --show-bin-path)"
