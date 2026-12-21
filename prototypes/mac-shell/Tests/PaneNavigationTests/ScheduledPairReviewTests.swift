@@ -51,6 +51,30 @@ final class ScheduledPairReviewTests: XCTestCase {
         XCTAssertTrue(schedule.preview?.complete == true)
     }
 
+    func testRecheckNowRefreshesTheReadOnlyPreviewBeforeTheNextHourlyRun() throws {
+        let pair = try pair()
+        let now = Date(timeIntervalSince1970: 1000)
+        var schedule = ScheduledPairReview()
+        try schedule.authorize(pair, at: now)
+        let first = try XCTUnwrap(schedule.start(at: now, savedPairs: [pair], isStopped: false))
+        schedule.finish(first, result: .success(emptyPreview), at: now, savedPairs: [pair], isStopped: false)
+
+        let retry = now.addingTimeInterval(60)
+        XCTAssertNil(schedule.start(at: retry, savedPairs: [pair], isStopped: false))
+        XCTAssertNil(schedule.start(at: retry, savedPairs: [pair], isStopped: true, immediately: true))
+        let fresh = try XCTUnwrap(schedule.start(at: retry, savedPairs: [pair], isStopped: false, immediately: true))
+        XCTAssertEqual(fresh.arguments, first.arguments)
+        XCTAssertNil(schedule.preview)
+        XCTAssertNil(schedule.start(at: retry, savedPairs: [pair], isStopped: false, immediately: true))
+
+        schedule.finish(fresh, result: .success(emptyPreview), at: retry, savedPairs: [pair], isStopped: false)
+        XCTAssertEqual(schedule.checkedAt, retry)
+        XCTAssertEqual(schedule.nextRun, retry.addingTimeInterval(3600))
+        XCTAssertNil(schedule.start(at: retry, savedPairs: [], isStopped: false, immediately: true))
+        XCTAssertNil(schedule.pair)
+        XCTAssertNil(schedule.preview)
+    }
+
     func testStaleGrantAndGlobalStopDiscardInFlightResults() throws {
         let pair = try pair()
         let now = Date(timeIntervalSince1970: 1000)

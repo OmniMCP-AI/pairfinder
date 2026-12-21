@@ -23,6 +23,8 @@ struct ScheduledPairReviewView: View {
                         LabeledContent("Next recheck", value: next.formatted(date: .abbreviated, time: .shortened))
                     }
                     Spacer()
+                    Button("Recheck Now", action: model.recheckPairNow)
+                        .disabled(model.review.isStopped || model.pairReview.isChecking)
                     Button("Revoke Schedule", role: .destructive, action: model.revokePair)
                 }
             } else if availablePairs.isEmpty {

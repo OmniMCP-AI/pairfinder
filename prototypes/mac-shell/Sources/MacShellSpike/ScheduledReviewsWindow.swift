@@ -168,10 +168,15 @@ final class ScheduledReviewsModel: ObservableObject {
         return (try? JSONDecoder().decode([SavedComparisonPair].self, from: data)) ?? []
     }
 
-    private func inspectPair() {
+    func recheckPairNow() {
+        inspectPair(immediately: true)
+    }
+
+    private func inspectPair(immediately: Bool = false) {
         guard pairReview.pair != nil else { return }
         var next = pairReview
-        let request = next.start(at: Date(), savedPairs: savedPairs, isStopped: review.isStopped)
+        let request = next.start(at: Date(), savedPairs: savedPairs, isStopped: review.isStopped,
+                                 immediately: immediately)
         if next.pair == nil {
             pairWorker.cancel()
             defaults.removeObject(forKey: Self.pairKey)
