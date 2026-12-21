@@ -22,7 +22,7 @@ extension ListingRow {
 private struct RecoveryRequest: Identifiable {
     let id = UUID()
     let selectedItems: [Data]
-    let paneDirectory: Data
+    let startingDirectory: () -> URL?
 }
 
 final class PaneModel: ObservableObject {
@@ -74,6 +74,15 @@ final class PaneModel: ObservableObject {
     var smbShare: SMBShareAddress? {
         guard let smbConnection, smbConnection.contains(navigation.rawPath) else { return nil }
         return smbConnection.address
+    }
+
+    func listedDirectoryURL(for path: Data) -> URL? {
+        guard !loading, listingError == nil, path == navigation.rawPath,
+              path.first == 47, !path.contains(0) else { return nil }
+        let bytes = path.map(CChar.init(bitPattern:)) + [0]
+        return bytes.withUnsafeBufferPointer { buffer in
+            buffer.baseAddress.map { URL(fileURLWithFileSystemRepresentation: $0, isDirectory: true, relativeTo: nil) }
+        }
     }
 
     init(path: Data, listingExecutable: String = AdapterLocator.executable("pairfinder-list", override: "PAIRFINDER_LIST")) {
@@ -573,8 +582,10 @@ private struct ShellView: View {
             .help("Review probable revisions in the active local folder")
             Button("Recovery") {
                 let model = activeModel
-                recoveryRequest = RecoveryRequest(selectedItems: model.selectedItems.map(\.path),
-                                                  paneDirectory: model.navigation.rawPath)
+                let path = model.navigation.rawPath
+                recoveryRequest = RecoveryRequest(selectedItems: model.selectedItems.map(\.path)) {
+                    model.listedDirectoryURL(for: path)
+                }
             }
             Menu("New") {
                 Button("New File…") {
@@ -761,7 +772,7 @@ private struct ShellView: View {
             }
         }
         .sheet(item: $recoveryRequest) { request in
-            RecoverySheet(selectedItems: request.selectedItems, paneDirectory: request.paneDirectory, root: $recoveryFolder) {
+            RecoverySheet(selectedItems: request.selectedItems, startingDirectory: request.startingDirectory, root: $recoveryFolder) {
                 left.reload()
                 right.reload()
                 space.sample()

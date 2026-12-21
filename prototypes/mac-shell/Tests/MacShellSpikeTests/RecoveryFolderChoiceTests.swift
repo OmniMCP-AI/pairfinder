@@ -2,18 +2,27 @@ import XCTest
 @testable import MacShellSpike
 
 final class RecoveryFolderChoiceTests: XCTestCase {
-    func testChooserStartsInTheInvokingFolderWhileItExists() throws {
-        let folder = FileManager.default.temporaryDirectory
+    @MainActor
+    func testChooserUsesOnlyTheReadyPanePathWithoutCheckingDisk() async throws {
+        let volume = FileManager.default.temporaryDirectory
             .appendingPathComponent("PairFinder Picker \(UUID())", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = Data((volume.path + "/Cafe\u{301} 100% #").utf8)
+        // A successful empty listing lets the test exercise the picker without creating a folder.
+        let pane = PaneModel(path: path, listingExecutable: "/usr/bin/true")
+        defer { pane.stop() }
 
-        let path = Data(folder.path.utf8)
-        let start = try XCTUnwrap(RecoverySheet.startingDirectoryURL(for: path))
+        XCTAssertNil(pane.listedDirectoryURL(for: path))
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        while pane.loading && ProcessInfo.processInfo.systemUptime < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let start = try XCTUnwrap(pane.listedDirectoryURL(for: path))
+        XCTAssertTrue(start.hasDirectoryPath)
         XCTAssertEqual(FinderTransfer.path(for: start), path)
 
-        try FileManager.default.removeItem(at: folder)
-        XCTAssertNil(RecoverySheet.startingDirectoryURL(for: path))
+        pane.volumeDidUnmount(volume)
+        XCTAssertNotNil(pane.listingError)
+        XCTAssertNil(pane.listedDirectoryURL(for: path))
     }
 
     func testRememberedRecoveryFolderSurvivesReopeningPreferences() throws {
