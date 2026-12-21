@@ -10,7 +10,7 @@ struct PaneTable: NSViewRepresentable {
     let selection: Set<Item.ID>
     let rowHeight: CGFloat
     let wantsFocus: Bool
-    let focusRequest: Int
+    var focusRequest = 0
     let onFocus: () -> Void
     let onSelect: (Set<Item.ID>) -> Void
     let onOpen: (Item) -> Void
