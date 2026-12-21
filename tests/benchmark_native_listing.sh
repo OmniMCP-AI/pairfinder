@@ -19,9 +19,11 @@ fixture_preferences_present() {
 
 clear_fixture_preferences() {
     if fixture_preferences_present "$@"; then
-        if ! /usr/bin/defaults "$@" delete "$fixture_id" 2>/dev/null; then
-            # defaults can read an empty normal plist but report no domain to delete.
-            [[ $# -eq 0 && -f $fixture_plist && ! -L $fixture_plist ]] || return 1
+        /usr/bin/defaults "$@" delete "$fixture_id" 2>/dev/null || true
+    fi
+    # A successful defaults delete can leave an empty normal plist behind.
+    if [[ $# -eq 0 ]]; then
+        if [[ -f $fixture_plist && ! -L $fixture_plist ]]; then
             python3 - "$fixture_plist" <<'PY' || return
 import plistlib
 from pathlib import Path
@@ -33,6 +35,7 @@ if plistlib.loads(plist.read_bytes()) != {}:
 plist.unlink()
 PY
         fi
+        [[ ! -e $fixture_plist && ! -L $fixture_plist ]] || return 1
     fi
     ! fixture_preferences_present "$@"
 }
