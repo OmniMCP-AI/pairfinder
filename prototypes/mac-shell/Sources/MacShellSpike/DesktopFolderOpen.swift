@@ -69,7 +69,7 @@ struct DesktopFolderRequest: Codable, Hashable, Sendable {
 
 @MainActor
 final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
-    private var pending: [(DesktopFolderRequest, Bool)] = []
+    private var pending: [(request: DesktopFolderRequest, opensInInitialBrowser: Bool)] = []
     private var show: ((DesktopFolderRequest, Bool) -> Void)?
     private var launchFinished = false
     private var launchFolderReserved = false
@@ -127,11 +127,13 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
         }
     }
 
-    func connect(_ show: @escaping (DesktopFolderRequest, Bool) -> Void) {
+    @discardableResult
+    func connect(_ show: @escaping (DesktopFolderRequest, Bool) -> Void) -> Data? {
         self.show = show
         let requests = pending
         pending.removeAll()
         // A desktop request can arrive before the first SwiftUI scene appears.
         for (request, opensInInitialBrowser) in requests { show(request, opensInInitialBrowser) }
+        return requests.first { $0.opensInInitialBrowser }?.request.left
     }
 }

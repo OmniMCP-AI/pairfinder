@@ -110,11 +110,11 @@ final class PaneModel: ObservableObject {
     }
 
     init(path: Data, listingExecutable: String = AdapterLocator.executable("pairfinder-list", override: "PAIRFINDER_LIST"),
-         listingIdleTimeout: TimeInterval = 10) {
+         listingIdleTimeout: TimeInterval = 10, startsListing: Bool = true) {
         self.listingExecutable = listingExecutable
         self.listingIdleTimeout = listingIdleTimeout
         tabState = PaneTabs(navigation: PaneNavigation(rawPath: path))
-        reload()
+        if startsListing { reload() }
     }
     func open(_ path: String) { tabState.navigation.open(path); reload() }
     func openSMBMount(_ path: String, address: SMBShareAddress) {
@@ -457,28 +457,26 @@ private struct BrowserScene: View {
     let desktop: DesktopFolderOpen
     let request: DesktopFolderRequest?
 
-    var body: some View {
-        shell
-            .onAppear {
-                let open = openWindow
-                desktop.connect { opened, opensInInitialBrowser in
-                    if opensInInitialBrowser, request == nil {
-                        launchFolder = opened.left
-                    } else {
-                        open(id: opened.right == nil ? "browser" : "desktop-comparison", value: opened)
-                    }
-                }
-            }
-    }
-
     @ViewBuilder
-    private var shell: some View {
-        let view = ShellView(request: request, launchFolder: launchFolder)
+    var body: some View {
+        let view = ShellView(request: request, launchFolder: launchFolder, connectDesktop: connectDesktop)
         if Self.desktopFolderEvents.isEmpty {
             view
         } else {
             view.handlesExternalEvents(preferring: [], allowing: Self.desktopFolderEvents)
         }
+    }
+
+    private func connectDesktop() -> Data? {
+        let open = openWindow
+        let pendingLaunchFolder = desktop.connect { opened, opensInInitialBrowser in
+            if opensInInitialBrowser, request == nil {
+                launchFolder = opened.left
+            } else {
+                open(id: opened.right == nil ? "browser" : "desktop-comparison", value: opened)
+            }
+        }
+        return request == nil ? pendingLaunchFolder : nil
     }
 }
 
@@ -494,8 +492,29 @@ private struct DesktopComparisonScene: View {
     }
 }
 
+@MainActor
+func startBrowserTabSession(left: PaneModel, right: PaneModel,
+                            saved: (left: Data?, right: Data?, activePane: PreviewPaneFocus.Pane),
+                            launchFolder: Data?, activate: (PreviewPaneFocus.Pane) -> Void) -> Bool {
+    let decoder = JSONDecoder()
+    var leftTabs = saved.left.flatMap { try? decoder.decode(PaneTabs.self, from: $0) } ?? left.tabState
+    let rightTabs = saved.right.flatMap { try? decoder.decode(PaneTabs.self, from: $0) } ?? right.tabState
+    var activePane = saved.activePane
+    var openedLaunchFolder = false
+    if let launchFolder, launchFolder != leftTabs.navigation.rawPath {
+        leftTabs.navigation.open(rawPath: launchFolder)
+        activePane = .left
+        openedLaunchFolder = true
+    }
+    activate(activePane)
+    left.restore(leftTabs)
+    right.restore(rightTabs)
+    return openedLaunchFolder
+}
+
 private struct ShellView: View {
     let launchFolder: Data?
+    private let connectDesktop: () -> Data?
     private let restoresBrowserLayout: Bool
     @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var space: SpaceModel
@@ -563,12 +582,13 @@ private struct ShellView: View {
     @State private var workspaceToOpen: NamedWorkspace?
     @State private var workspaceFocusRequest = 0
 
-    init(request: DesktopFolderRequest?, launchFolder: Data?) {
+    init(request: DesktopFolderRequest?, launchFolder: Data?, connectDesktop: @escaping () -> Data?) {
         self.launchFolder = launchFolder
+        self.connectDesktop = connectDesktop
         restoresBrowserLayout = request == nil
         let home = Data(NSHomeDirectory().utf8)
-        _left = StateObject(wrappedValue: PaneModel(path: request?.left ?? home))
-        _right = StateObject(wrappedValue: PaneModel(path: request?.right ?? home))
+        _left = StateObject(wrappedValue: PaneModel(path: request?.left ?? home, startsListing: false))
+        _right = StateObject(wrappedValue: PaneModel(path: request?.right ?? home, startsListing: false))
     }
 
     private var activeModel: PaneModel { lastActive.active == .right ? right : left }
@@ -928,16 +948,14 @@ private struct ShellView: View {
             focus = pane
         }
         .onChange(of: lastActive.active) { storedActivePane = $0 }
-        .onChange(of: launchFolder) { folder in openLaunchFolder(folder) }
+        .onChange(of: launchFolder) { folder in
+            if restoredTabs { openLaunchFolder(folder) }
+        }
         .onReceive(left.$tabState) { tabs in
-            if restoredTabs, let data = try? JSONEncoder().encode(tabs.anchoringRelativePaths()), data != storedLeftTabs {
-                storedLeftTabs = data
-            }
+            if restoredTabs { saveTabs(tabs, to: $storedLeftTabs) }
         }
         .onReceive(right.$tabState) { tabs in
-            if restoredTabs, let data = try? JSONEncoder().encode(tabs.anchoringRelativePaths()), data != storedRightTabs {
-                storedRightTabs = data
-            }
+            if restoredTabs { saveTabs(tabs, to: $storedRightTabs) }
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)
             .receive(on: DispatchQueue.main)) { notification in
@@ -953,7 +971,8 @@ private struct ShellView: View {
             if smbConnectRequest?.pane != .right { right.volumeDidMount(url) }
         }
         .onAppear {
-            restoreTabSession()
+            // Use scene storage and any folder the delegate has already validated before listing.
+            restoreTabSession(launchFolder: connectDesktop() ?? launchFolder)
             focus = lastActive.active
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 guard let window, NSApp.keyWindow === window, event.window === window else { return event }
@@ -1013,14 +1032,22 @@ private struct ShellView: View {
         }
     }
 
-    private func restoreTabSession() {
+    private func restoreTabSession(launchFolder: Data?) {
         guard !restoredTabs else { return }
-        let decoder = JSONDecoder()
-        if let storedLeftTabs, let tabs = try? decoder.decode(PaneTabs.self, from: storedLeftTabs) { left.restore(tabs) }
-        if let storedRightTabs, let tabs = try? decoder.decode(PaneTabs.self, from: storedRightTabs) { right.restore(tabs) }
-        lastActive.record(storedActivePane)
+        let saved = (left: storedLeftTabs, right: storedRightTabs, activePane: storedActivePane)
+        let openedLaunchFolder = startBrowserTabSession(left: left, right: right, saved: saved,
+                                                       launchFolder: launchFolder, activate: focusPane)
         restoredTabs = true
-        openLaunchFolder(launchFolder)
+        if openedLaunchFolder {
+            storedActivePane = .left
+            saveTabs(left.tabState, to: $storedLeftTabs)
+        }
+    }
+
+    private func saveTabs(_ tabs: PaneTabs, to storage: Binding<Data?>) {
+        if let data = try? JSONEncoder().encode(tabs.anchoringRelativePaths()), data != storage.wrappedValue {
+            storage.wrappedValue = data
+        }
     }
 
     private func openLaunchFolder(_ folder: Data?) {
