@@ -115,7 +115,7 @@ pub struct Recovery {
     after_rename: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
-/// The identity captured when the user opened the move review.
+/// The filesystem identity of a reviewed item or Recovery folder.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryIdentity {
@@ -126,7 +126,7 @@ pub struct RecoveryIdentity {
 }
 
 impl RecoveryIdentity {
-    fn verify(&self, file: &File) -> io::Result<()> {
+    fn verify(&self, file: &File, changed: &'static str) -> io::Result<()> {
         let stat = rustix::fs::fstat(file)?;
         #[cfg(target_os = "macos")]
         let birth = Some([stat.st_birthtime, stat.st_birthtime_nsec]);
@@ -137,9 +137,7 @@ impl RecoveryIdentity {
             || self.kind != u32::from(stat.st_mode) & u32::from(libc::S_IFMT)
             || self.birth != birth
         {
-            return Err(io::Error::other(
-                "the selection changed after review; open Recovery again to review this item",
-            ));
+            return Err(io::Error::other(changed));
         }
         Ok(())
     }
@@ -400,6 +398,13 @@ impl Recovery {
         })
     }
 
+    pub fn verify_identity(&self, identity: &RecoveryIdentity) -> io::Result<()> {
+        identity.verify(
+            &self.dir,
+            "The Recovery folder has changed. Reconnect the original volume or choose a private Recovery folder.",
+        )
+    }
+
     /// Move a regular file on the same volume. Errors after a rename may leave
     /// an item in recovery; inspect records before retrying.
     pub fn move_file(&self, source: impl AsRef<Path>) -> io::Result<String> {
@@ -435,7 +440,12 @@ impl Recovery {
         source: impl AsRef<Path>,
         identity: RecoveryIdentity,
     ) -> io::Result<String> {
-        self.move_item_checked(source.as_ref(), |_, file| identity.verify(file))
+        self.move_item_checked(source.as_ref(), |_, file| {
+            identity.verify(
+                file,
+                "the selection changed after review; open Recovery again to review this item",
+            )
+        })
     }
 
     pub(crate) fn move_item_checked(
