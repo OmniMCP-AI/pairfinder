@@ -179,12 +179,7 @@ struct ScheduledReviewFolder: Codable, Sendable {
         let mountPath = withUnsafeBytes(of: fs.f_mntonname) {
             String(validatingUTF8: $0.bindMemory(to: CChar.self).baseAddress!)
         }
-        var attributes = attrlist(bitmapcount: UInt16(ATTR_BIT_MAP_COUNT), reserved: 0, commonattr: 0,
-                                  volattr: UInt32(ATTR_VOL_UUID) | UInt32(ATTR_VOL_INFO), dirattr: 0, fileattr: 0, forkattr: 0)
-        // The volume UUID follows the four-byte response length.
-        var buffer = [UInt32](repeating: 0, count: 5)
-        guard let mountPath, fgetattrlist(fd, &attributes, &buffer, 20, 0) == 0, buffer[0] == 20,
-              buffer.dropFirst().contains(where: { $0 != 0 }) else { return nil }
-        return (buffer.withUnsafeBytes { Data($0.dropFirst(4)) }, mountPath)
+        guard let mountPath, let uuid = readVolumeUUID(from: fd) else { return nil }
+        return (uuid, mountPath)
     }
 }

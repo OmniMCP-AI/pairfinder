@@ -156,7 +156,7 @@ struct TagCollectionsView: View {
         guard source.isGranted else { return "Access revoked" }
         switch location?.state {
         case .complete: return location?.files.isEmpty == true ? "No matches" : "Matches: \(location?.files.count ?? 0)"
-        case .partial: return "Partial results · Check limit reached or an item was unreadable"
+        case .partial: return "Partial results · Check limit, unreadable item, or access change"
         case .unavailable: return "Folder or volume unavailable"
         case .revoked: return "Access revoked"
         case nil: return scan == nil ? "Ready to check" : "Checking…"

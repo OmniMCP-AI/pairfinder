@@ -39,8 +39,8 @@ public struct TagCollectionSource: Codable, Identifiable, Equatable, Sendable {
         let fd = openDirectory(at: path)
         guard fd >= 0 else { throw TagCollectionError.unavailable }
         defer { close(fd) }
-        guard fstat(fd, &info) == 0, picked == DirectoryIdentity(info) else { throw TagCollectionError.unavailable }
-        return Self(path: path, identity: picked)
+        guard fstat(fd, &info) == 0, picked.matches(info, at: fd) else { throw TagCollectionError.unavailable }
+        return Self(path: path, identity: DirectoryIdentity(info, volumeID: readVolumeUUID(from: fd)))
     }
 
     func openGrantedDirectory() -> Int32 {
@@ -48,7 +48,7 @@ public struct TagCollectionSource: Codable, Identifiable, Equatable, Sendable {
         let fd = openDirectory(at: path)
         guard fd >= 0 else { return -1 }
         var info = stat()
-        guard fstat(fd, &info) == 0, identity == DirectoryIdentity(info) else {
+        guard fstat(fd, &info) == 0, identity.matches(info, at: fd) else {
             close(fd)
             return -1
         }
@@ -61,13 +61,33 @@ private struct DirectoryIdentity: Codable, Equatable, Sendable {
     let inode: ino_t
     let birthSeconds: Int
     let birthNanoseconds: Int
+    let volumeID: Data?
 
-    init(_ info: stat) {
+    init(_ info: stat, volumeID: Data? = nil) {
         device = info.st_dev
         inode = info.st_ino
         birthSeconds = info.st_birthtimespec.tv_sec
         birthNanoseconds = info.st_birthtimespec.tv_nsec
+        self.volumeID = volumeID
     }
+
+    func matches(_ info: stat, at fd: Int32) -> Bool {
+        guard inode == info.st_ino, birthSeconds == info.st_birthtimespec.tv_sec,
+              birthNanoseconds == info.st_birthtimespec.tv_nsec else { return false }
+        // Device numbers change across mounts. Old grants and volumes without a UUID still use the device number.
+        if let volumeID { return volumeID == readVolumeUUID(from: fd) }
+        return device == info.st_dev
+    }
+}
+
+func readVolumeUUID(from fd: Int32) -> Data? {
+    var attributes = attrlist(bitmapcount: UInt16(ATTR_BIT_MAP_COUNT), reserved: 0, commonattr: 0,
+                              volattr: UInt32(ATTR_VOL_UUID) | UInt32(ATTR_VOL_INFO), dirattr: 0, fileattr: 0, forkattr: 0)
+    // The volume UUID follows the four-byte response length.
+    var buffer = [UInt32](repeating: 0, count: 5)
+    guard fgetattrlist(fd, &attributes, &buffer, 20, 0) == 0, buffer[0] == 20,
+          buffer.dropFirst().contains(where: { $0 != 0 }) else { return nil }
+    return buffer.withUnsafeBytes { Data($0.dropFirst(4)) }
 }
 
 /// Reopens an approved absolute path one component at a time, refusing replaced symlinks in ancestors.
