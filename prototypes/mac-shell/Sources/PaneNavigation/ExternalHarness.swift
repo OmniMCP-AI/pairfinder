@@ -68,14 +68,14 @@ public enum ExternalHarness {
             }
             running = task
             defer { running = nil }
-            let proposal = try await withTaskCancellationHandler {
-                try await task.value
+            let result = await withTaskCancellationHandler {
+                await task.result
             } onCancel: {
                 task.cancel()
             }
-            try Task.checkCancellation()
             guard !revoked else { throw Failure.revoked }
-            return proposal
+            try Task.checkCancellation()
+            return try result.get()
         }
 
         public func revoke() {

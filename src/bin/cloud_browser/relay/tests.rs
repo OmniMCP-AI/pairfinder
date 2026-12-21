@@ -24,6 +24,7 @@ impl Fixture {
             &source_worker,
             format!(
                 r#"#!/bin/sh
+[ -f "$2" ] || exit 1
 if [ "$#" = 2 ]; then
     printf '%s' '{{"identity":"{IDENTITY}","size":5}}'
 else
@@ -134,6 +135,7 @@ copyto:*)
         esac
     done
     /bin/cp "$2" uploaded
+    if [ "$mode" = committed-before-disconnect ]; then exit 1; fi
     ;;
 *) exit 2 ;;
 esac
@@ -210,6 +212,50 @@ async fn assert_late_collision_requires_skipped_upload_and_scoped_match(fixture:
     }
 }
 
+async fn assert_interrupted_copy_name_can_be_checked_without_the_source(fixture: &mut Fixture) {
+    fixture.prepare("committed-before-disconnect");
+    let upload = fixture.upload_arguments();
+    assert_eq!(
+        fixture.bridge.request(&upload).await.unwrap_err(),
+        UNCERTAIN
+    );
+
+    // The NAS can still be offline when the user checks Drive.
+    fs::remove_file(&fixture.source).unwrap();
+    let check = fixture.arguments("relay-check");
+    assert_eq!(
+        fixture.bridge.request(&check).await.unwrap(),
+        json!({"copyName": NAME, "copyMatches": 1})
+    );
+    assert_eq!(
+        fs::read(fixture.directory.path().join("uploaded")).unwrap(),
+        b"hello"
+    );
+
+    fs::write(fixture.directory.path().join("mode"), "duplicate").unwrap();
+    assert_eq!(
+        fixture.bridge.request(&check).await.unwrap(),
+        json!({"copyName": NAME, "copyMatches": 2})
+    );
+
+    for (mode, error) in [
+        ("revoked", super::super::ACCESS),
+        ("rebound-folder", DESTINATION_CHANGED),
+        ("incomplete-verification", DRIVE_CHECK_FAILED),
+    ] {
+        fs::write(fixture.directory.path().join("mode"), mode).unwrap();
+        assert_eq!(fixture.bridge.request(&check).await.unwrap_err(), error);
+    }
+
+    fixture.prepare("");
+    assert_eq!(
+        fixture.bridge.request(&check).await.unwrap(),
+        json!({"copyName": NAME, "copyMatches": 0})
+    );
+    assert!(!fixture.directory.path().join("uploaded").exists());
+    fs::write(&fixture.source, b"hello").unwrap();
+}
+
 #[tokio::test]
 async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     // Cancellation sends a process-wide signal. Run the relay cases together
@@ -217,6 +263,7 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     let mut fixture = Fixture::new();
     assert_upload_uses_reviewed_folder(&mut fixture).await;
     assert_late_collision_requires_skipped_upload_and_scoped_match(&mut fixture).await;
+    assert_interrupted_copy_name_can_be_checked_without_the_source(&mut fixture).await;
     fixture.prepare("");
     let review = fixture.arguments("relay-review");
     assert_eq!(

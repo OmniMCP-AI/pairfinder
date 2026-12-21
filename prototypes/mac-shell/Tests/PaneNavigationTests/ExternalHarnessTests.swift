@@ -54,7 +54,6 @@ final class ExternalHarnessTests: XCTestCase {
         do {
             _ = try await attempt.value
             XCTFail("Expected revocation to cancel the attempt")
-        } catch is CancellationError {
         } catch ExternalHarness.Failure.revoked {}
 
         do {
