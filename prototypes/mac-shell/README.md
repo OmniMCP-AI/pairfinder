@@ -207,9 +207,28 @@ missing, repeated or extra fields, and refuses links to files, packages,
 unavailable folders and any other action.
 [Apple’s custom URL scheme documentation](https://developer.apple.com/documentation/xcode/defining-a-custom-url-scheme-for-your-app)
 
-Release acceptance still needs live checks of the Finder Services menu, folder
-and deep-link delivery to a cold and running app, and the default folder handler
-before and after installation.
+The primary browser participates in SwiftUI external-event routing on macOS 26.
+On hosted macOS 26.7.3, both the standard and isolated bundles finished a cold
+folder launch without displaying a browser when every scene opted out.
+Enabling the same routing on a physical Mac running macOS 27.2.1 created two
+browsers. The app uses its existing AppKit routing on other macOS versions.
+[Hosted launch diagnosis](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50765034935/job/156653546347)
+
+The release build at `b57f9e0` passed plain launches, cold folder opens, and
+warm single- and two-folder opens on hosted macOS 26.7.3 (25G342) and on a
+physical M4 Mac mini running macOS 27.2.1 (26B131). Plain and cold launches each
+opened one accessible, onscreen browser. In the cold browser, the left pane
+showed the exact 100,000-entry fixture. A warm single-folder request added one
+browser at the requested path. A warm two-folder request preserved both
+browsers and added one comparison in the supplied order. The physical check
+preserved foreground focus. These checks verified routing and window counts.
+The first-scroll timing target remains open.
+[Hosted routing check](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50771541729/job/156675200493)
+· [First-scroll timing](https://github.com/OmniMCP-AI/pairfinder/issues/10)
+
+Release acceptance still needs live checks of Finder Services, deep-link
+delivery to a cold and running app, and the default folder handler before and
+after installation.
 
 ## Browse and organize
 
