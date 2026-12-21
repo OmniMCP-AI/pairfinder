@@ -133,6 +133,22 @@ impl Bridge {
         )
     }
 
+    pub(super) async fn relay_check(
+        &mut self,
+        remote: &str,
+        folder: &str,
+        id: &str,
+        source: &str,
+        nonce: &str,
+    ) -> Result<Value, &'static str> {
+        let name = copy_name(source, nonce)?;
+        self.relay_destination(remote, folder, Some(id)).await?;
+        // A name lookup provides evidence for manual recovery. Only upload
+        // verification has the expected hash and marker for the attempt.
+        let matches = self.relay_copy_rows(remote, id, &name).await?.len();
+        Ok(json!({"copyName": name, "copyMatches": matches}))
+    }
+
     pub(super) async fn relay_upload(
         &mut self,
         remote: &str,

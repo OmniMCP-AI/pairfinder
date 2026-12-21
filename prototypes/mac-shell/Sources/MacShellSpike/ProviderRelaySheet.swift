@@ -18,8 +18,13 @@ struct ProviderRelaySheet: View {
     @StateObject private var browser = CloudBrowser()
     @State private var approval: Approval?
     @State private var result: String?
-    @State private var sending = false
+    @State private var copyCheck: String?
+    @State private var step = Step.review
     @State private var stopping = false
+
+    private enum Step {
+        case review, upload, check, verified
+    }
 
     private struct Approval {
         let name: String
@@ -44,17 +49,18 @@ struct ProviderRelaySheet: View {
                 Text("Route: SMB share → private temporary storage on this Mac → Google Drive over rclone.")
                 Text("The copy uses up to the file size in temporary local storage and counts toward applicable network and Drive quotas. Provider and data-plan charges may apply.")
                 Text("PairFinder checks the folder and copy name before uploading. If a same-named file appears during upload, Drive can keep both files or rclone can overwrite the other file’s contents. A moved destination folder can receive the copy at its new location.")
-                Text("The original stays on the SMB share. Interrupted copies can’t be resumed or undone in PairFinder. Check the reviewed name in Drive after a failure or cancellation. Your Drive permissions govern manual cleanup.")
+                Text("The original stays on the SMB share. Interrupted copies can’t be resumed or undone in PairFinder. You can check the reviewed name here after a failure or cancellation. Your Drive permissions govern manual cleanup.")
             }
-            if let message = browser.message { Text(message).textSelection(.enabled) }
             if let result { Text(result).textSelection(.enabled) }
+            if let message = browser.message { Text(message).textSelection(.enabled) }
+            if let copyCheck { Text(copyCheck).textSelection(.enabled) }
             HStack {
                 if let activity = browser.activity {
                     ProgressView().controlSize(.small)
                     Text(activity)
                 }
                 Spacer()
-                if sending && browser.activity != nil {
+                if step == .upload && browser.activity != nil {
                     Button("Stop Upload") {
                         stopping = true
                         browser.stopRelay()
@@ -62,9 +68,12 @@ struct ProviderRelaySheet: View {
                     .disabled(stopping)
                 } else {
                     Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-                    if let approval, !sending {
+                    if let approval, step == .review {
                         Button("Copy to Google Drive") { upload(approval) }
                             .keyboardShortcut(.defaultAction)
+                            .disabled(browser.activity != nil)
+                    } else if let approval, step == .upload || step == .check {
+                        Button("Check Drive for Copy") { checkCopy(approval) }
                             .disabled(browser.activity != nil)
                     }
                 }
@@ -73,7 +82,7 @@ struct ProviderRelaySheet: View {
         .padding(18)
         .frame(width: 590)
         .fixedSize(horizontal: false, vertical: true)
-        .interactiveDismissDisabled(sending && browser.activity != nil)
+        .interactiveDismissDisabled(step == .upload && browser.activity != nil)
         .onAppear(perform: review)
         .onDisappear { browser.cancel() }
     }
@@ -90,14 +99,37 @@ struct ProviderRelaySheet: View {
     }
 
     private func upload(_ approval: Approval) {
-        sending = true
+        step = .upload
         browser.run(["relay-upload"] + request.arguments + [approval.sourceIdentity, String(approval.size)],
                     activity: "Copying and verifying…",
                     interrupted: "The upload could not be confirmed. Check Google Drive for the reviewed copy name.") { reply in
             if reply.uploaded == approval.name {
+                step = .verified
                 result = "Verified the file contents at the reviewed Google Drive path."
             } else {
                 result = "The upload could not be confirmed. Check Google Drive for the reviewed copy name."
+            }
+        }
+    }
+
+    private func checkCopy(_ approval: Approval) {
+        if step == .upload { result = browser.message ?? result }
+        step = .check
+        copyCheck = nil
+        let unavailable = "PairFinder couldn’t check the reviewed copy name in Google Drive."
+        browser.run(["relay-check"] + request.arguments, activity: "Checking Drive for the copy…",
+                    interrupted: unavailable) { reply in
+            guard reply.copyName == approval.name, let matches = reply.copyMatches, matches >= 0 else {
+                copyCheck = unavailable
+                return
+            }
+            switch matches {
+            case 0:
+                copyCheck = "This account sees no item with the reviewed name right now. Check again before retrying."
+            case 1:
+                copyCheck = "Drive found one item with the reviewed name. The transfer remains unconfirmed."
+            default:
+                copyCheck = "Drive found \(matches) items with the reviewed name. The transfer remains unconfirmed."
             }
         }
     }
