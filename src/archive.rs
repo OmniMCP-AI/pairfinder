@@ -104,6 +104,28 @@ pub struct Archive {
     pub retirement: Option<Retirement>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct CatalogRecord {
+    #[serde(flatten)]
+    archive: Archive,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retirement: Option<serde_json::Value>,
+}
+
+impl CatalogRecord {
+    fn take_retirement(&mut self, catalog: &Directory) -> Option<Retirement> {
+        // Invalid optional retirement data must not hide a restorable archive.
+        let retirement: Retirement = serde_json::from_value(self.retirement.take()?).ok()?;
+        (retirement.source == self.archive.source
+            && retirement.package == self.archive.package
+            && retirement.catalog == catalog.path
+            && retirement.catalog_identity == catalog.identity
+            && matches!(retirement.entry.contents, Contents::File { .. })
+            && self.archive.entries.contains(&retirement.entry))
+        .then_some(retirement)
+    }
+}
+
 /// A separate review may authorize moving this one verified original into Recovery.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Retirement {
@@ -126,6 +148,7 @@ pub struct SearchMatch {
     pub package: PathBuf,
     pub source: PathBuf,
     pub created_at: u64,
+    pub retirement_available: bool,
     #[serde(flatten)]
     pub entry: Entry,
 }
@@ -716,9 +739,18 @@ fn create_selection(
         }
     }
     staged.handle.sync_all()?;
+    let catalog_record = CatalogRecord {
+        retirement: archive
+            .retirement
+            .as_ref()
+            .map(serde_json::to_value)
+            .transpose()?,
+        archive,
+    };
     let mut record = tempfile::NamedTempFile::new_in(&catalog.path)?;
-    record.write_all(&bytes)?;
+    record.write_all(&serde_json::to_vec(&catalog_record)?)?;
     record.as_file().sync_all()?;
+    let archive = catalog_record.archive;
     destination.recheck()?;
     catalog.recheck()?;
     staged.recheck()?;
@@ -832,16 +864,30 @@ fn load_archive(root: &File, name: &OsStr) -> io::Result<Archive> {
 }
 
 fn decode_archive(file: File) -> io::Result<Archive> {
+    let archive = decode_record(file)?;
+    validate_archive(&archive)?;
+    Ok(archive)
+}
+
+fn load_catalog_record(catalog: &File, name: &OsStr) -> io::Result<CatalogRecord> {
+    let record: CatalogRecord = decode_record(open_entry(catalog, name)?)?;
+    validate_archive(&record.archive)?;
+    Ok(record)
+}
+
+fn decode_record<T: serde::de::DeserializeOwned>(file: File) -> io::Result<T> {
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
         return Err(invalid("Invalid archive verification record."));
     }
-    let archive: Archive =
-        serde_json::from_reader(file.take(MAX_MANIFEST_BYTES)).map_err(|error| {
-            invalid(format!(
-                "Missing or invalid archive verification data: {error}"
-            ))
-        })?;
+    serde_json::from_reader(file.take(MAX_MANIFEST_BYTES)).map_err(|error| {
+        invalid(format!(
+            "Missing or invalid archive verification data: {error}"
+        ))
+    })
+}
+
+fn validate_archive(archive: &Archive) -> io::Result<()> {
     if archive.format != FORMAT
         || !valid_id(&archive.id)
         || !archive.source.is_absolute()
@@ -868,10 +914,14 @@ fn decode_archive(file: File) -> io::Result<Archive> {
             ));
         }
     }
-    Ok(archive)
+    Ok(())
 }
 
 impl Retirement {
+    pub fn package(&self) -> &Path {
+        &self.package
+    }
+
     pub fn original(&self) -> io::Result<PathBuf> {
         if !self.source.is_absolute() || !valid_path(&self.entry.path) {
             return Err(invalid("Invalid original path in retirement receipt."));
@@ -1032,8 +1082,10 @@ pub fn search(catalog: &Path, query: &str) -> io::Result<SearchReport> {
         if !name.strip_suffix(".json").is_some_and(valid_id) {
             continue;
         }
-        match load_archive(&catalog.handle, OsStr::new(name)) {
-            Ok(archive) if name.strip_suffix(".json") == Some(archive.id.as_str()) => {
+        match load_catalog_record(&catalog.handle, OsStr::new(name)) {
+            Ok(mut record) if name.strip_suffix(".json") == Some(record.archive.id.as_str()) => {
+                let retirement = record.take_retirement(&catalog);
+                let archive = record.archive;
                 for entry in archive.entries {
                     if archive
                         .source
@@ -1047,6 +1099,9 @@ pub fn search(catalog: &Path, query: &str) -> io::Result<SearchReport> {
                             package: archive.package.clone(),
                             source: archive.source.clone(),
                             created_at: archive.created_at,
+                            retirement_available: retirement
+                                .as_ref()
+                                .is_some_and(|receipt| receipt.entry == entry),
                             entry,
                         });
                     }
@@ -1065,6 +1120,22 @@ pub fn search(catalog: &Path, query: &str) -> io::Result<SearchReport> {
             .then(a.entry.path.cmp(&b.entry.path))
     });
     Ok(report)
+}
+
+/// Reopen the read-only review for a file that was eligible when the archive was created.
+pub fn review_retirement(catalog: &Path, id: &str, item: &Path) -> io::Result<Retirement> {
+    if !valid_id(id) || !valid_path(item) {
+        return Err(invalid("Invalid archive version or item."));
+    }
+    let catalog = Directory::open(catalog)?;
+    let mut record = load_catalog_record(&catalog.handle, OsStr::new(&format!("{id}.json")))?;
+    if record.archive.id != id {
+        return Err(invalid("Catalog version does not match its filename."));
+    }
+    record
+        .take_retirement(&catalog)
+        .filter(|receipt| receipt.entry.path == item)
+        .ok_or_else(|| invalid("No retirement review is available for this archived file."))
 }
 
 pub fn restore(

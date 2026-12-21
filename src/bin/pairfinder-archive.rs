@@ -17,6 +17,7 @@ fn main() {
   pairfinder-archive create SOURCE_FOLDER ARCHIVE_FOLDER CATALOG_FOLDER APPROVAL NAME...
   pairfinder-archive preview-file SOURCE_FOLDER ARCHIVE_FOLDER CATALOG_FOLDER PATH REVIEW_JSON
   pairfinder-archive create-file SOURCE_FOLDER ARCHIVE_FOLDER CATALOG_FOLDER APPROVAL PATH REVIEW_JSON
+  pairfinder-archive review-retirement CATALOG_FOLDER VERSION ITEM
   pairfinder-archive retire RECOVERY_FOLDER RETIREMENT_JSON [PROTECTED_PATH...]
   pairfinder-archive search CATALOG_FOLDER QUERY
   pairfinder-archive restore CATALOG_FOLDER VERSION ITEM DESTINATION_FOLDER NAME skip|keep-both
@@ -24,10 +25,10 @@ fn main() {
 Folder paths must be absolute and already exist. Select immediate children of SOURCE_FOLDER.
 For preview-file and create-file, PATH is the relative file path from Spring Cleaning and
 REVIEW_JSON contains its root_identity, preview_stamp and size.
-Copy the approval string from the reviewed preview. Retire requires the retirement receipt from
-create and separate approval of the original and the private same-volume Recovery folder.
+Copy the approval string from the reviewed preview. Retire requires the receipt from create or
+review-retirement and separate approval of the original and the private same-volume Recovery folder.
 Choose a catalog folder that stays available when the archive is disconnected.
-Restore ITEM is a relative path from search results.
+ITEM is a relative path from search results.
 Prefix create, create-file, retire or restore with --cancel-stdin to use a
 dedicated pipe. A stop byte or closing the pipe requests cancellation before
 publication or the move to Recovery.";
@@ -50,10 +51,18 @@ publication or the move to Recovery.";
     fn receipt(archive: archive::Archive) -> io::Result<serde_json::Value> {
         let mut report = serde_json::to_value(&archive)?;
         if let Some(retirement) = archive.retirement {
-            report["retirement_original"] = serde_json::to_value(retirement.original()?)?;
-            report["retirement"] = serde_json::to_value(serde_json::to_string(&retirement)?)?;
+            add_retirement(&mut report, &retirement)?;
         }
         Ok(report)
+    }
+
+    fn add_retirement(
+        report: &mut serde_json::Value,
+        retirement: &archive::Retirement,
+    ) -> io::Result<()> {
+        report["retirement_original"] = serde_json::to_value(retirement.original()?)?;
+        report["retirement"] = serde_json::to_value(serde_json::to_string(retirement)?)?;
+        Ok(())
     }
 
     fn run(
@@ -124,6 +133,13 @@ publication or the move to Recovery.";
                 let id =
                     approval.retire_with_cancellation(&Recovery::open(recovery)?, cancelled)?;
                 serde_json::json!({ "id": id })
+            }
+            [action, catalog, id, item] if action == "review-retirement" => {
+                let retirement =
+                    archive::review_retirement(Path::new(catalog), string(id)?, Path::new(item))?;
+                let mut report = serde_json::json!({ "package": retirement.package() });
+                add_retirement(&mut report, &retirement)?;
+                report
             }
             [action, catalog, query] if action == "search" => {
                 serde_json::to_value(archive::search(Path::new(catalog), string(query)?)?)?

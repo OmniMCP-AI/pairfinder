@@ -975,7 +975,9 @@ After verifying a single-file archive on a separate volume, choose **Review
 Original Retirement…** to review the exact original, archive, and private
 Recovery folder. **Move Original to Recovery** rechecks the archive and the
 original before moving the file. Use the resulting Recovery ID to restore it.
-Recovery keeps the file on its original volume.
+Recovery keeps the file on its original volume. After closing Cold Storage or
+relaunching PairFinder, you can reopen the review from the eligible file version
+in **Search Catalog** if its catalog record contains a retirement receipt.
 
 In Spring Cleaning, select an archive candidate and choose **Review in Cold
 Storage…**. The archive review starts with that one file and its path relative
