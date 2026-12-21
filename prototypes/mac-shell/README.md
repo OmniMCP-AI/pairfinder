@@ -1070,10 +1070,11 @@ and stops on an observed collision or a reported folder or search error.
 The upload looks for live files inside the reviewed folder ID, even if the
 rclone remote is configured to show shared, starred, or trashed files. Only one
 upload for a review can run on this Mac at a time. Drive permits duplicate names
-and rclone checks the name separately from uploading. If a same-named file
-appears during upload, Drive can keep both files or rclone can overwrite the
-other file’s contents. If rclone reports that it skipped the upload, PairFinder
-checks the reviewed folder for a collision before asking you to review again.
+and stock rclone checks the name separately from uploading. If a same-named
+file appears during a stock upload, Drive can keep both files or rclone can
+overwrite the other file’s contents. If rclone reports that it skipped the
+upload, PairFinder checks the reviewed folder for a collision before asking
+you to review again.
 A folder moved during upload can receive the file at its new path. PairFinder
 reports verified contents when the folder path still resolves to the reviewed ID
 and Drive lists one object with the exact name, size, SHA-256 and upload marker.
@@ -1090,6 +1091,24 @@ transfer unconfirmed. Check again before retrying if Drive shows no match.
 PairFinder offers no remote undo or resume.
 Force-killing the adapter or shutting down the machine abruptly can leave a
 private `.pairfinder-relay-*` directory in the system temporary folder.
+
+To opt into create-only uploads, build the helper with Go 1.26 or later from
+the repository root. Launch the app with `PAIRFINDER_DRIVE_CREATE` set to the
+absolute path of that executable.
+
+```sh
+cd connectors/drive-create
+go build -o /absolute/path/pairfinder-drive-create .
+PAIRFINDER_DRIVE_CREATE=/absolute/path/pairfinder-drive-create \
+  /absolute/path/PairFinder.app/Contents/MacOS/PairFinder
+```
+
+The helper uses the selected rclone installation’s configuration and writes
+through the Google Drive create API. If another writer creates a file of the
+same name after the preflight check, both files can exist and PairFinder
+reports the collision when Drive lists both. A reviewed create-only upload
+requires the helper. The regular app build and browse, preview, download and
+copy-name checks continue to use the existing rclone installation.
 
 Choose **SMB…**, enter an address like `smb://server/share`, then choose
 **Connect**. Enter account details in the macOS sign-in prompt if it appears.

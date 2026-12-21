@@ -47,6 +47,7 @@ struct CloudReply: Decodable {
     let sourceIdentity: String?
     let size: UInt64?
     let maxUpload: UInt64?
+    let createOnly: Bool?
     let uploaded: String?
     let copyMatches: Int?
     let error: String?

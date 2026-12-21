@@ -55,6 +55,10 @@ config:redacted)
     mixed-scopes) printf '%s\n' 'scope = drive.readonly, drive.file' ;;
     esac
     ;;
+rc:--loopback)
+    [ "$3" = config/paths ] || exit 4
+    printf '{{"config":"%s/rclone.conf"}}' "$PWD"
+    ;;
 backend:query)
     [ "$3" = 'Team Work:' ] && [ "$4" = "'reports-id' in parents and trashed = false and name = '{NAME}'" ] || exit 4
     case "$mode" in
@@ -107,6 +111,7 @@ lsjson:'Team Work:')
     printf '%s' '[{{"Name":"Reports","ID":"reports-id","IsDir":true,"Size":-1}}]'
     ;;
 copyto:*)
+    touch stock-upload
     [ "$3" = 'Team Work:{NAME}' ] && [ "$4" = --drive-root-folder-id ] && [ "$5" = reports-id ]
     case " $* " in
     *" --ignore-existing --error-on-no-transfer --immutable "*) ;;
@@ -167,6 +172,7 @@ esac
         }
         let bridge = Bridge {
             executable: rclone,
+            create_helper: None,
             source_fixture: Some(source_worker),
             terminate: signal(SignalKind::terminate()).unwrap(),
             interrupt: signal(SignalKind::interrupt()).unwrap(),
@@ -176,6 +182,35 @@ esac
             source: source.to_str().unwrap().to_owned(),
             bridge,
         }
+    }
+
+    fn enable_create_only(&mut self) {
+        let helper = self.directory.path().join("create-only");
+        fs::write(
+            &helper,
+            format!(
+                r#"#!/bin/sh
+set -eu
+cd -- "$(dirname -- "$0")"
+[ "$#" = 6 ] && [ "$1" = "$PWD/rclone.conf" ] && [ "$2" = 'Team Work' ] && [ "$3" = reports-id ] && [ "$4" = '{NAME}' ]
+printf '%s' "$5" > upload-marker
+printf '%s' "$6" > staged-path
+mode=$(cat mode)
+case "$mode" in
+waiting)
+    printf '%s' "$$" > upload-pid
+    exec /bin/sleep 15
+    ;;
+create-failed) exit 1 ;;
+esac
+/bin/cp "$6" uploaded
+if [ "$mode" = committed-before-disconnect ]; then exit 1; fi
+"#
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        self.bridge.create_helper = Some(helper);
     }
 
     fn prepare(&self, mode: &str) {
@@ -329,7 +364,7 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     let review = fixture.arguments("relay-review");
     assert_eq!(
         fixture.bridge.request(&review).await.unwrap(),
-        json!({"copyName":NAME,"size":5,"maxUpload":536870912,"sourceIdentity":IDENTITY})
+        json!({"copyName":NAME,"size":5,"maxUpload":536870912,"sourceIdentity":IDENTITY,"createOnly":false})
     );
     assert!(!fixture.directory.path().join("uploaded").exists());
 
@@ -391,10 +426,21 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     let staged = fs::read_to_string(fixture.directory.path().join("staged-path")).unwrap();
     assert!(!Path::new(&staged).parent().unwrap().exists());
 
+    assert_cancellation(&mut fixture).await;
+    assert_create_only_relay(&mut fixture).await;
+}
+
+async fn assert_cancellation(fixture: &mut Fixture) {
+    let mut upload = fixture.upload_arguments();
+    if fixture.bridge.create_helper.is_some() {
+        upload.push("--create-only".into());
+    }
     fixture.prepare("waiting");
     let pid_file = fixture.directory.path().join("upload-pid");
+    let _ = fs::remove_file(&pid_file);
     let mut second = Bridge {
         executable: fixture.bridge.executable.clone(),
+        create_helper: fixture.bridge.create_helper.clone(),
         source_fixture: fixture.bridge.source_fixture.clone(),
         terminate: signal(SignalKind::terminate()).unwrap(),
         interrupt: signal(SignalKind::interrupt()).unwrap(),
@@ -430,4 +476,48 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
         fixture.bridge.request(&upload).await.unwrap(),
         json!({"uploaded": NAME})
     );
+}
+
+async fn assert_create_only_relay(fixture: &mut Fixture) {
+    let stock_upload = fixture.directory.path().join("stock-upload");
+    fs::remove_file(&stock_upload).unwrap();
+    fixture.enable_create_only();
+    fixture.prepare("");
+    let review = fixture.arguments("relay-review");
+    assert_eq!(
+        fixture.bridge.request(&review).await.unwrap()["createOnly"],
+        true
+    );
+
+    let mut upload = fixture.upload_arguments();
+    upload.push("--create-only".into());
+    assert_eq!(
+        fixture.bridge.request(&upload).await.unwrap(),
+        json!({"uploaded": NAME})
+    );
+
+    for (mode, error) in [
+        ("collision", COLLISION),
+        ("duplicate", COLLISION_AFTER_UPLOAD),
+        ("wrong-hash", UNCERTAIN),
+        ("replacement", UNCERTAIN),
+        ("create-failed", UNCERTAIN),
+        ("committed-before-disconnect", UNCERTAIN),
+    ] {
+        fixture.prepare(mode);
+        assert_eq!(fixture.bridge.request(&upload).await, Err(error), "{mode}");
+        assert_eq!(fs::read(&fixture.source).unwrap(), b"hello");
+    }
+    let check = fixture.arguments("relay-check");
+    assert_eq!(
+        fixture.bridge.request(&check).await.unwrap()["copyMatches"],
+        1
+    );
+    assert!(!stock_upload.exists());
+    assert_cancellation(fixture).await;
+
+    let helper = fixture.bridge.create_helper.take();
+    assert!(fixture.bridge.request(&upload).await.is_err());
+    assert!(!stock_upload.exists());
+    fixture.bridge.create_helper = helper;
 }
