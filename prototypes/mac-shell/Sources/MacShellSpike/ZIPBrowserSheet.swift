@@ -55,6 +55,7 @@ struct ZIPBrowserSheet: View {
     @State private var previewing = false
     @State private var preview: String?
     @State private var error: String?
+    @State private var window: NSWindow?
     @State private var choosingFolder = false
     @State private var exporting = false
     @State private var destination: ZIPExportDestination?
@@ -131,6 +132,7 @@ struct ZIPBrowserSheet: View {
         }
         .padding(16)
         .frame(minWidth: 620, minHeight: 360)
+        .background(WindowReader { window = $0 })
         .onAppear { loadListing() }
         .onChange(of: selectedID) { _ in
             worker.cancel()
@@ -167,18 +169,14 @@ struct ZIPBrowserSheet: View {
     }
 
     private func chooseExportFolder() {
-        guard let selected, selected.exportUnavailable == nil else { return }
+        guard let window, window.attachedSheet == nil, !exportBusy,
+              let selected, selected.exportUnavailable == nil else { return }
         choosingFolder = true
-        let panel = NSOpenPanel()
-        panel.title = "Choose ZIP Member Destination"
-        panel.prompt = "Choose Folder"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.resolvesAliases = false
-        panel.begin { response in
+        let directory = destination.map { FolderPanel.directory($0.folder) }
+            ?? FolderPanel.directory(path).deletingLastPathComponent()
+        FolderPanel.choose(in: window, message: "Choose ZIP Member Destination", directory: directory) { url in
             choosingFolder = false
-            guard response == .OK, let url = panel.url, selectedID == selected.id else { return }
+            guard let url, selectedID == selected.id else { return }
             guard let folder = FinderTransfer.path(for: url.resolvingSymlinksInPath()),
                   let identity = FinderTransfer.movableIdentity(at: folder), identity.kind == S_IFDIR else {
                 error = "The destination folder is unavailable. Choose it again."

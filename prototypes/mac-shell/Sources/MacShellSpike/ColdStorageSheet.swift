@@ -98,6 +98,8 @@ struct ColdStorageSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var worker = ListingWorker()
+    @State private var window: NSWindow?
+    @State private var choosingFolder = false
     @State private var mode = Mode.create
     @State private var destination: Data?
     @State private var preview: ArchivePreview?
@@ -147,7 +149,9 @@ struct ColdStorageSheet: View {
         }
         .padding(16)
         .frame(minWidth: 660, minHeight: 460)
-        .interactiveDismissDisabled(isWriting)
+        .background(WindowReader { window = $0 })
+        .disabled(choosingFolder)
+        .interactiveDismissDisabled(isWriting || choosingFolder)
         .onAppear {
             if request.names.isEmpty { mode = .browse }
         }
@@ -174,7 +178,9 @@ struct ColdStorageSheet: View {
                     Text(display(path)).lineLimit(2).textSelection(.enabled)
                 }
                 Button("Choose Archive Folder…") {
-                    chooseFolder("Choose an archive folder, ideally on a separate disk") { path in
+                    let directory = destination.map(FolderPanel.directory) ?? URL(fileURLWithPath: "/Volumes", isDirectory: true)
+                    chooseFolder("Choose an archive folder, ideally on a separate disk", directory: directory) { path in
+                        guard mode == .create, retirementReview == nil else { return }
                         destination = path
                         review(path)
                     }
@@ -224,8 +230,12 @@ struct ColdStorageSheet: View {
                 Text("PairFinder rechecks the archive and original before moving. Recovery keeps the original on this volume so you can restore it.")
                 HStack {
                     Button("Choose Recovery Folder…") {
-                        chooseFolder("Choose a private Recovery folder on the original’s volume", canCreate: false) {
-                            recoveryFolder = $0
+                        let directory = recoveryFolder.map(FolderPanel.directory)
+                            ?? URL(fileURLWithPath: original).deletingLastPathComponent()
+                        chooseFolder("Choose a private Recovery folder on the original’s volume",
+                                     directory: directory, canCreate: false) { path in
+                            guard retirementReview?.retirement == approval else { return }
+                            recoveryFolder = path
                         }
                     }
                     Button("Cancel Review") {
@@ -274,7 +284,9 @@ struct ColdStorageSheet: View {
             HStack {
                 Button("Choose Restore Folder…") {
                     guard let match = selectedMatch else { return }
-                    chooseFolder("Choose where to restore \(match.name)") { folder in
+                    let directory = FolderPanel.directory(restoreTarget?.folder ?? request.source)
+                    chooseFolder("Choose where to restore \(match.name)", directory: directory) { folder in
+                        guard mode == .browse, retirementReview == nil, selectedMatch?.id == match.id else { return }
                         restore(RestoreTarget(match: match, folder: folder), policy: "skip")
                     }
                 }
@@ -300,18 +312,13 @@ struct ColdStorageSheet: View {
         String(decoding: path, as: UTF8.self)
     }
 
-    private func chooseFolder(_ title: String, canCreate: Bool = true, completion: @escaping (Data) -> Void) {
-        let panel = NSOpenPanel()
-        panel.title = title
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = canCreate
-        panel.resolvesAliases = false
-        panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
-            guard let path = url.withUnsafeFileSystemRepresentation({ pointer in
-                pointer.map { Data(bytes: $0, count: strlen($0)) }
-            }) else { return }
+    private func chooseFolder(_ message: String, directory: URL, canCreate: Bool = true,
+                              completion: @escaping (Data) -> Void) {
+        guard let window, window.attachedSheet == nil, !choosingFolder, progress == nil else { return }
+        choosingFolder = true
+        FolderPanel.choose(in: window, message: message, directory: directory, canCreate: canCreate) { url in
+            choosingFolder = false
+            guard let url, let path = FinderTransfer.path(for: url) else { return }
             completion(path)
         }
     }
