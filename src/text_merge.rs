@@ -169,6 +169,9 @@ fn merge_text(base: &str, left: &str, right: &str, cancel: &AtomicBool) -> TextM
             Some(left.clone())
         } else if left == original {
             Some(right.clone())
+        } else if group.iter().all(|edit| edit.replacement.is_empty()) {
+            // The overlapping deletions together cover the entire hunk.
+            Some(String::new())
         } else {
             None
         };
