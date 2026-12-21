@@ -487,12 +487,6 @@ private struct ShellView: View {
     @EnvironmentObject private var space: SpaceModel
     @EnvironmentObject private var browserPreferences: BrowserPreferences
     private typealias Pane = PreviewPaneFocus.Pane
-    private struct SMBConnectRequest: Identifiable {
-        let id = UUID()
-        let pane: Pane
-        let generation: Int
-        let reconnecting: SMBShareAddress?
-    }
     private struct SkillInspection: Identifiable {
         let review: SkillReview
         let replacing: ReviewedSkills.Entry?
@@ -676,7 +670,7 @@ private struct ShellView: View {
             Button("Google Drive…") { cloudBrowserOpen = true }
             Button("SSH…") { sshBrowserOpen = true }
             Button("SMB…") {
-                smbConnectRequest = SMBConnectRequest(pane: lastActive.active, generation: activeModel.generation, reconnecting: nil)
+                smbConnectRequest = SMBConnectRequest(pane: lastActive.active, model: activeModel, reconnecting: nil)
             }
             Button("Exact Duplicates…") {
                 duplicateRequest = ExactDuplicatesRequest(root: activeModel.navigation.rawPath)
@@ -842,10 +836,7 @@ private struct ShellView: View {
         .sheet(item: $smbConnectRequest) { request in
             SMBConnectSheet(target: request.pane == .left ? "left" : "right", reconnecting: request.reconnecting) { path, address in
                 let model = request.pane == .left ? left : right
-                guard smbConnectRequest?.id == request.id, model.generation == request.generation else { return false }
-                if let address { model.openSMBMount(path, address: address) }
-                else { model.open(path) }
-                return true
+                return request.open(path, address: address, in: model, currentRequestID: smbConnectRequest?.id)
             }
         }
         .sheet(isPresented: $workspacesOpen, onDismiss: restoreSelectedWorkspace) {
@@ -1244,7 +1235,7 @@ private struct ShellView: View {
                 HStack {
                     Label(share.host, systemImage: "network").font(.caption)
                     Button("Reconnect…") {
-                        smbConnectRequest = SMBConnectRequest(pane: pane, generation: model.generation, reconnecting: share)
+                        smbConnectRequest = SMBConnectRequest(pane: pane, model: model, reconnecting: share)
                     }
                 }.padding(.horizontal, 8)
             }
