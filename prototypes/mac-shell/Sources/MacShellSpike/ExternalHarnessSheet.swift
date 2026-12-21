@@ -45,11 +45,20 @@ struct ExternalHarnessSheet: View {
     }
 
     private enum Phase {
-        case choose, review, working(Work), proposal(HarnessRenameApproval), applying, result(String)
+        case choose, review, working(Work), revoking, proposal(HarnessRenameApproval), applying, result(String)
 
         var work: Work? {
-            if case .working(let work) = self { return work }
-            return nil
+            switch self {
+            case .working(let work): work
+            // Keep the same SwiftUI task until it has observed revocation and finished.
+            case .revoking: .run
+            default: nil
+            }
+        }
+
+        var isRevoking: Bool {
+            if case .revoking = self { return true }
+            return false
         }
 
         var isApplying: Bool {
@@ -67,7 +76,7 @@ struct ExternalHarnessSheet: View {
                 Button("Choose Adapter…") { choosing = true }
             case .working(.prepare):
                 ProgressView("Checking the adapter and selected files…")
-            case .review, .working(.run):
+            case .review, .working(.run), .revoking:
                 if let review {
                     Text("Local adapter").font(.caption)
                     Text(verbatim: review.executable.path).textSelection(.enabled)
@@ -77,7 +86,11 @@ struct ExternalHarnessSheet: View {
                             .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .frame(maxHeight: 135)
-                    if phase.work == .run { ProgressView("Waiting for a proposal…") }
+                    if phase.isRevoking {
+                        ProgressView("Cancelling the harness attempt…")
+                    } else if phase.work == .run {
+                        ProgressView("Waiting for a proposal…")
+                    }
                 }
             case .proposal(let approval):
                 Text("Proposed Rename").font(.subheadline.weight(.semibold))
@@ -93,6 +106,7 @@ struct ExternalHarnessSheet: View {
                 Spacer()
                 if phase.work == .run {
                     Button("Revoke and Cancel", action: cancelAttempt).keyboardShortcut(.cancelAction)
+                        .disabled(phase.isRevoking)
                 } else {
                     Button("Close", action: close).keyboardShortcut(.cancelAction).disabled(phase.isApplying)
                 }
@@ -167,6 +181,10 @@ struct ExternalHarnessSheet: View {
             }
         } catch {
             guard !Task.isCancelled, !closed, phase.work == work else { return }
+            if phase.isRevoking {
+                phase = .result("The harness attempt was cancelled.")
+                return
+            }
             let error = request.isCurrent() ? error : ExternalHarness.Failure.revoked
             phase = .result(error.localizedDescription)
         }
@@ -216,12 +234,15 @@ struct ExternalHarnessSheet: View {
 
     private func checkCurrent(_ work: Work) throws {
         try Task.checkCancellation()
-        guard !closed, phase.work == work, request.isCurrent() else { throw ExternalHarness.Failure.revoked }
+        guard !closed, !phase.isRevoking, phase.work == work, request.isCurrent() else {
+            throw ExternalHarness.Failure.revoked
+        }
     }
 
     private func cancelAttempt() {
-        phase = .result("The harness attempt was cancelled.")
-        if let review { Task { await review.revoke() } }
+        guard case .working(.run) = phase, let review else { return }
+        phase = .revoking
+        Task { await review.revoke() }
     }
 
     private func close() {
