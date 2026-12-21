@@ -676,6 +676,46 @@ fn searches_offline_and_restores_files_and_subtrees_without_replacement() {
 }
 
 #[test]
+fn restores_a_subtree_to_a_folder_containing_the_catalog_and_archive() {
+    let mut f = Fixture::new();
+    let archive = f.archive(&f.preview());
+    // Like Home on macOS, this destination contains the catalog below it.
+    f.restore = f._root.path().to_owned();
+    let existing = f.restore.join("Project");
+    fs::create_dir(&existing).unwrap();
+    fs::write(existing.join("agreement.txt"), b"newer local agreement").unwrap();
+
+    let conflict = json(restore(&f, &archive, "Project", "Project", "skip"));
+    assert_eq!(conflict["status"], "conflict");
+    let restored = json(restore(&f, &archive, "Project", "Project", "keep-both"));
+    assert_eq!(restored["status"], "restored");
+    assert!(restored["path"].as_str().unwrap().ends_with("/Project (2)"));
+    assert!(f.restore.join("Project (2)/empty").is_dir());
+    assert_eq!(
+        fs::read(f.restore.join("Project (2)/agreement.txt")).unwrap(),
+        b"signed agreement\n"
+    );
+    assert_eq!(
+        fs::read(existing.join("agreement.txt")).unwrap(),
+        b"newer local agreement"
+    );
+    assert_eq!(
+        fs::read(f.source.join("Project/agreement.txt")).unwrap(),
+        b"signed agreement\n"
+    );
+
+    let package = Path::new(archive["package"].as_str().unwrap());
+    for protected in [f.catalog.clone(), package.to_owned()] {
+        f.restore = protected;
+        failing(
+            restore(&f, &archive, "Project", "Project", "keep-both"),
+            "Choose a restore folder outside the archive package and local catalog",
+        );
+        assert!(!f.restore.join("Project").exists());
+    }
+}
+
+#[test]
 fn missing_verification_data_and_corrupt_content_fail_closed() {
     let f = Fixture::new();
     let archive = f.archive(&f.preview());

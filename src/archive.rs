@@ -1188,8 +1188,12 @@ pub fn restore_with_cancellation(
         ));
     }
     let destination = Directory::open(destination)?;
-    disjoint(&package.path, &destination.path)?;
-    disjoint(&catalog.path, &destination.path)?;
+    // A parent folder is safe: restore publishes one child with NOREPLACE.
+    if contains(&package.path, &destination.path)? || contains(&catalog.path, &destination.path)? {
+        return Err(invalid(
+            "Choose a restore folder outside the archive package and local catalog.",
+        ));
+    }
     let entries: Vec<Entry> = archive
         .entries
         .into_iter()
