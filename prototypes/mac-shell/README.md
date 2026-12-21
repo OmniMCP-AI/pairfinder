@@ -1106,10 +1106,13 @@ and returned the shell's exit status. A missing folder, a mismatched host key
 and a stopped server each failed before an interactive shell opened. The local
 handoff preserved the exact fixture folder URL.
 
-macOS reported that the fixture needed consent to send Terminal the remote
-launch command, leaving the packaged remote launch unverified. The native UI
-test tool blocked access to Terminal, leaving verification of a new local
-Terminal window pending.
+On GitHub-hosted macOS 26, pressing the Left pane’s terminal button once opened
+a new Apple Terminal shell. Two working-directory samples matched the exact
+Left pane folder, including spaces, an apostrophe and Unicode. Teardown stopped
+the owned processes and removed the fixture. [Hosted local Terminal check](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50803348330/job/156782789073)
+
+Live SSH Terminal remains open. macOS reported that the fixture needed consent
+to send Terminal the remote launch command.
 
 Choose **Download…** beside a regular file, pick a local folder and review the
 remote path and local destination before choosing **Download**. The picker starts
