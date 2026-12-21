@@ -367,15 +367,15 @@ struct MacShellSpike: App {
 
     var body: some Scene {
         let schedule = scheduledReviews
-        // DesktopFolderOpen handles external folder requests. Every scene opts
-        // out of SwiftUI's automatic window creation for the same event.
+        // DesktopFolderOpen handles the request. macOS 26 needs SwiftUI to
+        // open the initial browser; macOS 27 opens a duplicate if it matches.
         WindowGroup("PairFinder", id: "browser", for: DesktopFolderRequest.self) { $request in
             BrowserScene(desktop: desktop, request: request)
                 .environmentObject(space)
                 .environmentObject(browserPreferences)
                 .frame(minWidth: 700, minHeight: 400)
         }
-        .handlesExternalEvents(matching: [])
+        .handlesExternalEvents(matching: BrowserScene.desktopFolderEvents)
         .commands {
             ScheduledReviewCommands(model: schedule)
             WikiTopicCommands()
@@ -448,13 +448,16 @@ extension SpringCleaningRequest {
 }
 
 private struct BrowserScene: View {
+    static let desktopFolderEvents: Set<String> =
+        ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26 ? ["file://", "pairfinder://"] : []
+
     @Environment(\.openWindow) private var openWindow
     @State private var launchFolder: Data?
     let desktop: DesktopFolderOpen
     let request: DesktopFolderRequest?
 
     var body: some View {
-        ShellView(request: request, launchFolder: launchFolder)
+        shell
             .onAppear {
                 let open = openWindow
                 desktop.connect { opened, opensInInitialBrowser in
@@ -465,6 +468,16 @@ private struct BrowserScene: View {
                     }
                 }
             }
+    }
+
+    @ViewBuilder
+    private var shell: some View {
+        let view = ShellView(request: request, launchFolder: launchFolder)
+        if Self.desktopFolderEvents.isEmpty {
+            view
+        } else {
+            view.handlesExternalEvents(preferring: [], allowing: Self.desktopFolderEvents)
+        }
     }
 }
 
