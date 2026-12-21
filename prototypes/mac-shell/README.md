@@ -1154,9 +1154,11 @@ same source, account and pinned destination for review, upload and check.
 The sheet withheld upload until approval, kept its Stop Upload control
 disabled until the adapter exited, and offered the copy check after a
 cancelled upload even when the adapter returned a success reply. A one-match
-reply left the copy check available. The test uses AppKit controls to exercise
-the sheet's SwiftUI actions. The on-screen review details, native accessibility
-actions, and live NAS and Shared Drive credentials still need release checks.
+reply left the copy check available. With an approved upload and a matching
+success reply, the sheet offered only Close. These tests use AppKit controls to
+exercise the sheet's SwiftUI actions. The on-screen review and outcome text,
+native accessibility actions, and live NAS and Shared Drive credentials still
+need release checks.
 
 Choose **SMB…**, enter an address like `smb://server/share`, then choose
 **Connect**. Enter account details in the macOS sign-in prompt if it appears.
