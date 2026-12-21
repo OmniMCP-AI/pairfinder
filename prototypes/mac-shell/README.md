@@ -1319,12 +1319,14 @@ with a Rust debug-info stripping warning.
 
 All seven trials met the 1.5-second launch target. Six met the one-second
 scroll target. On the first run the window itself appeared after one
-second, and scrolling followed 48 ms later. With the now-warm binary at
-three fresh app paths, first opens scrolled at 0.859–0.916 s, and the next
-cold process at each path scrolled at 0.659–0.671 s. Two further diagnostic
-runs with macOS `sample` showed the main thread in SwiftUI and AppKit initial
-window construction during startup. The first-launch scroll miss remains
-open in #10.
+second, and scrolling followed 48 ms later. A second release build and
+fresh fixture reproduced that pattern. Its first window appeared at 1.085 s,
+and scrolling followed at 1.126 s. The other six trials scrolled at
+0.658–0.720 s. With the now-warm binary at three fresh app paths, first
+opens scrolled at 0.859–0.916 s, and the next cold process at each path
+scrolled at 0.659–0.671 s. Two further diagnostic runs with macOS `sample`
+showed the main thread in SwiftUI and AppKit initial window construction
+during startup. The first-launch scroll miss remains open in #10.
 
 ### Pane publication and main-queue work
 
