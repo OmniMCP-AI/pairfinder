@@ -43,7 +43,7 @@ jobs:
           go build -mod=readonly -o "$build_dir/pairfinder-drive-create" .
 
           export GOWORK=off GOFLAGS='' CGO_ENABLED=0 GOOS=darwin GOARCH=arm64
-          helper="$build_dir/Contents/Resources/Helpers/pairfinder-drive-create"
+          helper="$build_dir/Contents/Helpers/pairfinder-drive-create"
           notices="$build_dir/Contents/Resources/Go-Drive-Create"
           go build -mod=readonly -o "$helper" .
           bash ../../prototypes/mac-shell/copy-drive-create-notices.sh "$helper" "$notices" "$build_dir"

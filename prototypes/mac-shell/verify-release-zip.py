@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Audit a locally produced PairFinder distribution ZIP on macOS 14 or later."""
+
+import argparse
+import hashlib
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+
+APP = "PairFinder.app"
+BUNDLE_ID = "ai.omnimcp.pairfinder"
+MAIN = "Contents/MacOS/PairFinder"
+HELPERS = "Contents/Helpers/"
+DRIVE = HELPERS + "pairfinder-drive-create"
+GO = "Contents/Resources/Go-Drive-Create/"
+SIGNING_FILES = {"Contents/_CodeSignature/CodeResources", "Contents/CodeResources"}
+RUST = "Contents/Resources/Rust-Standard-Library/"
+NOTICES = {
+    "Contents/Resources/LICENSE",
+    "Contents/Resources/CARGO-THIRD-PARTY-NOTICES.txt",
+    "Contents/Resources/LLVM-Compiler-RT/LICENSE.TXT",
+    RUST + "COPYRIGHT-library.html",
+    RUST + "compiler-builtins/LICENSE.txt",
+    RUST + "compiler-builtins/libm/LICENSE.txt",
+    *(RUST + "licenses/" + name + ".txt" for name in (
+        "Apache-2.0", "BSD-2-Clause", "LLVM-exception", "MIT", "Unicode-3.0"
+    )),
+}
+
+
+def validate_zip(archive):
+    # ditto preserves macOS metadata. Reject links and ambiguous paths before
+    # handing it the private copy of this locally produced ZIP.
+    seen = set()
+    with zipfile.ZipFile(archive) as bundle:
+        for entry in bundle.infolist():
+            name = entry.orig_filename
+            parts = name.removesuffix("/").split("/")
+            mode = stat.S_IFMT(entry.external_attr >> 16)
+            file_type = stat.S_IFDIR if entry.is_dir() else stat.S_IFREG
+            key = name.removesuffix("/").casefold()
+            if (
+                not re.fullmatch(r"[A-Za-z0-9_!@+./-]+", name)
+                or any(part in ("", ".", "..") for part in parts)
+                or parts[0] not in (APP, "__MACOSX")
+                or mode not in (0, file_type)
+                or key in seen
+            ):
+                raise ValueError(f"Unsafe ZIP entry {name!r}")
+            if parts[0] == "__MACOSX" and not entry.is_dir():
+                if len(parts) < 2 or not parts[-1].startswith("._"):
+                    raise ValueError(f"Unexpected ZIP metadata entry {name!r}")
+                target = "/".join(parts[1:-1] + [parts[-1][2:]])
+                if target != APP and not target.startswith(APP + "/"):
+                    raise ValueError(f"Unexpected ZIP metadata target {target!r}")
+            seen.add(key)
+            # Also check that the local header names the same entry.
+            with bundle.open(entry):
+                pass
+
+
+def bundle_files(root):
+    if root.is_symlink() or not root.is_dir() or root.name != APP:
+        raise ValueError(f"Expected a {APP} directory at {root}")
+    files = {}
+    for path in root.rglob("*"):
+        mode = path.lstat().st_mode
+        if stat.S_ISREG(mode):
+            files[path.relative_to(root).as_posix()] = mode & 0o111
+        elif not stat.S_ISDIR(mode):
+            raise ValueError(f"Unexpected bundle entry {path.relative_to(root)}")
+    return files
+
+
+def verify_payload(candidate, app):
+    expected = bundle_files(candidate)
+    helpers = {name for name in expected if name.startswith(HELPERS)}
+    has_drive = DRIVE in helpers
+    if (
+        len(helpers) != 18 + has_drive
+        or any(not re.fullmatch(r"pairfinder-[a-z-]+", name[len(HELPERS):])
+               for name in helpers)
+        or HELPERS + "pairfinder-mcp" in helpers
+    ):
+        raise ValueError("Expected the release candidate's 18 Rust helpers and optional Drive helper")
+
+    notices = NOTICES | {name for name in expected if name.startswith(GO)}
+    if has_drive and not (
+        GO + "BUILD-INFO.txt" in notices
+        and any(name.startswith(GO + "modules/") for name in notices)
+        and any(name.startswith(GO + "toolchain/") for name in notices)
+    ):
+        raise ValueError("The Drive release candidate needs its build info, module and toolchain notices")
+    if not has_drive and notices != NOTICES:
+        raise ValueError("Go notices are present without the Drive helper")
+
+    executables = helpers | {MAIN}
+    required = notices | executables | {
+        "Contents/Info.plist", "Contents/Resources/PairFinder.icns",
+    }
+    for name in sorted(required):
+        if name not in expected or not (candidate / name).stat().st_size:
+            raise ValueError(f"Missing or empty candidate file {name}")
+    if set(expected) & SIGNING_FILES:
+        raise ValueError("Use the pre-signing release candidate as the reference")
+
+    actual = bundle_files(app)
+    missing = expected.keys() - actual.keys()
+    extra = actual.keys() - expected.keys() - SIGNING_FILES
+    if missing or extra:
+        raise ValueError(f"Bundle file inventory differs. Missing {sorted(missing)}. Extra {sorted(extra)}.")
+    if {name for name, mode in actual.items() if mode} != executables:
+        raise ValueError("ZIP executable inventory differs from the release candidate")
+    for name, mode in sorted(expected.items()):
+        if mode != actual[name]:
+            raise ValueError(f"Executable permissions differ for {name}")
+        if name not in executables and (candidate / name).read_bytes() != (app / name).read_bytes():
+            raise ValueError(f"File differs from the release candidate: {name}")
+    return sorted(helpers), len(notices), len(expected) - len(executables)
+
+
+def run_check(*command):
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if result.returncode:
+        raise ValueError(f"{Path(command[0]).name} failed for {command[-1]}\n{result.stdout.rstrip()}")
+
+
+def verify_signatures(app, helpers, team):
+    # Apple TN3127's Developer ID Application requirement, restricted to this team.
+    developer_id = (
+        "anchor apple generic "
+        "and certificate 1[field.1.2.840.113635.100.6.2.6] exists "
+        "and certificate leaf[field.1.2.840.113635.100.6.1.13] exists "
+        f'and certificate leaf[subject.OU] = "{team}"'
+    )
+    verify = ("/usr/bin/codesign", "--verify", "--strict", "--all-architectures")
+    run_check(*verify, "--deep", str(app))
+    run_check(*verify, "-R", f'={developer_id} and identifier "{BUNDLE_ID}"', str(app))
+    for name in helpers:
+        run_check(*verify, "-R", f"={developer_id}", str(app / name))
+
+
+def audit(archive, candidate, team):
+    with tempfile.TemporaryDirectory(prefix="pairfinder-zip-audit-") as directory:
+        staging = Path(directory)
+        local_zip = staging / "distribution.zip"
+        shutil.copyfile(archive, local_zip)
+        validate_zip(local_zip)
+        extracted = staging / "extracted"
+        extracted.mkdir()
+        run_check("/usr/bin/ditto", "-x", "-k", "--rsrc", str(local_zip), str(extracted))
+        if {path.name for path in extracted.iterdir()} != {APP}:
+            raise ValueError(f"The ZIP must contain a single top-level {APP}")
+        app = extracted / APP
+        helpers, notice_count, file_count = verify_payload(candidate, app)
+        print(f"Payload matched {file_count} files byte for byte, including {notice_count} notice files. "
+              f"Executable inventory matched the app and {len(helpers)} helpers.", file=sys.stderr)
+        verify_signatures(app, helpers, team)
+        run_check("/usr/bin/xcrun", "stapler", "validate", str(app))
+        run_check("/usr/bin/syspolicy_check", "distribution", str(app))
+
+        info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+        sha256 = hashlib.sha256()
+        with local_zip.open("rb") as file:
+            for block in iter(lambda: file.read(1024 * 1024), b""):
+                sha256.update(block)
+        return "\n".join((
+            f"Archive {archive.name} ({local_zip.stat().st_size} bytes)",
+            f"SHA-256 {sha256.hexdigest()}",
+            f"{BUNDLE_ID} {info['CFBundleShortVersionString']} (build {info['CFBundleVersion']})",
+            f"Matched {notice_count} notice files and {file_count - notice_count} other resources "
+            f"byte for byte against the pre-signing candidate, with all {len(helpers)} helpers present.",
+            f"Verified strict signatures for Developer ID team {team}, the stapled Apple ticket "
+            "and macOS distribution policy.",
+        ))
+
+
+def interrupted(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path, help="Final ditto ZIP containing the stapled app")
+    parser.add_argument("candidate", type=Path, help="Retained pre-signing PairFinder.app")
+    parser.add_argument("team", help="Expected Apple Developer ID Team ID")
+    args = parser.parse_args()
+    if sys.platform != "darwin" or not Path("/usr/bin/syspolicy_check").is_file():
+        parser.error("macOS 14 or later with Xcode command-line tools is required")
+    if not re.fullmatch(r"[A-Z0-9]{10}", args.team):
+        parser.error("Expected a ten-character Apple Developer ID Team ID")
+    signal.signal(signal.SIGHUP, interrupted)
+    signal.signal(signal.SIGTERM, interrupted)
+    try:
+        print(audit(args.archive, args.candidate, args.team))
+    except (KeyError, OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+        parser.exit(1, f"Release ZIP verification failed: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
