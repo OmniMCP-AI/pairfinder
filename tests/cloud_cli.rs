@@ -552,10 +552,13 @@ fn rejects_local_source_and_unreviewed_relay() {
 #[test]
 fn drive_relay_requires_a_create_only_review_and_an_executable_helper() {
     let fixture = Fixture::new();
-    let bundle_helpers = fixture.0.path();
+    let built_adapter = Path::new(env!("CARGO_BIN_EXE_pairfinder-cloud"));
+    let bundle = TempDir::new_in(built_adapter.parent().unwrap()).unwrap();
+    let bundle_helpers = bundle.path();
     let adapter = bundle_helpers.join("pairfinder-cloud");
-    fs::copy(env!("CARGO_BIN_EXE_pairfinder-cloud"), &adapter).unwrap();
-    let source = bundle_helpers.join("report.txt");
+    // A parallel spawn can inherit a copy's writable descriptor until exec.
+    fs::hard_link(built_adapter, &adapter).unwrap();
+    let source = fixture.0.path().join("report.txt");
     fs::write(&source, b"hello").unwrap();
     let common = [
         "Team Work",
@@ -570,7 +573,7 @@ fn drive_relay_requires_a_create_only_review_and_an_executable_helper() {
             .arg(operation)
             .args(common)
             .args(extra)
-            .env("PAIRFINDER_RCLONE", bundle_helpers.join("rclone"))
+            .env("PAIRFINDER_RCLONE", fixture.0.path().join("rclone"))
             .env_remove("PAIRFINDER_DRIVE_CREATE");
         if let Some(path) = override_path {
             command.env("PAIRFINDER_DRIVE_CREATE", path);
