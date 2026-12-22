@@ -160,6 +160,12 @@ dark draft at 32 pixels. The light draft's tile edge was less distinct on the
 light background. The dark PNG also round-tripped through macOS `iconutil` with
 alpha at 32, 128, and 1024 pixels.
 
+On macOS 27.2.1, `sips -s format png` reproduced both checked-in 1024-pixel
+exports byte for byte from their SVG masters. The masters draw four rectangles
+with inline colors and have no external asset or font references. The macOS
+packager builds its icon from the dark export.
+[Build script](../../prototypes/mac-shell/build-app.sh)
+
 Icon guidance for future iterations, given the dual-pane and AI positioning:
 
 - Core image: two panels or doors opening, corresponding directly to the dual pane; the left may read
