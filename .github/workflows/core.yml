@@ -2,6 +2,8 @@ name: Core
 
 on:
   push:
+    branches-ignore:
+      - codex/pf10-native-listing-identity-diagnostic
   pull_request:
 
 jobs:

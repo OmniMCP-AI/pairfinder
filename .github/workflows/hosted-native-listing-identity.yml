@@ -1,0 +1,22 @@
+name: Verify native listing benchmark identity on hosted macOS
+
+on:
+  push:
+    branches:
+      - codex/pf10-native-listing-identity-diagnostic
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'OmniMCP-AI/pairfinder'
+    runs-on: macos-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: bash tests/benchmark_hosted_listing_identity.sh
