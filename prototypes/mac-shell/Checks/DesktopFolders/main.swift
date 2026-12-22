@@ -40,8 +40,10 @@ struct DesktopFolderChecks {
         }
         try await checkOpen([left], expects: [left])
         try await checkOpen([right, left], expects: [right, left])
+        try checkColdFolderValidation(folder: one, rejectedURL: missing)
         try await checkLinks(left: left, right: right, unavailable: [regular, package, missing])
         try await checkInitialBrowser(first: missing, next: left, extra: right)
+        try await checkCompetingColdOpens(unavailable: missing, left: left, right: right)
         try await checkFolderService(left: left, right: right)
         try require(manager.contentsOfDirectory(atPath: left.path).isEmpty)
         try require(manager.contentsOfDirectory(atPath: right.path).isEmpty)
@@ -77,11 +79,33 @@ struct DesktopFolderChecks {
         print("Desktop folder, comparison, deep link, Finder Service, and stale file checks passed")
     }
 
+    private static func checkColdFolderValidation(folder: DesktopFolderRequest, rejectedURL: URL) throws {
+        let claimed = ColdFolderValidation()
+        try require(claimed.claimFolder() == nil)
+        claimed.finish(.success(folder))
+        try require(claimed.claimFolder() == folder)
+        try require(claimed.claimFolder() == nil && claimed.takeResult() == nil)
+
+        let delivered = ColdFolderValidation()
+        try require(delivered.claimFolder() == nil)
+        delivered.finish(.success(folder))
+        try require(try delivered.takeResult()?.get() == folder)
+        try require(delivered.claimFolder() == nil)
+
+        let rejected = ColdFolderValidation()
+        rejected.finish(Result { try DesktopFolderRequest(urls: [rejectedURL]) })
+        try require(rejected.claimFolder() == nil)
+        guard case .failure = rejected.takeResult() else {
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        try require(rejected.takeResult() == nil)
+    }
+
     @MainActor
     private static func checkInitialBrowser(first unavailable: URL, next folder: URL, extra: URL) async throws {
         let delegate = DesktopFolderOpen()
         var rejected = false
-        delegate.open([unavailable]) { _ in rejected = true }
+        delegate.open([unavailable], fromLaunchServices: true) { _ in rejected = true }
         let rejectionDeadline = ContinuousClock.now + .seconds(2)
         while !rejected, ContinuousClock.now < rejectionDeadline {
             try await Task.sleep(for: .milliseconds(5))
@@ -105,6 +129,26 @@ struct DesktopFolderChecks {
         }
         try require(failure == nil && opened.count == 2)
         try require(opened.last?.0 == Data(extra.path.utf8) && opened.last?.1 == false)
+    }
+
+    @MainActor
+    private static func checkCompetingColdOpens(unavailable: URL, left: URL, right: URL) async throws {
+        let delegate = DesktopFolderOpen()
+        var rejections = 0
+        var opened: [(DesktopFolderRequest, Bool)] = []
+        delegate.open([unavailable], fromLaunchServices: true) { _ in rejections += 1 }
+        delegate.open([left], fromLaunchServices: true) { _ in rejections += 1 }
+        delegate.open([right], fromLaunchServices: true) { _ in rejections += 1 }
+        let launchFolder = delegate.connect { opened.append(($0, $1)) }
+        try require(launchFolder == nil)
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while opened.count + rejections < 3, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try require(rejections == 1 && opened.count == 2)
+        try require(Set(opened.map { $0.0.left }) == Set([Data(left.path.utf8), Data(right.path.utf8)]))
+        try require(opened.first?.1 == true && opened.last?.1 == false)
     }
 
     @MainActor
