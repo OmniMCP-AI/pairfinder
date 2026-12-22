@@ -44,7 +44,7 @@ scratch="$(mktemp -d "$destination/.pairfinder-build.XXXXXX")"
 trap 'find "$scratch" -depth -delete' EXIT
 contents="$scratch/Contents"
 notices="$shell_root/CARGO-THIRD-PARTY-NOTICES.txt"
-mkdir -p "$contents/MacOS" "$contents/Resources/Helpers"
+mkdir -p "$contents/MacOS" "$contents/Helpers"
 
 if "$release_candidate"; then
     if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
@@ -85,12 +85,12 @@ if "$with_drive_create"; then
         export GOTOOLCHAIN=local GOWORK=off GOFLAGS='' CGO_ENABLED=0 GOOS=darwin
         GOARCH="$(go env GOHOSTARCH)"
         export GOARCH
-        drive_helper="$contents/Resources/Helpers/pairfinder-drive-create"
+        drive_helper="$contents/Helpers/pairfinder-drive-create"
         go build -mod=readonly -o "$drive_helper" .
         bash "$shell_root/copy-drive-create-notices.sh" "$drive_helper" \
             "$contents/Resources/Go-Drive-Create" "$scratch"
     )
-    test -x "$contents/Resources/Helpers/pairfinder-drive-create"
+    test -x "$contents/Helpers/pairfinder-drive-create"
 fi
 
 icon_source="$project_root/assets/brand/pairfinder-icon-v2-dark-1024.png"
@@ -198,11 +198,11 @@ cp "$swift_products/MacShellSpike" "$contents/MacOS/PairFinder"
 cp "$project_root/LICENSE" "$notices" "$contents/Resources/"
 for helper in "$scratch/rust/$configuration"/pairfinder-*; do
     if [[ -f "$helper" && -x "$helper" ]]; then
-        cp "$helper" "$contents/Resources/Helpers/"
+        cp "$helper" "$contents/Helpers/"
     fi
 done
-test -x "$contents/Resources/Helpers/pairfinder-list"
-test -x "$contents/Resources/Helpers/pairfinder-compare"
+test -x "$contents/Helpers/pairfinder-list"
+test -x "$contents/Helpers/pairfinder-compare"
 
 # Reserve the name without replacing a bundle or following a symlink.
 mkdir "$app"

@@ -94,7 +94,7 @@ The packager copies the [project license](../../LICENSE) to `Contents/Resources/
 The default developer bundle builds without Go. To enable new Google Drive relay
 copies in a local developer bundle, add `--with-drive-create` and build with Go
 1.26 or later. The packager builds the pinned helper into
-`Contents/Resources/Helpers/` and PairFinder finds it there automatically.
+`Contents/Helpers/` and PairFinder finds it there automatically.
 Running the resulting bundle requires no Go toolchain.
 
 The opt-in bundle also includes `Contents/Resources/Go-Drive-Create/`.

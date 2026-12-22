@@ -9,8 +9,8 @@ public enum AdapterLocator {
     }
 
     static func locate(_ name: String, in bundle: Bundle, checkout: String) -> String {
-        if bundle.bundleURL.pathExtension == "app", let resources = bundle.resourceURL {
-            return resources.appendingPathComponent("Helpers", isDirectory: true)
+        if bundle.bundleURL.pathExtension == "app" {
+            return bundle.bundleURL.appendingPathComponent("Contents/Helpers", isDirectory: true)
                 .appendingPathComponent(name).path
         }
         return URL(fileURLWithPath: checkout, isDirectory: true)
