@@ -29,16 +29,20 @@ and [Linux guide](../prototypes/linux-shell/README.md).
 
 ## Distribution inventory
 
-Apache-2.0 is the proposed project license. The owner's decision and the final
-release notice review are tracked in [issue #2](https://github.com/OmniMCP-AI/pairfinder/issues/2).
+The project owner approved [Apache-2.0](../LICENSE) for PairFinder's own source code.
+The final distribution artifact and third-party notice review are tracked in
+[issue #2](https://github.com/OmniMCP-AI/pairfinder/issues/2).
 
 | Component | Included in the current build or source tree |
 | --- | --- |
-| macOS app | The build script packages the Swift shell and PairFinder Rust helpers. The Swift package has no external package dependencies. Its native frameworks come from macOS. |
-| Rust crates | An offline Cargo metadata inventory for Apple Silicon on 2026-12-21 resolved 87 third-party packages with defaults and 128 with all features, including MCP. Every resolved package declared a license expression. The metadata includes MIT, Apache-2.0, Unicode-3.0, Zlib, Unlicense, CC0, MIT-0, and LLVM exception alternatives or terms. Generate the final inventory from the exact release build. |
-| Runtime tools | SSH, textutil and gzip are supplied by the host. Ollama, its models, rclone and Graphify are separate installations. The macOS build bundles none of those tools or models. |
-| Skills and brand | The built-in Spring Cleaning workflow ships as PairFinder code. The source tree includes three logo concepts under `assets/brand`. The macOS build does not package those image files. Review any imported skill and its declared provenance and terms separately before distribution. |
+| macOS app | The default build packages the Swift shell, the app icon and 18 Rust helpers. The Swift package uses macOS system frameworks. The opt-in release candidate includes the compiler runtime notice for its pinned public source. |
+| Rust crates | The macOS packager checks the compiled dependency inventory against the bundled Cargo notices. Release candidate builds also require matching Rust toolchain notices. Generate the final inventory from the exact release build. |
+| Runtime tools | SSH, textutil and gzip are supplied by the host. Ollama, its models, the standalone rclone CLI and Graphify are separate installations. The optional Drive helper links Go modules, including rclone, and carries their notices when bundled. |
+| Skills and brand | Spring Cleaning ships as PairFinder code. The packaged icon uses the selected v2 artwork. Review the provenance and terms of any imported skill or asset before distribution. |
 | Desktop prototypes | The Linux shell uses the system GTK and PyGObject packages. The Windows shell uses the .NET Windows desktop framework. Inventory those runtimes separately if a future installer bundles them. |
+
+The Drive-enabled release candidate was built, signed ad hoc and checked against
+its notice inventory. [Hosted macOS 27 package audit](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50918025370/job/157179337296)
 
 The local experience and connections to user-supplied providers remain free in
 the product plan. Managed sync, hosted AI, and team services are optional future
