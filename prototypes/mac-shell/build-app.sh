@@ -44,7 +44,7 @@ scratch="$(mktemp -d "$destination/.pairfinder-build.XXXXXX")"
 trap 'find "$scratch" -depth -delete' EXIT
 contents="$scratch/Contents"
 notices="$shell_root/CARGO-THIRD-PARTY-NOTICES.txt"
-mkdir -p "$contents/MacOS" "$contents/Helpers"
+mkdir -p "$contents/MacOS" "$contents/Helpers" "$contents/Resources"
 
 if "$release_candidate"; then
     if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
