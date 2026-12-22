@@ -299,6 +299,35 @@ temporary Swift wrapper that adds `-Xlinker -map -Xlinker <map>` and a Cargo
 linker wrapper that passes `-Wl,-map,<map>` to Clang. Review each map's object
 file table.
 
+#### Verify the ZIP for direct distribution
+
+Keep an untouched copy of the app produced by `--release-candidate` as the
+reference. Sign the helpers in `Contents/Helpers/` before signing the enclosing
+app with your Developer ID Application identity. After notarization, staple
+the ticket to the app and make the final ZIP from that copy. Use Apple's
+`ditto` to preserve the bundle when creating the archive.
+[Apple's bundle signing guidance](https://developer.apple.com/library/archive/technotes/tn2206/_index.html#//apple_ref/doc/uid/DTS40007919-CH1-TNTAG201)
+· [Apple's notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow/)
+
+On macOS 14 or later with Python 3.9 or later and Xcode command-line tools,
+verify the locally produced final ZIP. Supply the ten-character Apple Team
+ID independently of the archive.
+
+```sh
+ditto -c -k --keepParent "$stapled_app" "$release_zip"
+python3 prototypes/mac-shell/verify-release-zip.py \
+  "$release_zip" ./target/macos-candidate/PairFinder.app "$APPLE_TEAM_ID" > release-audit.txt
+```
+
+The verifier extracts a private copy of the ZIP and compares every resource
+file, including each notice and the icon, byte for byte with the retained
+candidate. It checks the executable paths and permissions, verifies the
+Developer ID signatures, and checks the stapled ticket and macOS distribution
+policy. On success the receipt identifies the archive by SHA-256 and records
+the app version, Team ID and checks. Attach it to issue 2 alongside the
+component and license review for that release.
+[PairFinder distribution terms](https://github.com/OmniMCP-AI/pairfinder/issues/2)
+
 With PairFinder installed in Applications, select one or two folders in
 Finder and choose **Services → Open in PairFinder**. One folder opens a
 browser and two start a comparison in Finder's supplied order. Finder can
