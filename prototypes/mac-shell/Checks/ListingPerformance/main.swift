@@ -25,6 +25,20 @@ private func descendants(_ element: AXUIElement, depth: Int,
     return nil
 }
 
+private func leftLocationField(_ window: AXUIElement) -> AXUIElement? {
+    descendants(window, depth: 12) { element, role in
+        role == "AXTextField" && ["AXDescription", "AXTitle", "AXIdentifier"].contains {
+            value(element, $0) == "Left pane location path"
+        }
+    }
+}
+
+private func showsFixture(_ field: AXUIElement, fixture: URL) -> Bool? {
+    guard let path: String = value(field, "AXValue"), !path.isEmpty else { return nil }
+    guard path.hasPrefix("/"), !path.utf8.contains(0) else { return false }
+    return URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath().path == fixture.path
+}
+
 private func visibleName(_ table: AXUIElement) -> String? {
     guard let rows: [AXUIElement] = value(table, "AXVisibleRows"), let first = rows.first else { return nil }
     var name: String?
@@ -80,26 +94,34 @@ struct ListingProbe {
     @MainActor
     private static func measure(_ index: Int, app: URL, fixture: URL, home: URL, workspace: NSWorkspace,
                                 originalFocus: NSRunningApplication?) async throws {
+        func owns(_ candidate: NSRunningApplication) -> Bool {
+            candidate.bundleURL?.resolvingSymlinksInPath().path == app.path
+        }
         func running() -> NSRunningApplication? {
-            workspace.runningApplications.first { $0.bundleURL?.resolvingSymlinksInPath().path == app.path }
+            workspace.runningApplications.first(where: owns)
         }
         guard running() == nil else { throw ProbeFailure("The probe bundle already has a running process.") }
         let config = NSWorkspace.OpenConfiguration()
         config.activates = false
         config.addsToRecentItems = false
         config.createsNewApplicationInstance = true
+        config.allowsRunningApplicationSubstitution = false
+        config.promptsUserIfNeeded = false
         config.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
         config.environment = ["HOME": home.path, "CFFIXED_USER_HOME": home.path]
         var launch: Result<NSRunningApplication, Error>?
         let started = DispatchTime.now().uptimeNanoseconds
         let launchTask = Task {
-            do { launch = .success(try await workspace.open([fixture], withApplicationAt: app, configuration: config)) }
-            catch { launch = .failure(error) }
+            do {
+                let launched = try await workspace.open([fixture], withApplicationAt: app, configuration: config)
+                guard owns(launched) else { throw ProbeFailure("Launch Services returned a different app bundle.") }
+                launch = .success(launched)
+            } catch { launch = .failure(error) }
         }
         var measuredApp: NSRunningApplication?
         defer {
             launchTask.cancel()
-            if let owned = measuredApp ?? running() {
+            if let owned = measuredApp ?? running(), owns(owned) {
                 if workspace.frontmostApplication?.processIdentifier == owned.processIdentifier {
                     _ = originalFocus?.activate()
                 }
@@ -112,7 +134,10 @@ struct ListingProbe {
         }
         var application: AXUIElement?
         var window: AXUIElement?
+        var locationField: AXUIElement?
+        var sawExactFixture = false
         var table: AXUIElement?
+        var lastRowCount: Int?
         var firstTime: Double?
         var firstName: String?
         var scrollTime: Double?
@@ -125,6 +150,10 @@ struct ListingProbe {
         var allTime: Double?
         while seconds() < 15 {
             if case .failure(let error) = launch { throw error }
+            if case .success(let launched) = launch, let measuredApp,
+               launched.processIdentifier != measuredApp.processIdentifier {
+                throw ProbeFailure("Launch Services returned a different process for the probe bundle.")
+            }
             if application == nil {
                 if case .success(let launched) = launch { measuredApp = launched }
                 else { measuredApp = running() }
@@ -140,16 +169,29 @@ struct ListingProbe {
                 window = browser
                 windowTime = seconds()
             }
-            if let window, table == nil {
+            if let window, locationField == nil { locationField = leftLocationField(window) }
+            let pathMatches = locationField.flatMap { showsFixture($0, fixture: fixture) }
+            if pathMatches == nil { locationField = nil }
+            if pathMatches == false, firstTime != nil {
+                throw ProbeFailure("Trial \(index) lost the exact fixture in the left pane during measurement.")
+            }
+            let atFixture = pathMatches == true
+            sawExactFixture = sawExactFixture || atFixture
+            if atFixture, let window, table == nil {
                 table = descendants(window, depth: 10) { element, role in
                     role == "AXTable" && value(element, "AXIdentifier", as: String.self) == "Left pane"
                 }
             }
-            if let table {
+            if atFixture, let table {
                 if scrollTime == nil, let name = visibleName(table) {
                     if firstTime == nil {
                         firstTime = seconds()
                         firstName = name
+                    }
+                    // The exact bundle can expose its window before Launch Services returns its PID.
+                    guard case .success = launch else {
+                        try await Task.sleep(for: .milliseconds(5))
+                        continue
                     }
                     if scrollBar == nil,
                        let area: AXUIElement = value(table, "AXParent") {
@@ -176,20 +218,30 @@ struct ListingProbe {
                         }
                     }
                 }
-                if scrollTime != nil, rowCount(table) == 100_000 {
-                    allTime = seconds()
-                    break
+                if scrollTime != nil {
+                    lastRowCount = rowCount(table)
+                    if lastRowCount == 100_000 {
+                        allTime = seconds()
+                        break
+                    }
                 }
             }
             try await Task.sleep(for: .milliseconds(5))
         }
-        guard let windowTime, let firstTime, let scrollTime, let allTime,
+        guard let window, let windowTime, let firstTime, let scrollTime, let allTime,
               let firstName, let scrollBeforeName, let scrollName else {
             if let window { dumpWindow(window, remainingDepth: 10) }
-            throw ProbeFailure("Trial \(index) timed out (window \(String(describing: windowTime)), table \(table != nil), first \(String(describing: firstName)), scroll \(String(describing: scrollTime)), scrollBar \(scrollBar != nil), before \(String(describing: scrollBeforeName)), rows \(String(describing: table.flatMap(rowCount)))).")
+            guard sawExactFixture else { throw ProbeFailure("Trial \(index) never showed the exact fixture in the left pane.") }
+            throw ProbeFailure("Trial \(index) timed out (window \(String(describing: windowTime)), table \(table != nil), first \(String(describing: firstName)), scroll \(String(describing: scrollTime)), scrollBar \(scrollBar != nil), before \(String(describing: scrollBeforeName)), rows \(String(describing: lastRowCount))).")
         }
-        let count: [AXUIElement] = application.flatMap { value($0, "AXWindows") } ?? []
-        guard count.count == 1 else { throw ProbeFailure("Expected one browser, found \(count.count).") }
+        let windows: [AXUIElement] = application.flatMap { value($0, "AXWindows") } ?? []
+        guard windows.count == 1, let browser = windows.first else {
+            throw ProbeFailure("Expected one browser, found \(windows.count).")
+        }
+        guard CFEqual(window, browser), let field = leftLocationField(browser),
+              showsFixture(field, fixture: fixture) == true else {
+            throw ProbeFailure("Trial \(index) did not finish in the measured browser at the exact fixture.")
+        }
         print(String(format: "%d,%.6f,%.6f,%.6f,%.6f,%@,%@,%@", index, windowTime, firstTime, scrollTime,
                      allTime, firstName, scrollBeforeName, scrollName))
         fflush(stdout)
