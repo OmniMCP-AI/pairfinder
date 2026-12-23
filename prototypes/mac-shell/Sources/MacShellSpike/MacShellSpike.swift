@@ -469,7 +469,8 @@ private struct BrowserScene: View {
 
     private func connectDesktop() -> Data? {
         let open = openWindow
-        let pendingLaunchFolder = desktop.connect { opened, opensInInitialBrowser in
+        let event = request == nil ? NSAppleEventManager.shared().currentAppleEvent : nil
+        let pendingLaunchFolder = desktop.connect(initialAppleEvent: event) { opened, opensInInitialBrowser in
             if opensInInitialBrowser, request == nil {
                 launchFolder = opened.left
             } else {

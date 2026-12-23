@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import Foundation
 
 struct DesktopFolderRequest: Codable, Hashable, Sendable {
@@ -105,9 +106,12 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
     private var launchFinished = false
     private var launchFolderReserved = false
     private var initialValidation = InitialValidation.noRequest
+    private var launchEventValidation: (url: URL, work: Task<DesktopFolderRequest?, Never>)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         launchFinished = true
+        launchEventValidation?.work.cancel()
+        launchEventValidation = nil
         NSApp.servicesProvider = self
     }
 
@@ -128,6 +132,17 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
     }
 
     func open(_ urls: [URL], fromLaunchServices: Bool = false, presentError: @escaping (Error) -> Void) {
+        let preparation = launchEventValidation
+        launchEventValidation = nil
+        let prepared: Task<DesktopFolderRequest?, Never>?
+        if fromLaunchServices, !launchFinished, urls.count == 1,
+           let preparation, preparation.url.absoluteString == urls[0].absoluteString {
+            prepared = preparation.work
+        } else {
+            preparation?.work.cancel()
+            prepared = nil
+        }
+
         let isLink = urls.contains { $0.scheme == "pairfinder" }
         let folders: [URL]
         do {
@@ -164,6 +179,10 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
             initialValidation = .unavailable
         }
         Task {
+            if let prepared, let request = await prepared.value {
+                showFolder(request, arrivedBeforeBrowser: arrivedBeforeBrowser)
+                return
+            }
             let checked = await Task.detached(priority: .userInitiated, operation: validate).value
             deliver(checked, arrivedBeforeBrowser: arrivedBeforeBrowser, presentError: presentError)
         }
@@ -188,7 +207,23 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
     }
 
     @discardableResult
-    func connect(_ show: @escaping (DesktopFolderRequest, Bool) -> Void) -> Data? {
+    func connect(initialAppleEvent: NSAppleEventDescriptor? = nil,
+                 _ show: @escaping (DesktopFolderRequest, Bool) -> Void) -> Data? {
+        if !launchFinished, case .noRequest = initialValidation,
+           let event = initialAppleEvent,
+           event.eventClass == kCoreEventClass, event.eventID == kAEOpenDocuments,
+           let list = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject)),
+           list.descriptorType == typeAEList, list.numberOfItems == 1,
+           let item = list.atIndex(1), item.descriptorType == typeFileURL,
+           let url = item.fileURLValue, url.isFileURL {
+            // SwiftUI can connect while AppKit is still handling the open event.
+            // Only a matching delegate callback can use the checked folder.
+            let work = Task.detached(priority: .userInitiated) { () -> DesktopFolderRequest? in
+                guard !Task.isCancelled else { return nil }
+                return try? DesktopFolderRequest(urls: [url])
+            }
+            launchEventValidation = (url, work)
+        }
         if case .checking(let check) = initialValidation, let request = check.claimFolder() {
             showFolder(request, arrivedBeforeBrowser: true)
         }

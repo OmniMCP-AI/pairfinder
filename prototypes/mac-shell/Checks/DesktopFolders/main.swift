@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 
 @main
 struct DesktopFolderChecks {
@@ -44,6 +45,7 @@ struct DesktopFolderChecks {
         try await checkLinks(left: left, right: right, unavailable: [regular, package, missing])
         try await checkInitialBrowser(first: missing, next: left, extra: right)
         try await checkCompetingColdOpens(unavailable: missing, left: left, right: right)
+        try await checkLaunchEvent(left: left, right: right)
         try await checkFolderService(left: left, right: right)
         try require(manager.contentsOfDirectory(atPath: left.path).isEmpty)
         try require(manager.contentsOfDirectory(atPath: right.path).isEmpty)
@@ -77,6 +79,34 @@ struct DesktopFolderChecks {
         try manager.createDirectory(at: regular, withIntermediateDirectories: false)
         try require((try? DesktopFileOpen.check(regular)) == nil)
         print("Desktop folder, comparison, deep link, Finder Service, and stale file checks passed")
+    }
+
+    @MainActor
+    private static func checkLaunchEvent(left: URL, right: URL) async throws {
+        let list = NSAppleEventDescriptor.list()
+        list.insert(NSAppleEventDescriptor(fileURL: left), at: 1)
+        let event = NSAppleEventDescriptor(eventClass: kCoreEventClass, eventID: kAEOpenDocuments,
+                                           targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID),
+                                           transactionID: AETransactionID(kAnyTransactionID))
+        event.setParam(list, forKeyword: AEKeyword(keyDirectObject))
+
+        for requested in [left, right] {
+            let delegate = DesktopFolderOpen()
+            var opened: [(DesktopFolderRequest, Bool)] = []
+            var failures = 0
+            let connect: (DesktopFolderRequest, Bool) -> Void = { opened.append(($0, $1)) }
+            try require(delegate.connect(initialAppleEvent: event, connect) == nil)
+            try require(delegate.connect(initialAppleEvent: event, connect) == nil)
+            try require(opened.isEmpty)
+
+            delegate.open([requested], fromLaunchServices: true) { _ in failures += 1 }
+            let deadline = ContinuousClock.now + .seconds(2)
+            while opened.isEmpty, failures == 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try require(failures == 0 && opened.count == 1)
+            try require(opened.first?.0.left == Data(requested.path.utf8) && opened.first?.1 == true)
+        }
     }
 
     private static func checkColdFolderValidation(folder: DesktopFolderRequest, rejectedURL: URL) throws {
