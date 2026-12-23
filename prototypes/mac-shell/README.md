@@ -1757,7 +1757,8 @@ and leaves both originals intact. **Text Diff…** in the browser also opens the
 document body comparison for these selections.
 
 Space in a file pane toggles the preview beside the two panes. It follows the
-active pane's selection and shows file size and modification time. Local text,
+active pane's selection and shows file size and modification time. The preview’s
+**Close** button returns keyboard focus to that pane. Local text,
 images, PDFs, and audiovisual files use macOS Quick Look. For mounted shares,
 PairFinder previews supported UTF text up to 128 KiB and supported raster images
 or the first page of a PDF up to 8 MiB in memory. Larger files and other mounted

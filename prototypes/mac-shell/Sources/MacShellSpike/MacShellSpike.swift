@@ -674,7 +674,7 @@ private struct ShellView: View {
     @State private var incomingTransfer: UUID?
     @State private var workspacesOpen = false
     @State private var workspaceToOpen: NamedWorkspace?
-    @State private var workspaceFocusRequest = 0
+    @State private var paneFocusRequest = 0
 
     init(request: DesktopFolderRequest?, launchFolder: Data?, connectDesktop: @escaping () -> Data?) {
         self.launchFolder = launchFolder
@@ -715,7 +715,7 @@ private struct ShellView: View {
                 pane("Right", model: right, pane: .right)
             }
             if previewOpen {
-                PreviewPane(selection: activeModel.selectedItem, worker: previewWorker, close: { previewOpen = false })
+                PreviewPane(selection: activeModel.selectedItem, worker: previewWorker, close: closePreview)
                     .frame(minWidth: 220, idealWidth: 320, maxWidth: 500)
             }
         }
@@ -1311,7 +1311,7 @@ private struct ShellView: View {
         pathFocus = nil
         filterFocus = nil
         focus = workspace.focus
-        workspaceFocusRequest += 1
+        paneFocusRequest += 1
     }
 
     private static func isPaneResponder(_ responder: NSResponder?) -> Bool {
@@ -1329,6 +1329,12 @@ private struct ShellView: View {
         pathFocus = nil
         filterFocus = nil
         focus = pane
+    }
+
+    private func closePreview() {
+        previewOpen = false
+        focusPane(lastActive.active)
+        paneFocusRequest += 1
     }
 
     private func pane(_ title: String, model: PaneModel, pane: Pane) -> some View {
@@ -1402,7 +1408,7 @@ private struct ShellView: View {
                 label: "\(title) pane", rows: visibleItems, order: model.rowOrder, selection: model.selection,
                 rowHeight: browserPreferences.experience.rowHeight,
                 wantsFocus: focus == pane && pathFocus == nil && filterFocus == nil,
-                focusRequest: workspaceFocusRequest,
+                focusRequest: paneFocusRequest,
                 showsThumbnails: model.smbShare == nil,
                 onFocus: { focusPane(pane) },
                 onSelect: { model.selection = $0 },
