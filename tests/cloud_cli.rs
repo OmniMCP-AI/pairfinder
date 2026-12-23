@@ -60,8 +60,10 @@ config:redacted)
     Personal) printf '%s\n' '[Personal]' 'type = drive' 'team_drive = ' 'token = XXX' ;;
     Ephemeral) printf '%s\n' '[Ephemeral]' ;;
     'Team Work')
+        if [ "${MOCK_MODE:-}" = unreadable-config ]; then exit 1; fi
         printf '%s\n' '[Team Work]' 'type = drive' 'team_drive = XXX' 'root_folder_id = XXX' 'token = fixture-secret'
         if [ "${MOCK_MODE:-}" = shared-view ]; then printf '%s\n' 'shared_with_me = true'; fi
+        if [ -n "${MOCK_SCOPE+x}" ]; then printf 'scope = %s\n' "$MOCK_SCOPE"; fi
         ;;
     *) exit 1 ;;
     esac
@@ -163,6 +165,18 @@ esac
         let result = serde_json::from_slice(&output.stdout).unwrap();
         (output, result)
     }
+}
+
+fn download_folder_identity(destination: &Path) -> String {
+    let folder = rustix::fs::stat(destination).unwrap();
+    #[cfg(target_os = "macos")]
+    let identity = format!(
+        "{}:{}:{}:{}",
+        folder.st_dev, folder.st_ino, folder.st_birthtime, folder.st_birthtime_nsec
+    );
+    #[cfg(not(target_os = "macos"))]
+    let identity = format!("{}:{}", folder.st_dev, folder.st_ino);
+    identity
 }
 
 #[test]
@@ -277,6 +291,125 @@ fn drive_location_only_uses_the_selected_remotes_scope() {
         .unwrap();
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(reply["location"], "shared_with_me", "{reply}");
+}
+
+#[test]
+fn metadata_only_drive_still_lists_files_and_hashes() {
+    let fixture = Fixture::new();
+    let list = |args: &[&str], scope: &str, override_scope: Option<&str>| {
+        let mut command = fixture.command(args, "");
+        command
+            .env("MOCK_SCOPE", scope)
+            .env_remove("RCLONE_CONFIG_TEAM WORK_SCOPE");
+        if let Some(override_scope) = override_scope {
+            command.env("RCLONE_CONFIG_TEAM WORK_SCOPE", override_scope);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success());
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let team = ["list", "Team Work", "Reports"];
+
+    for scope in [
+        "drive.metadata",
+        "drive.metadata.readonly",
+        "drive.metadata, drive.metadata.readonly",
+    ] {
+        let listing = list(&team, scope, None);
+        assert_eq!(listing["metadataOnly"], true, "{scope}: {listing}");
+        assert_eq!(listing["entries"][0]["name"], "Status.txt");
+        assert_eq!(listing["entries"][0]["sha256"], DIGEST);
+    }
+
+    for scope in [
+        "",
+        "drive",
+        "drive.readonly",
+        "drive.metadata,drive.readonly",
+        "drive.metadata.readonly,drive.future",
+        "drive.metadata,",
+    ] {
+        let listing = list(&team, scope, None);
+        assert!(listing.get("metadataOnly").is_none(), "{scope}: {listing}");
+    }
+
+    let overridden = list(&team, "drive.readonly", Some("drive.metadata"));
+    assert_eq!(overridden["metadataOnly"], true);
+    let overridden = list(&team, "drive.metadata", Some("drive.readonly"));
+    assert!(overridden.get("metadataOnly").is_none());
+    let personal = list(
+        &["list", "Personal", ""],
+        "drive.readonly",
+        Some("drive.metadata"),
+    );
+    assert_eq!(personal["entries"][0]["name"], "Personal.txt");
+    assert!(personal.get("metadataOnly").is_none());
+    let relay = list(&["relay-list", "Team Work", ""], "drive.metadata", None);
+    assert_eq!(relay["entries"][0]["name"], "Reports");
+    assert!(relay.get("metadataOnly").is_none());
+}
+
+#[test]
+fn direct_transfers_recheck_metadata_scope_before_reading_or_staging() {
+    let fixture = Fixture::new();
+    let destination = fixture.0.path().join("destination");
+    fs::create_dir(&destination).unwrap();
+    let directory = fs::File::open(&destination).unwrap();
+    directory
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+        .unwrap();
+    let unchanged = directory.metadata().unwrap().modified().unwrap();
+    let identity = download_folder_identity(&destination);
+    let source = fixture.0.path().join("source");
+    fs::write(&source, b"hello").unwrap();
+    let marker = fixture.0.path().join("read-started");
+
+    let request = |args: &[&str], scope: &str, mode: &str| {
+        let output = fixture
+            .command(args, mode)
+            .env("MOCK_SCOPE", scope)
+            .env_remove("RCLONE_CONFIG_TEAM WORK_SCOPE")
+            .env("MOCK_BODY", &source)
+            .env("MOCK_TRANSFER_MARKER", &marker)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let listing = request(&["list", "Team Work", "Reports"], "drive.readonly", "");
+    let entry = &listing["entries"][0];
+    let selection = [
+        "Team Work",
+        "Reports",
+        entry["name"].as_str().unwrap(),
+        entry["id"].as_str().unwrap(),
+        entry["sha256"].as_str().unwrap(),
+    ];
+    let preview = [&["preview"][..], &selection].concat();
+    let folder = destination.to_str().unwrap();
+    let download = [&["download"][..], &selection, &[folder]].concat();
+    let reviewed = [&["download-reviewed"][..], &selection, &[folder, &identity]].concat();
+
+    for args in [&preview, &download, &reviewed] {
+        let reply = request(args, "drive.metadata.readonly", "");
+        let error = reply["error"].as_str().unwrap_or_default();
+        assert!(error.contains("metadata-only"), "{}: {reply}", args[0]);
+        assert!(error.contains("drive.readonly"), "{}: {reply}", args[0]);
+        assert!(!marker.exists());
+        assert_eq!(directory.metadata().unwrap().modified().unwrap(), unchanged);
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+    }
+
+    for (scope, mode) in [
+        ("drive", ""),
+        ("drive.readonly", ""),
+        ("drive.metadata.readonly,drive.readonly", ""),
+        ("drive.metadata,drive.future", ""),
+        ("drive.metadata", "unreadable-config"),
+    ] {
+        let reply = request(&preview, scope, mode);
+        assert_eq!(reply["preview"], "hello", "{scope} ({mode}): {reply}");
+    }
 }
 
 #[test]
@@ -449,14 +582,7 @@ fn reviewed_download_rejects_a_local_folder_replaced_before_approval() {
     let fixture = Fixture::new();
     let destination = fixture.0.path().join("destination");
     fs::create_dir(&destination).unwrap();
-    let folder = rustix::fs::stat(&destination).unwrap();
-    #[cfg(target_os = "macos")]
-    let identity = format!(
-        "{}:{}:{}:{}",
-        folder.st_dev, folder.st_ino, folder.st_birthtime, folder.st_birthtime_nsec
-    );
-    #[cfg(not(target_os = "macos"))]
-    let identity = format!("{}:{}", folder.st_dev, folder.st_ino);
+    let identity = download_folder_identity(&destination);
     let source = fixture.0.path().join("source");
     fs::write(&source, b"hello").unwrap();
     let read_marker = fixture.0.path().join("download-started");

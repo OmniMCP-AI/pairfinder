@@ -31,6 +31,7 @@ const INVALID_RESPONSE: &str = "rclone returned unreadable Google Drive metadata
 const INCOMPLETE_LIST: &str = "Google Drive did not return a complete folder listing. Check this account’s access and try again.";
 const SOURCE_CHANGED: &str =
     "The selected file changed or is unavailable. Refresh the folder and select it again.";
+const METADATA_ONLY: &str = "This Google Drive remote has metadata-only access. To preview or download files, configure and reconnect it in rclone with the drive.readonly scope.";
 const DESTINATION: &str = "The selected local folder is unavailable or protected.";
 const DOWNLOAD_FOLDER_CHANGED: &str =
     "The selected local folder changed. Choose it again to review the download.";
@@ -70,6 +71,7 @@ enum DriveLocation {
 struct DriveConfig {
     location: DriveLocation,
     has_create_scope: bool,
+    metadata_only: bool,
 }
 
 impl DriveConfig {
@@ -124,6 +126,9 @@ impl DriveConfig {
         let scope = setting("scope");
         let mut scopes = scope.split(',').map(str::trim);
         let app_folder = scopes.clone().any(|scope| scope == "drive.appfolder");
+        let metadata_only = scopes
+            .clone()
+            .all(|scope| matches!(scope, "drive.metadata" | "drive.metadata.readonly"));
         // rclone defaults to drive when no scope is configured.
         let has_create_scope = scope.is_empty()
             || scopes.any(|scope| {
@@ -146,6 +151,7 @@ impl DriveConfig {
         Some(Self {
             location,
             has_create_scope,
+            metadata_only,
         })
     }
 
@@ -297,13 +303,14 @@ impl Bridge {
         match (operation, extra) {
             (Some("list"), []) => {
                 let entries = self.list(&target).await?;
-                let location = self
-                    .drive_config(remote, false)
-                    .await?
-                    .map(|config| config.location);
-                Ok(
-                    json!({"entries": entries, "remote": remote, "folder": folder, "location": location}),
-                )
+                let config = self.drive_config(remote, false).await?;
+                let metadata_only = config.as_ref().is_some_and(|config| config.metadata_only);
+                let location = config.map(|config| config.location);
+                let mut reply = json!({"entries": entries, "remote": remote, "folder": folder, "location": location});
+                if metadata_only {
+                    reply["metadataOnly"] = json!(true);
+                }
+                Ok(reply)
             }
             (Some("relay-list"), [] | [_]) => {
                 let expected = extra.first().map(|id| relay_arg(id)).transpose()?;
@@ -311,10 +318,12 @@ impl Bridge {
             }
             (Some("preview"), [name, id, sha256]) => {
                 let selection = selection(&target, name, id, sha256)?;
+                self.check_content_scope(remote).await?;
                 self.preview(&selection).await
             }
             (Some("download"), [name, id, sha256, destination, protected @ ..]) => {
                 let selection = selection(&target, name, id, sha256)?;
+                self.check_content_scope(remote).await?;
                 self.download(&selection, Path::new(destination), protected, None)
                     .await
             }
@@ -323,6 +332,7 @@ impl Bridge {
                 [name, id, sha256, destination, identity, protected @ ..],
             ) => {
                 let selection = selection(&target, name, id, sha256)?;
+                self.check_content_scope(remote).await?;
                 self.download(
                     &selection,
                     Path::new(destination),
@@ -384,6 +394,17 @@ impl Bridge {
     async fn check_account(&mut self, remote: &str, relay: bool) -> Result<(), &'static str> {
         if !self.accounts(relay).await?.contains(remote) {
             return Err("The selected Google Drive remote is no longer configured in rclone.");
+        }
+        Ok(())
+    }
+
+    async fn check_content_scope(&mut self, remote: &str) -> Result<(), &'static str> {
+        if self
+            .drive_config(remote, false)
+            .await?
+            .is_some_and(|config| config.metadata_only)
+        {
+            return Err(METADATA_ONLY);
         }
         Ok(())
     }

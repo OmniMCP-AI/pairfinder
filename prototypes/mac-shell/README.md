@@ -1343,6 +1343,9 @@ selected account or widen its configured folder.
 PairFinder also ignores shell-wide rclone listing and file selection filters.
 The browser lists the selected folder and reads only the reviewed file for
 preview or download. The remote's configured scope and permissions still apply.
+Remotes configured only with `drive.metadata` or `drive.metadata.readonly` can
+browse folders and file metadata. To enable **Preview Text** and **Download…**,
+configure and reconnect the remote in rclone with the `drive.readonly` scope.
 
 Pick a remote, optionally enter a relative folder path, and choose **Browse**.
 The folder header identifies the configured location, such as My Drive or a

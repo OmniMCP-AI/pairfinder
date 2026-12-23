@@ -24,6 +24,7 @@ struct DriveListing {
     let remote: String
     let folder: String
     let location: String?
+    let metadataOnly: Bool
     let destinationID: String?
     let entries: [DriveEntry]
 
@@ -52,6 +53,7 @@ struct CloudReply: Decodable {
     let remote: String?
     let folder: String?
     let location: String?
+    let metadataOnly: Bool?
     let preview: String?
     let truncated: Bool?
     let downloaded: String?
@@ -132,6 +134,7 @@ final class CloudBrowser: ObservableObject {
             guard reply.remote == remote, reply.folder == folder, let entries = reply.entries else { return }
             self?.listing = DriveListing(
                 remote: remote, folder: folder, location: reply.location,
+                metadataOnly: reply.metadataOnly == true,
                 destinationID: reply.destinationID, entries: entries
             )
         }
@@ -164,7 +167,7 @@ final class CloudBrowser: ObservableObject {
     }
 
     private func fileSource(for selection: DriveSelection) -> (name: String, arguments: [String])? {
-        guard let listing, let entry = listing.entry(for: selection), let hash = entry.sha256
+        guard let listing, !listing.metadataOnly, let entry = listing.entry(for: selection), let hash = entry.sha256
         else { return nil }
         return (entry.name, [listing.remote, listing.folder, entry.name, entry.id, hash])
     }
@@ -305,6 +308,10 @@ struct CloudBrowserSheet: View {
                 if let location = locationLabel(listing.location) {
                     Text(location).foregroundStyle(.secondary)
                 }
+                if onSaveDestination == nil, listing.metadataOnly {
+                    Text("This remote has metadata-only access. Configure and reconnect it in rclone with drive.readonly to preview or download files.")
+                        .foregroundStyle(.secondary)
+                }
                 List(selection: $selection) {
                     ForEach(listing.entries) { entry in
                         Label(entry.name, systemImage: entry.directory ? "folder" : "doc")
@@ -339,11 +346,11 @@ struct CloudBrowserSheet: View {
                         Button("Preview Text") {
                             if let activeSelection { browser.openPreview(activeSelection) }
                         }
-                        .disabled(selected?.text != true || selected?.sha256 == nil || browser.activity != nil)
+                        .disabled(listing.metadataOnly || selected?.text != true || selected?.sha256 == nil || browser.activity != nil)
                         Button("Download…") {
                             if let activeSelection { chooseDestination(for: activeSelection, in: listing) }
                         }
-                        .disabled(selected?.canDownload != true || browser.activity != nil || destinationCheck != nil)
+                        .disabled(listing.metadataOnly || selected?.canDownload != true || browser.activity != nil || destinationCheck != nil)
                     }
                 }
             }
@@ -417,7 +424,8 @@ struct CloudBrowserSheet: View {
     }
 
     private func chooseDestination(for selection: DriveSelection, in listing: DriveListing) {
-        guard let entry = listing.entry(for: selection), browser.listing?.id == listing.id else { return }
+        guard !listing.metadataOnly, let entry = listing.entry(for: selection),
+              browser.listing?.id == listing.id else { return }
         let panel = NSOpenPanel()
         panel.title = "Choose a local download folder"
         panel.prompt = "Review Download"
