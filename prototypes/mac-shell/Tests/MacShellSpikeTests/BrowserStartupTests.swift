@@ -5,6 +5,26 @@ import PaneNavigation
 final class BrowserStartupTests: XCTestCase {
     @MainActor
     func testRestoredBrowserListsOnlyTheInitialVisibleFolders() async throws {
+        try await assertRestoredBrowser(launchFolder: "/Launch Folder", activeLeft: "/Launch Folder",
+                                        activePane: .left, addedHistory: true)
+    }
+
+    @MainActor
+    func testOpeningAlreadyRestoredFolderFocusesTheRequestedPane() async throws {
+        try await assertRestoredBrowser(launchFolder: "/Restored Left", activeLeft: "/Restored Left",
+                                        activePane: .left, addedHistory: false)
+    }
+
+    @MainActor
+    func testOrdinaryLaunchKeepsTheSavedActivePane() async throws {
+        try await assertRestoredBrowser(launchFolder: nil, activeLeft: "/Restored Left",
+                                        activePane: .right, addedHistory: false)
+    }
+
+    @MainActor
+    private func assertRestoredBrowser(launchFolder: String?, activeLeft: String,
+                                       activePane expectedPane: PreviewPaneFocus.Pane,
+                                       addedHistory: Bool) async throws {
         let files = FileManager.default
         let fixture = files.temporaryDirectory.appendingPathComponent("pairfinder-browser-startup-\(UUID().uuidString)")
         try files.createDirectory(at: fixture, withIntermediateDirectories: false)
@@ -26,19 +46,21 @@ final class BrowserStartupTests: XCTestCase {
         leftTabs.newTab()
         leftTabs.navigation.open("/Restored Left")
         let selectedTab = leftTabs.activeTabID
-        let rightTabs = PaneTabs(navigation: PaneNavigation(path: "/Restored Right"))
+        var rightTabs = PaneTabs(navigation: PaneNavigation(path: "/Other Right Tab"))
+        rightTabs.newTab()
+        rightTabs.navigation.open("/Restored Right")
         let encoder = JSONEncoder()
         let saved = (left: try encoder.encode(leftTabs), right: try encoder.encode(rightTabs),
                      activePane: PreviewPaneFocus.Pane.right)
         var activePane: PreviewPaneFocus.Pane?
-        let openedLaunchFolder = startBrowserTabSession(left: left, right: right, saved: saved,
-                                                      launchFolder: Data("/Launch Folder".utf8)) { pane in
+        let navigatedToLaunchFolder = startBrowserTabSession(left: left, right: right, saved: saved,
+                                                            launchFolder: launchFolder.map { Data($0.utf8) }) { pane in
             activePane = pane
             XCTAssertFalse(left.loading)
             XCTAssertFalse(right.loading)
         }
-        XCTAssertTrue(openedLaunchFolder)
-        XCTAssertEqual(activePane, .left)
+        XCTAssertEqual(navigatedToLaunchFolder, addedHistory)
+        XCTAssertEqual(activePane, expectedPane)
         XCTAssertFalse(left.waiting)
         XCTAssertFalse(right.waiting)
 
@@ -48,12 +70,14 @@ final class BrowserStartupTests: XCTestCase {
         }
         XCTAssertEqual(left.items.map(\.name), ["row.txt"])
         XCTAssertEqual(right.items.map(\.name), ["row.txt"])
-        let listed = try String(contentsOf: paths, encoding: .utf8).split(separator: "\n").sorted()
-        XCTAssertEqual(listed, ["/Launch Folder", "/Restored Right"])
+        let listed = try String(contentsOf: paths, encoding: .utf8).split(separator: "\n").map(String.init).sorted()
+        XCTAssertEqual(listed, [activeLeft, "/Restored Right"])
 
         XCTAssertEqual(left.tabState.activeTabID, selectedTab)
+        XCTAssertEqual(right.tabState.activeTabID, rightTabs.activeTabID)
+        XCTAssertEqual(right.tabState.tabs.map(\.id), rightTabs.tabs.map(\.id))
         var history = left.navigation
         history.back()
-        XCTAssertEqual(history.path, "/Restored Left")
+        XCTAssertEqual(history.path, addedHistory ? "/Restored Left" : "/Previous")
     }
 }

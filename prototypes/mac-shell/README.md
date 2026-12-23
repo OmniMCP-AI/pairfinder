@@ -343,8 +343,9 @@ filter Services by item type. PairFinder checks the selection count and
 folder availability when the command runs.
 [Apple’s Services registration guide](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/SysServices/Articles/providing.html)
 
-A single-folder request at startup opens in the initial browser. A request
-received while the app is running opens another browser window. Two folders
+A single-folder request at startup opens in the initial browser’s left pane
+and gives it keyboard focus, including when the pane already shows that folder.
+A request received while the app is running opens another browser window. Two folders
 open a comparison in the order supplied. macOS receives PairFinder as an alternate folder viewer.
 Choose the app explicitly to keep Finder as your usual handler.
 [Apple’s handler rank documentation](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundledocumenttypes/lshandlerrank)

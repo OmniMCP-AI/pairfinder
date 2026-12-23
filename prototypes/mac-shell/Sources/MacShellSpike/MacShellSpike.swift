@@ -561,13 +561,17 @@ private struct BrowserScene: View {
 
     private func connectDesktop() -> Data? {
         let open = openWindow
+        var connecting = true
         let pendingLaunchFolder = desktop.connect { opened, opensInInitialBrowser in
             if opensInInitialBrowser, request == nil {
-                launchFolder = opened.left
+                // A pending folder is returned directly to the initial browser.
+                // Only a later delivery needs to update the view's state.
+                if !connecting { launchFolder = opened.left }
             } else {
                 open(id: opened.right == nil ? "browser" : "desktop-comparison", value: opened)
             }
         }
+        connecting = false
         return request == nil ? pendingLaunchFolder : nil
     }
 }
@@ -591,17 +595,15 @@ func startBrowserTabSession(left: PaneModel, right: PaneModel,
     let decoder = JSONDecoder()
     var leftTabs = saved.left.flatMap { try? decoder.decode(PaneTabs.self, from: $0) } ?? left.tabState
     let rightTabs = saved.right.flatMap { try? decoder.decode(PaneTabs.self, from: $0) } ?? right.tabState
-    var activePane = saved.activePane
-    var openedLaunchFolder = false
+    var navigatedToLaunchFolder = false
     if let launchFolder, launchFolder != leftTabs.navigation.rawPath {
         leftTabs.navigation.open(rawPath: launchFolder)
-        activePane = .left
-        openedLaunchFolder = true
+        navigatedToLaunchFolder = true
     }
-    activate(activePane)
+    activate(launchFolder == nil ? saved.activePane : .left)
     left.restore(leftTabs)
     right.restore(rightTabs)
-    return openedLaunchFolder
+    return navigatedToLaunchFolder
 }
 
 private struct ShellView: View {
@@ -1038,11 +1040,11 @@ private struct ShellView: View {
     private func restoreTabSession(launchFolder: Data?) {
         guard !restoredTabs else { return }
         let saved = (left: storedLeftTabs, right: storedRightTabs, activePane: storedActivePane)
-        let openedLaunchFolder = startBrowserTabSession(left: left, right: right, saved: saved,
-                                                       launchFolder: launchFolder, activate: focusPane)
+        let navigatedToLaunchFolder = startBrowserTabSession(left: left, right: right, saved: saved,
+                                                             launchFolder: launchFolder, activate: focusPane)
         restoredTabs = true
-        if openedLaunchFolder {
-            storedActivePane = .left
+        if launchFolder != nil { storedActivePane = .left }
+        if navigatedToLaunchFolder {
             saveTabs(left.tabState, to: $storedLeftTabs)
         }
     }
@@ -1054,9 +1056,9 @@ private struct ShellView: View {
     }
 
     private func openLaunchFolder(_ folder: Data?) {
-        guard let folder, folder != left.navigation.rawPath else { return }
+        guard let folder else { return }
         focusPane(.left)
-        left.open(rawPath: folder)
+        if folder != left.navigation.rawPath { left.open(rawPath: folder) }
     }
 
     private func copy(_ items: [Item], from model: PaneModel) {
