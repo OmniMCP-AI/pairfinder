@@ -1,27 +1,5 @@
 import AppKit
-import CoreServices
 import Foundation
-
-// Used only by the disposable hosted launch probe.
-@MainActor
-enum FolderLaunchTrace {
-    private static let output = ProcessInfo.processInfo.environment["PAIRFINDER_FOLDER_LAUNCH_TRACE"]
-        .flatMap(FileHandle.init(forWritingAtPath:))
-
-    static func record(_ point: String) {
-        guard let output else { return }
-        let appleEvent = NSAppleEventManager.shared().currentAppleEvent
-        let kind = appleEvent.map { fourChars($0.eventClass) + "/" + fourChars($0.eventID) } ?? "-"
-        let source = appleEvent?.attributeDescriptor(forKeyword: keyEventSourceAttr)?.int32Value
-        let expectsActivation = appleEvent?.paramDescriptor(forKeyword: kAEApplicationActivationExpected)?.booleanValue
-        let line = "\(DispatchTime.now().uptimeNanoseconds) \(point) AE=\(kind) source=\(String(describing: source)) expectsActivation=\(String(describing: expectsActivation)) active=\(NSApp.isActive)\n"
-        try? output.write(contentsOf: Data(line.utf8))
-    }
-
-    private static func fourChars(_ code: UInt32) -> String {
-        String(decoding: [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: code >> $0) }, as: UTF8.self)
-    }
-}
 
 struct DesktopFolderRequest: Codable, Hashable, Sendable {
     let id: UUID
@@ -128,23 +106,12 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
     private var launchFolderReserved = false
     private var initialValidation = InitialValidation.noRequest
 
-    func applicationWillFinishLaunching(_ notification: Notification) {
-        FolderLaunchTrace.record("willFinish")
-    }
-
-    func applicationDidBecomeActive(_ notification: Notification) {
-        FolderLaunchTrace.record("becameActive")
-    }
-
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let isDefault = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool
-        FolderLaunchTrace.record("didFinish defaultLaunch=\(String(describing: isDefault))")
         launchFinished = true
         NSApp.servicesProvider = self
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        FolderLaunchTrace.record("open count=\(urls.count) launchFinished=\(launchFinished) connected=\(show != nil)")
         open(urls, fromLaunchServices: true) { application.presentError($0) }
     }
 
@@ -215,7 +182,6 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
 
     private func showFolder(_ request: DesktopFolderRequest, arrivedBeforeBrowser: Bool) {
         let opensInInitialBrowser = arrivedBeforeBrowser && request.right == nil && !launchFolderReserved
-        FolderLaunchTrace.record("showFolder initial=\(opensInInitialBrowser) connected=\(show != nil)")
         if opensInInitialBrowser { launchFolderReserved = true }
         if let show { show(request, opensInInitialBrowser) }
         else { pending.append((request, opensInInitialBrowser)) }
@@ -223,7 +189,6 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
 
     @discardableResult
     func connect(_ show: @escaping (DesktopFolderRequest, Bool) -> Void) -> Data? {
-        FolderLaunchTrace.record("connect pending=\(pending.count)")
         if case .checking(let check) = initialValidation, let request = check.claimFolder() {
             showFolder(request, arrivedBeforeBrowser: true)
         }

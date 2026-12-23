@@ -4,15 +4,13 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
    ${GITHUB_REPOSITORY:-} == OmniMCP-AI/pairfinder && ${RUNNER_ARCH:-} == ARM64 &&
    ${GITHUB_REF:-} == refs/heads/codex/pf10-native-listing-identity-diagnostic &&
-   $(/usr/sbin/sysctl -n hw.model) == VirtualMac* && $(sw_vers -productVersion) == 26.* ]]
-base=1001c6a5505e26abd0a4a88e4658fe9be551581e
-probe_source=prototypes/mac-shell/Checks/FolderLaunchLifecycle/main.swift
-git merge-base --is-ancestor "$base" HEAD
+   $(/usr/sbin/sysctl -n hw.model) == VirtualMac* && $(sw_vers -productVersion) == 27.* ]]
+base=b5060081f4a69990979c33b20c6591182e932a37
+probe_source=prototypes/mac-shell/Checks/ListingPerformance/main.swift
+test "$(git hash-object "$probe_source")" = 34f52ede8a71d38bf3fec77644306c63505db305
 git diff --exit-code "$base" HEAD -- . \
-    ":!$probe_source" ':!tests/benchmark_hosted_listing_identity.sh' ':!.github/workflows/hosted-native-listing-identity.yml' \
-    ':!prototypes/mac-shell/Checks/ListingPerformance/main.swift' \
-    ':!prototypes/mac-shell/Sources/MacShellSpike/DesktopFolderOpen.swift' \
-    ':!prototypes/mac-shell/Sources/MacShellSpike/MacShellSpike.swift'
+    ":!$probe_source" ':!.github/workflows/core.yml' \
+    ':!.github/workflows/hosted-native-listing-identity.yml' ':!tests/benchmark_hosted_listing_identity.sh'
 sw_vers
 sysctl hw.model hw.memsize hw.ncpu
 
@@ -106,12 +104,20 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 printf 'Owned scratch %s, fixture identifier %s\n' "$scratch" "$domain"
+xcodebuild -version
+swift --version
+rustc --version
+volume=$(df -P "$scratch" | awk 'NR == 2 {print $1}')
+[[ $(diskutil info -plist "$volume" | plutil -extract FilesystemType raw -o - -) == apfs ]]
+diskutil info "$volume" | awk '/File System Personality|Device Location|Protocol|Solid State/ {print}'
+printf 'One APFS directory with 100,000 files, fresh app processes, and a cache-warm fixture.\n'
+
 [[ ! -e $support && ! -L $support ]]
 if defaults read "$domain" >/dev/null 2>&1 || defaults -currentHost read "$domain" >/dev/null 2>&1; then
     printf 'Fixture preferences already registered for %s\n' "$domain" >&2
     exit 1
 fi
-mkdir "$scratch/tmp" "$scratch/fixture"
+mkdir "$scratch/tmp" "$scratch/fixture" "$scratch/wrong" "$scratch/homes-exact" "$scratch/homes-baseline" "$scratch/homes-candidate"
 export TMPDIR="$scratch/tmp"
 export CARGO_HOME="$scratch/cargo-home"
 export CLANG_MODULE_CACHE_PATH="$scratch/clang-cache"
@@ -141,44 +147,90 @@ if ! run_owned bash prototypes/mac-shell/build-app.sh --release "$scratch" > "$s
     exit 1
 fi
 awk '/owned process group|warning: stripping debug info|Rust .*notices are missing or incomplete/' "$scratch/build.log"
-python3 - "$domain" "$app" "$scratch/fixture" <<'PYTHON'
+git show "$base:$probe_source" > "$scratch/baseline.swift"
+python3 - "$scratch" "$domain" "$app" "$probe_source" <<'PY'
 from pathlib import Path
 import plistlib
 from sys import argv
 
-domain, app, folder = argv[1], Path(argv[2]), Path(argv[3])
-plist = app / "Contents/Info.plist"
+root, domain, app, candidate = Path(argv[1]), argv[2], Path(argv[3]), Path(argv[4])
+plist = app / 'Contents/Info.plist'
 bundle = plistlib.loads(plist.read_bytes())
-bundle["CFBundleIdentifier"] = domain
-bundle.pop("NSServices", None)
-bundle.pop("CFBundleURLTypes", None)
+bundle['CFBundleIdentifier'] = domain
+bundle.pop('NSServices', None)
+bundle.pop('CFBundleURLTypes', None)
 plist.write_bytes(plistlib.dumps(bundle))
 
 for index in range(100_000):
-    (folder / f"entry-{index:05d}.txt").touch(exist_ok=False)
-PYTHON
-run_owned swiftc -O -parse-as-library -module-cache-path "$scratch/modules" "$probe_source" -o "$scratch/folder-launch-probe"
+    name = f'entry-{index:05d}.txt'
+    entry = root / 'fixture' / name
+    entry.touch(exist_ok=False)
+    (root / 'wrong' / name).hardlink_to(entry)
+(root / 'fixture-alias').symlink_to(root / 'fixture', target_is_directory=True)
+assert (root / 'fixture').stat().st_ino != (root / 'wrong').stat().st_ino
 
-launch_attempted=1
-result=0
-for arm in passiveCold-1 passiveCold-2 passiveCold-3 foregroundCold-1 plainThenWarm-1; do
-    printf '\nScenario %s\n' "$arm"
-    home="$scratch/$arm"
-    mkdir "$home"
-    trace="$home/launch-events"
-    touch "$trace"
-    status=0
-    run_owned "$scratch/folder-launch-probe" "$app" "$scratch/fixture" "$home" "${arm%-*}" "$trace" || status=$?
-    cat "$trace"
-    if [[ $status != 0 ]] || ! grep -q ' didFinish ' "$trace" ||
-        ! grep -q ' connect ' "$trace" || ! grep -q ' open count=1 ' "$trace"; then
-        printf 'Missing expected diagnostic points in case %s (probe status %s)\n' "$arm" "$status" >&2
-        result=1
-    fi
+for source, arm in [(root / 'baseline.swift', 'baseline'), (candidate, 'candidate')]:
+    code = source.read_text()
+    if arm == 'baseline':
+        assert code.count('config.activates = false') == 1
+        code = code.replace('config.activates = false', 'config.activates = true')
+    request = 'workspace.open([fixture], withApplicationAt: app, configuration: config)'
+    write = 'AXUIElementSetAttributeValue(scrollBar,'
+    assert code.count(request) == code.count(write) == 1
+    code = code.replace(request, 'workspace.open([fixture.deletingLastPathComponent().appendingPathComponent("wrong", isDirectory: true)], withApplicationAt: app, configuration: config)')
+    code = code.replace(write, 'recordScrollWrite(scrollBar,')
+    code += '''
+private func recordScrollWrite(_ element: AXUIElement, _ attribute: CFString, _ value: CFTypeRef) -> AXError {
+    fputs("Diagnostic observed a scrollbar write\\n", stderr)
+    return AXUIElementSetAttributeValue(element, attribute, value)
+}
+'''
+    (root / f'{arm}-wrong.swift').write_text(code)
+
+PY
+for scenario in exact baseline-wrong candidate-wrong; do
+    source="$scratch/$scenario.swift"
+    [[ $scenario != exact ]] || source="$probe_source"
+    run_owned swiftc -O -parse-as-library -module-cache-path "$scratch/modules" "$source" -o "$scratch/$scenario"
+done
+
+run_case() {
+    local scenario=$1 fixture=$2 homes=$3 trials=${4:-1} status=0
+    run_owned "$scratch/$scenario" "$app" "$fixture" "$homes" "$trials" > "$scratch/$scenario.out" 2> "$scratch/$scenario.err" || status=$?
+    printf '\nScenario %s exit %s\n' "$scenario" "$status"
+    cat "$scratch/$scenario.out" "$scratch/$scenario.err"
     for _ in {1..30}; do
-        [[ -n $(owned_app_pids) ]] || break
+        [[ -n $(owned_app_pids) ]] || return "$status"
         sleep 0.1
     done
-    [[ -z $(owned_app_pids) ]]
-done
-exit "$result"
+    return 90
+}
+
+launch_attempted=1
+run_case exact "$scratch/fixture-alias" "$scratch/homes-exact" 7
+run_case baseline-wrong "$scratch/fixture" "$scratch/homes-baseline"
+grep -E '^1,.*entry-.*entry-.*entry-' "$scratch/baseline-wrong.out"
+grep 'Diagnostic observed a scrollbar write' "$scratch/baseline-wrong.err"
+status=0
+run_case candidate-wrong "$scratch/fixture" "$scratch/homes-candidate" || status=$?
+[[ $status == 1 ]]
+if grep '^1,' "$scratch/candidate-wrong.out" || grep 'Diagnostic observed a scrollbar write' "$scratch/candidate-wrong.err"; then
+    printf 'Candidate timed or scrolled a different listing\n' >&2
+    exit 1
+fi
+grep 'never showed the exact fixture' "$scratch/candidate-wrong.err"
+python3 - "$scratch/exact.out" <<'PY'
+import csv
+from pathlib import Path
+from sys import argv
+
+rows = list(csv.DictReader(Path(argv[1]).open()))
+assert [row['trial'] for row in rows] == list(map(str, range(1, 8))), rows
+print(f'Windows under 1.5 s: {sum(float(row["accessible_window_s"]) < 1.5 for row in rows)}/7')
+print(f'Confirmed scroll under 1 s: {sum(float(row["scroll_confirmed_s"]) < 1.0 for row in rows)}/7')
+for row in rows:
+    times = [float(row[name]) for name in ('accessible_window_s', 'visible_file_s', 'scroll_confirmed_s', 'full_rows_s')]
+    assert times == sorted(times), row
+    assert row['before_scroll'] != row['after_scroll'], row
+print('Verified seven exact-fixture timing receipts, changed visible rows and complete listings. The negative arm rejected the unrelated folder without a scrollbar write.')
+PY

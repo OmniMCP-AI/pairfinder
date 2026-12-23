@@ -468,10 +468,8 @@ private struct BrowserScene: View {
     }
 
     private func connectDesktop() -> Data? {
-        FolderLaunchTrace.record("sceneConnect explicitRequest=\(request != nil)")
         let open = openWindow
         let pendingLaunchFolder = desktop.connect { opened, opensInInitialBrowser in
-            FolderLaunchTrace.record("sceneRoute initial=\(opensInInitialBrowser) explicitRequest=\(request != nil)")
             if opensInInitialBrowser, request == nil {
                 launchFolder = opened.left
             } else {
