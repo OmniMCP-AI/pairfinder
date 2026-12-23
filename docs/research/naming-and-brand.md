@@ -152,11 +152,24 @@ BugSwarm's public repository calls part of its CI build-pair mining tool
 BugSwarm. Include it as an existing software use when reviewing search
 discoverability. [BugSwarm Miner](https://github.com/BugSwarm/bugswarm#miner)
 
-The UK search presented a security check and TMview did not load in this
-session. This review therefore adds public-use evidence, with the separate UK
-and EU register searches still unverified.
-[UK Intellectual Property Office](https://www.gov.uk/search-for-trademark)
-· [TMview](https://www.tmdn.org/tmview/)
+### German register screening
+
+On 2026-12-24, DPMAregister Basic Search returned zero records for `PairFinder`
+and the quoted phrase `"Pair Finder"` in the Mark field. The German national,
+EU and international datasets were selected, with no class or status filter.
+It also returned zero records for `Finder` in the Mark field with `Apple` in the
+Applicant/Proprietor field. The German office directs users to EUIPO and WIPO
+for complete, current results on the EU and international records indexed
+there. Apple's U.S. registration and the exact-name software use still belong
+in the review.
+[DPMAregister Basic Search](https://register.dpma.de/DPMAregister/marke/basis)
+· [German Patent and Trademark Office search guidance](https://www.dpma.de/en/ip-search/search-for-ip-rights/search-for-trade-marks)
+
+Direct EUIPO register searches remain unverified. TMview and eSearch plus were
+unavailable in this session.
+The UK search presented a security check and remains unverified.
+[EUIPO search guidance](https://www.euipo.europa.eu/en/help-centre/tm/faq-search-availability)
+· [UK Intellectual Property Office](https://www.gov.uk/search-for-trademark)
 
 ### Branding guardrails
 
