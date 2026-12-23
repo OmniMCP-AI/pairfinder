@@ -5,6 +5,13 @@ struct ProviderRelayRequest: Identifiable {
     let id = UUID()
     let source: String
     let destination: SendToDestination.Drive
+    let sourceApproval: SMBFileOperationApproval?
+
+    init(source: String, destination: SendToDestination.Drive, sourceApproval: SMBFileOperationApproval? = nil) {
+        self.source = source
+        self.destination = destination
+        self.sourceApproval = sourceApproval
+    }
 
     var arguments: [String] {
         [destination.remote, destination.folder, destination.folderID, source,
@@ -93,6 +100,7 @@ struct ProviderRelaySheet: View {
     private func review() {
         approval = nil
         result = nil
+        guard validateSource() else { return }
         browser.run(["relay-review"] + request.arguments, activity: "Checking the file and destination…") { reply in
             guard reply.createOnly == true else {
                 result = "Update the Google Drive adapter and reopen this review to approve a create-only copy."
@@ -108,6 +116,7 @@ struct ProviderRelaySheet: View {
     }
 
     private func upload(_ approval: Approval) {
+        guard validateSource() else { return }
         step = .upload
         let arguments = ["relay-upload"] + request.arguments + [approval.sourceIdentity, String(approval.size), "--create-only"]
         browser.run(arguments,
@@ -119,6 +128,17 @@ struct ProviderRelaySheet: View {
             } else {
                 result = "The upload could not be confirmed. Check Google Drive for the reviewed copy name."
             }
+        }
+    }
+
+    private func validateSource() -> Bool {
+        do {
+            try request.sourceApproval?.validate()
+            return true
+        } catch {
+            approval = nil
+            result = error.localizedDescription
+            return false
         }
     }
 

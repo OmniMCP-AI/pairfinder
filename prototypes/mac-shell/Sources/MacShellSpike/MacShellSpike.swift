@@ -1532,8 +1532,10 @@ private struct ShellView: View {
             sshSendRequest = SSHSendRequest(destination: target, files: files, localFolder: model.navigation.rawPath)
         case .drive(let target):
             guard items.count == 1, let item = items.first, !item.directory,
-                  let source = String(data: item.path, encoding: .utf8) else { return }
-            providerRelayRequest = ProviderRelayRequest(source: source, destination: target)
+                  let path = String(data: item.path, encoding: .utf8),
+                  let source = fileOperationTarget(model) else { return }
+            providerRelayRequest = ProviderRelayRequest(source: path, destination: target,
+                                                        sourceApproval: source.approvals.first)
         }
     }
 

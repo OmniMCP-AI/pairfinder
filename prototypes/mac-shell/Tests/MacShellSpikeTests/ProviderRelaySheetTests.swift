@@ -1,4 +1,5 @@
 import AppKit
+import PaneNavigation
 import SwiftUI
 import XCTest
 @testable import MacShellSpike
@@ -13,12 +14,15 @@ final class ProviderRelaySheetTests: XCTestCase {
     func testHostedReviewRequiresApprovalAndLooksUpTheExactNameAfterCancellation() throws {
         let fixture = try RelayFixture()
         defer { fixture.cleanUp() }
+        var mounted = true
+        let (pane, trackedRequest) = try trackedSource { mounted ? $0 : nil }
+        defer { pane.stop() }
 
         let commonArguments = [
             "fixture-account", "Shared/Archive", "folder-fixture", "/Volumes/Fixture SMB/Quarterly report.txt",
-            request.id.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+            trackedRequest.id.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
         ]
-        let window = hostReview()
+        let window = hostReview(trackedRequest)
         defer { window.close() }
         let host = try XCTUnwrap(window.contentView)
 
@@ -48,6 +52,8 @@ final class ProviderRelaySheetTests: XCTestCase {
         try fixture.release("upload")
         try eventually("copy check after adapter exit") { self.buttons(in: host).count == 2 }
         XCTAssertFalse(fixture.isRunning)
+        mounted = false
+        pane.volumeDidUnmount(sourceMount)
         try XCTUnwrap(buttons(in: host).last).performClick(nil)
         try eventually("running exact-name check") {
             self.buttons(in: host).last?.isEnabled == false && fixture.arguments("relay-check") != nil
@@ -104,9 +110,80 @@ final class ProviderRelaySheetTests: XCTestCase {
     }
 
     @MainActor
-    private func hostReview() -> NSWindow {
+    func testHostedReviewRejectsAReplacedSMBSourceBeforeStartingTheAdapter() throws {
+        let fixture = try RelayFixture()
+        defer { fixture.cleanUp() }
+        let replacement = CachedMounts.Source(fileSystem: Data("smbfs".utf8), name: Data("//other.test/Fixture SMB".utf8))
+        var replaced = false
+        var checkedReplacement = false
+        let (pane, trackedRequest) = try trackedSource { original in
+            guard replaced else { return original }
+            checkedReplacement = true
+            return replacement
+        }
+        defer { pane.stop() }
+
+        // The cached volume has changed before macOS delivers an unmount notification.
+        replaced = true
+        let window = hostReview(trackedRequest)
+        defer { window.close() }
+        let host = try XCTUnwrap(window.contentView)
+        try eventually("mount check or adapter review") {
+            checkedReplacement || fixture.arguments("relay-review") != nil
+        }
+        XCTAssertTrue(checkedReplacement)
+        XCTAssertNil(fixture.arguments("relay-review"))
+        XCTAssertEqual(buttons(in: host).count, 1)
+        XCTAssertFalse(window.isVisible)
+    }
+
+    @MainActor
+    func testHostedReviewInvalidatesApprovalWhenTheSMBShareDisconnectsAndReturns() throws {
+        let fixture = try RelayFixture()
+        defer { fixture.cleanUp() }
+        let (pane, trackedRequest) = try trackedSource()
+        defer { pane.stop() }
+        let window = hostReview(trackedRequest)
+        defer { window.close() }
+        let host = try XCTUnwrap(window.contentView)
+
+        try eventually("review controls") { self.buttons(in: host).count == 2 }
+        XCTAssertNotNil(fixture.arguments("relay-review"))
+        let controls = buttons(in: host)
+        let close = try XCTUnwrap(controls.first)
+        pane.volumeDidUnmount(sourceMount)
+        pane.volumeDidMount(sourceMount)
+
+        try XCTUnwrap(controls.last).performClick(nil)
+        try eventually("stale review refusal or adapter launch") {
+            let actions = self.buttons(in: host)
+            return fixture.arguments("relay-upload") != nil || (actions.count == 1 && actions.first === close)
+        }
+        XCTAssertNil(fixture.arguments("relay-upload"))
+        XCTAssertEqual(buttons(in: host).count, 1)
+        XCTAssertFalse(window.isVisible)
+    }
+
+    private var sourceMount: URL {
+        URL(fileURLWithPath: request.source, isDirectory: false).deletingLastPathComponent()
+    }
+
+    @MainActor
+    private func trackedSource(cachedSource: @escaping (CachedMounts.Source) -> CachedMounts.Source? = { $0 })
+        throws -> (PaneModel, ProviderRelayRequest) {
+        let mount = sourceMount
+        let mountedSource = CachedMounts.Source(fileSystem: Data("smbfs".utf8), name: Data("//nas.test/Fixture SMB".utf8))
+        let pane = PaneModel(path: Data("/Volumes".utf8), listingExecutable: "/usr/bin/true", startsListing: false,
+                             mountSource: { $0 == mount.path ? cachedSource(mountedSource) : nil })
+        pane.openSMBMount(mount.path, address: try XCTUnwrap(SMBShareAddress("smb://nas.test/Fixture%20SMB")))
+        let approval = try XCTUnwrap(try pane.fileOperationEndpoint().approval)
+        return (pane, ProviderRelayRequest(source: request.source, destination: request.destination, sourceApproval: approval))
+    }
+
+    @MainActor
+    private func hostReview(_ trackedRequest: ProviderRelayRequest? = nil) -> NSWindow {
         _ = NSApplication.shared
-        let host = NSHostingView(rootView: ProviderRelaySheet(request: request).buttonStyle(HostedButtonStyle()))
+        let host = NSHostingView(rootView: ProviderRelaySheet(request: trackedRequest ?? request).buttonStyle(HostedButtonStyle()))
         let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
