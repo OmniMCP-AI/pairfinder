@@ -1605,6 +1605,18 @@ PairFinder is copying or verifying. A cancelled transfer removes its private
 staging data. If publication already began, PairFinder reports the actual
 outcome. An unresponsive volume can delay the cancellation check.
 
+Run `bash tests/check_native_cold_storage_cancel.sh` from an
+Accessibility-authorized terminal in an unlocked macOS session. The check
+opens a stock developer bundle with a unique identifier and disposable home.
+It seeds an existing verified archive and offline catalog entry, opens Cold
+Storage from the exact fixture selection, and approves the exact archive
+folder. A fixture-only shim holds the packaged archive helper after it copies
+the first of two files. The check presses **Cancel Transfer** after comparing
+the staged bytes to the source, then releases the helper after the UI reports
+the stop request. It checks the cancellation acknowledgement and the source,
+archive and catalog snapshots. Add `--fixture-only` to exercise the pacing,
+helper and snapshot checks without opening a window.
+
 Cold Storage requires UTF-8 names, trusted local paths and a destination
 filesystem with exclusive rename and an owner-only staging folder. Inherited
 macOS ACLs on the staging folder stop the copy before it writes file data.
