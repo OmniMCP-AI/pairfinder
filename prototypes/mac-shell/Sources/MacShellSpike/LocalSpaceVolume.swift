@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import PaneNavigation
@@ -6,6 +7,12 @@ enum CachedMounts {
     struct Source: Equatable {
         let fileSystem: Data
         let name: Data
+
+        var smbFingerprint: Data? {
+            guard fileSystem == Data("smbfs".utf8) else { return nil }
+            // Keep raw kernel source strings, which can include usernames, out of saved workspaces.
+            return Data(SHA256.hash(data: fileSystem + Data([0]) + name))
+        }
     }
 
     static func read() -> ArraySlice<statfs> {

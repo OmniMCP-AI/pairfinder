@@ -47,8 +47,7 @@ final class PaneModel: ObservableObject {
         var errorDescription: String? { "The folder listing stopped responding." }
     }
     private struct SMBMount {
-        let connection: SMBPaneConnection
-        let source: CachedMounts.Source?
+        let saved: SavedSMBMount
         var approval: SMBFileOperationApproval?
     }
 
@@ -104,7 +103,7 @@ final class PaneModel: ObservableObject {
     private var activeSMBMount: SMBMount? {
         MountedVolumePath.deepest(containing: navigation.rawPath, in: smbMounts.keys).flatMap { smbMounts[$0] }
     }
-    var smbShare: SMBShareAddress? { activeSMBMount?.connection.address }
+    var smbShare: SMBShareAddress? { activeSMBMount?.saved.address }
 
     func fileOperationEndpoint() throws -> (path: Data, approval: SMBFileOperationApproval?) {
         let path = navigation.rawPath
@@ -133,19 +132,28 @@ final class PaneModel: ObservableObject {
     }
     func open(_ path: String) { tabState.navigation.open(path); reload() }
     func openSMBMount(_ path: String, address: SMBShareAddress) {
-        let connection = SMBPaneConnection(address: address, mountPath: path)
-        let volume = connection.mount
-        let source = mountSource(path)
-        unmountedVolumes.removeValue(forKey: volume)
-        smbMounts[volume]?.approval?.invalidate()
-        smbMounts[volume] = SMBMount(connection: connection, source: source,
-                                     approval: smbApproval(at: path, expecting: source))
+        guard let saved = SavedSMBMount(address: address, path: path,
+                                        fingerprint: mountSource(path)?.smbFingerprint) else { return }
+        unmountedVolumes.removeValue(forKey: saved.volume)
+        smbMounts[saved.volume]?.approval?.invalidate()
+        smbMounts[saved.volume] = SMBMount(saved: saved, approval: smbApproval(for: saved))
+        tabState.rememberSMBMount(saved)
         open(path)
     }
-    private func smbApproval(at path: String, expecting source: CachedMounts.Source?) -> SMBFileOperationApproval? {
-        source.map { expected in
-            SMBFileOperationApproval { [mountSource] in mountSource(path) == expected }
+
+    private func smbApproval(for mount: SavedSMBMount) -> SMBFileOperationApproval? {
+        mount.fingerprint.map { expected in
+            SMBFileOperationApproval { [mountSource] in mountSource(mount.path)?.smbFingerprint == expected }
         }
+    }
+
+    private func matchesCachedSource(_ mount: SavedSMBMount) -> Bool {
+        guard let expected = mount.fingerprint else { return false }
+        return mountSource(mount.path)?.smbFingerprint == expected
+    }
+
+    private func unverifiedSMBMessage(_ mount: SavedSMBMount) -> String {
+        "PairFinder could not verify the SMB share at this path. Reconnect to \(mount.address.host) or open the volume from its parent folder."
     }
 
     func volumeDidUnmount(_ url: URL) {
@@ -153,7 +161,7 @@ final class PaneModel: ObservableObject {
         if let mount = smbMounts[volume] {
             mount.approval?.invalidate()
             smbMounts[volume]?.approval = nil
-            unmountedVolumes[volume] = "The SMB share on \(mount.connection.address.host) was unmounted."
+            unmountedVolumes[volume] = "The SMB share on \(mount.saved.address.host) was unmounted."
         } else {
             unmountedVolumes[volume] = "The volume \(url.lastPathComponent) was unmounted."
         }
@@ -163,19 +171,46 @@ final class PaneModel: ObservableObject {
         let volume = MountedVolumePath(url.path)
         guard unmountedVolumes[volume] != nil else { return }
         if let mount = smbMounts[volume] {
-            if let source = mount.source, mountSource(url.path) == source {
-                smbMounts[volume]?.approval = smbApproval(at: url.path, expecting: source)
-                unmountedVolumes.removeValue(forKey: volume)
-            } else {
-                unmountedVolumes[volume] = "PairFinder could not verify the SMB share at this path. Reconnect to \(mount.connection.address.host) or open the volume from its parent folder."
-            }
+            retrySMBMount(mount.saved)
         } else {
             unmountedVolumes.removeValue(forKey: volume)
         }
         if volume.contains(navigation.rawPath) { reload() }
     }
+
+    func retry() {
+        if let saved = activeSMBMount?.saved, unmountedVolumes[saved.volume] != nil {
+            retrySMBMount(saved)
+        }
+        reload()
+    }
+
+    private func retrySMBMount(_ mount: SavedSMBMount) {
+        if matchesCachedSource(mount) {
+            smbMounts[mount.volume]?.approval = smbApproval(for: mount)
+            unmountedVolumes.removeValue(forKey: mount.volume)
+        } else {
+            unmountedVolumes[mount.volume] = unverifiedSMBMessage(mount)
+        }
+    }
+
     func open(rawPath: Data) { tabState.navigation.open(rawPath: rawPath); reload() }
-    func restore(_ tabs: PaneTabs) { tabState = tabs; reload() }
+    func restore(_ tabs: PaneTabs) {
+        var restored = tabs
+        for saved in tabs.rememberedSMBMounts {
+            let volume = saved.volume
+            let previous = smbMounts[volume]
+            let existing = previous?.saved == saved ? previous?.approval : nil
+            let approval = matchesCachedSource(saved) ? existing ?? smbApproval(for: saved) : nil
+            if previous?.approval !== approval { previous?.approval?.invalidate() }
+            smbMounts[volume] = SMBMount(saved: saved, approval: approval)
+            unmountedVolumes[volume] = approval == nil ? unverifiedSMBMessage(saved) : nil
+        }
+        // Keep existing pane protection when opening an older workspace without mount metadata.
+        for mount in smbMounts.values { restored.rememberSMBMount(mount.saved) }
+        tabState = restored
+        reload()
+    }
     func back() { guard navigation.canGoBack else { return }; tabState.navigation.back(); reload() }
     func forward() { guard navigation.canGoForward else { return }; tabState.navigation.forward(); reload() }
     func updateTabs(_ tabs: PaneTabs) {
@@ -203,10 +238,11 @@ final class PaneModel: ObservableObject {
                 if let mount = smbMounts[volume], unmountedVolumes[volume] != nil, let source = mountSource(path) {
                     // Opening a mounted volume row is an explicit navigation. Back and Retry keep the old share guarded.
                     unmountedVolumes.removeValue(forKey: volume)
-                    if source == mount.source {
-                        smbMounts[volume]?.approval = smbApproval(at: path, expecting: source)
+                    if let expected = mount.saved.fingerprint, source.smbFingerprint == expected {
+                        smbMounts[volume]?.approval = smbApproval(for: mount.saved)
                     } else {
                         smbMounts.removeValue(forKey: volume)
+                        tabState.forgetSMBMount(at: volume)
                     }
                 }
             }
@@ -256,6 +292,12 @@ final class PaneModel: ObservableObject {
 
     func reload() {
         resetListing()
+        if let saved = activeSMBMount?.saved, saved.fingerprint != nil,
+           unmountedVolumes[saved.volume] == nil, !matchesCachedSource(saved) {
+            smbMounts[saved.volume]?.approval?.invalidate()
+            smbMounts[saved.volume]?.approval = nil
+            unmountedVolumes[saved.volume] = unverifiedSMBMessage(saved)
+        }
         if let unmounted = unmountedVolumes.first(where: { $0.key.contains(navigation.rawPath) }) {
             worker.cancel()
             waiting = false
@@ -972,7 +1014,7 @@ private struct ShellView: View {
                     case 123: model.back(); return nil
                     case 124: model.forward(); return nil
                     case 126: model.up(); return nil
-                    case 15: model.reload(); return nil
+                    case 15: model.retry(); return nil
                     case 31: model.activate(); return nil
                     default: break
                     }
@@ -1304,7 +1346,7 @@ private struct ShellView: View {
                 }
                 .accessibilityLabel("Open Local Terminal in \(title) Pane")
                 .help("Open Terminal on this Mac at this pane’s folder")
-                Button("Refresh") { model.reload() }
+                Button("Refresh", action: model.retry)
                 Button("Folder Memory") { purposeFolder = String(data: model.navigation.rawPath, encoding: .utf8) }
                     .disabled(String(data: model.navigation.rawPath, encoding: .utf8) == nil)
             }.padding(.horizontal, 8)
@@ -1338,7 +1380,7 @@ private struct ShellView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(error).foregroundColor(.red).textSelection(.enabled)
                     HStack {
-                        Button("Retry") { model.reload() }
+                        Button("Retry") { model.retry() }
                             .accessibilityLabel("Retry listing \(title) pane")
                         if let folder = model.stalledNetworkFolder {
                             Button("Choose Network Folder…") {

@@ -1512,9 +1512,14 @@ If a network listing stops responding, choose
 grant access and retry the same pane. Choose **Reconnect…** next to the host to
 reconnect from PairFinder. Confirm **Reconnect** to open the share root in the
 same pane, even if macOS assigns a new mount path. A pane remembers the SMB
-shares opened from PairFinder until the window closes, including shares in
-other tabs. macOS handles sign-in. The SMB check covers address validation, mount
-outcomes, and path matching before and after reconnecting. A headless pane test
+shares opened from PairFinder, including shares in other tabs. Restored windows
+and named workspaces keep the credential-free share address and a fingerprint
+of the cached mount source for shares in saved tab histories. A restored path
+stays unavailable unless the same source is mounted there. Use **Retry** if it
+has returned, or **Reconnect…** to reconnect with macOS sign-in. Older saved
+tabs without this metadata keep their existing path-based behavior. The SMB
+check covers address validation, mount outcomes, and path matching before and
+after reconnecting. A headless pane test
 simulates unmounting and remounting during a stalled listing and checks that the
 other pane keeps its rows, selection and history. A local fixture also checks
 that Retry and Back keep the disconnected path unavailable until remount.

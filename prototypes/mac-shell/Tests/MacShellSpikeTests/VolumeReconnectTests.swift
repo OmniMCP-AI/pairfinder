@@ -5,6 +5,139 @@ import XCTest
 
 final class VolumeReconnectTests: XCTestCase {
     @MainActor
+    func testRestoredWorkspaceKeepsOfflineSMBPathUnavailable() async throws {
+        let files = FileManager.default
+        let fixture = files.temporaryDirectory.appendingPathComponent("pairfinder-smb-workspace-\(UUID().uuidString)")
+        try files.createDirectory(at: fixture, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: fixture) }
+
+        let share = fixture.appendingPathComponent("Team Share", isDirectory: true)
+        let projects = share.appendingPathComponent("Projects", isDirectory: true)
+        let local = fixture.appendingPathComponent("Local", isDirectory: true)
+        try files.createDirectory(at: projects, withIntermediateDirectories: true)
+        try files.createDirectory(at: local, withIntermediateDirectories: true)
+        try Data().write(to: projects.appendingPathComponent("Original.txt"))
+        try Data().write(to: local.appendingPathComponent("Local.txt"))
+        let adapter = fixture.appendingPathComponent("pairfinder-list")
+        let listed = fixture.appendingPathComponent("listed")
+        try """
+        #!/bin/sh
+        printf '%s\\n' "$1" >> "${0%/*}/listed"
+        for file in "$1"/*; do
+            if [ -f "$file" ]; then printf 'f%s\\0' "$file"; fi
+        done
+        """.write(to: adapter, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: adapter.path)
+
+        let original = CachedMounts.Source(fileSystem: Data("smbfs".utf8), name: Data("//fixture-user@nas.test/Team".utf8))
+        let replacement = CachedMounts.Source(fileSystem: Data("smbfs".utf8), name: Data("//different.test/Team".utf8))
+        var cached: CachedMounts.Source? = original
+        func makePane() -> PaneModel {
+            PaneModel(path: Data(local.path.utf8), listingExecutable: adapter.path, startsListing: false,
+                      mountSource: { $0 == share.path ? cached : nil })
+        }
+        let initial = makePane()
+        defer { initial.stop() }
+        initial.openSMBMount(share.path, address: try XCTUnwrap(SMBShareAddress("smb://nas.test/Team")))
+        initial.open(projects.path)
+        try await waitUntil("the original share lists its file") {
+            !initial.loading && initial.items.map(\.name) == ["Original.txt"]
+        }
+        let workspaceURL = fixture.appendingPathComponent("workspaces.json")
+        let library = WorkspaceLibrary(file: workspaceURL)
+        try library.save(name: "Team work", leftTabs: initial.tabState,
+                         rightTabs: PaneTabs(navigation: PaneNavigation(path: local.path)), focus: .left)
+        let workspace = try XCTUnwrap(library.list().first)
+        let stored = try String(contentsOf: workspaceURL, encoding: .utf8)
+        XCTAssertFalse(stored.contains("fixture-user"))
+        XCTAssertFalse(stored.contains(original.name.base64EncodedString()))
+        initial.stop()
+
+        try files.removeItem(at: projects.appendingPathComponent("Original.txt"))
+        try Data().write(to: projects.appendingPathComponent("Unrelated.txt"))
+        cached = nil
+        let restored = makePane()
+        let right = makePane()
+        defer { restored.stop(); right.stop() }
+        restored.restore(workspace.leftTabs)
+        right.restore(workspace.rightTabs)
+        try await waitUntil("the restored panes settle") { !restored.loading && !right.loading }
+        XCTAssertEqual(restored.navigation.path, projects.path)
+        XCTAssertEqual(restored.smbShare?.host, "nas.test")
+        XCTAssertNotNil(restored.listingError)
+        XCTAssertTrue(restored.items.isEmpty)
+        XCTAssertThrowsError(try restored.fileOperationEndpoint())
+        XCTAssertEqual(right.items.map(\.name), ["Local.txt"])
+
+        cached = replacement
+        restored.volumeDidMount(share)
+        restored.retry()
+        try await waitUntil("retry after a different mount settles") { !restored.loading }
+        XCTAssertNotNil(restored.listingError)
+        XCTAssertTrue(restored.items.isEmpty)
+        XCTAssertThrowsError(try restored.fileOperationEndpoint())
+
+        try files.removeItem(at: projects.appendingPathComponent("Unrelated.txt"))
+        try Data().write(to: projects.appendingPathComponent("Remounted.txt"))
+        cached = original
+        restored.retry()
+        try await waitUntil("the same share returns to the saved subfolder") {
+            !restored.loading && restored.items.map(\.name) == ["Remounted.txt"]
+        }
+        XCTAssertNil(restored.listingError)
+        XCTAssertTrue(restored.navigation.canGoBack)
+        XCTAssertNoThrow(try XCTUnwrap(restored.fileOperationEndpoint().approval).validate())
+
+        let nextLeft = makePane()
+        let nextRight = makePane()
+        defer { nextLeft.stop(); nextRight.stop() }
+        let sceneTabs = try JSONEncoder().encode(restored.tabState.anchoringRelativePaths())
+        XCTAssertFalse(startBrowserTabSession(left: nextLeft, right: nextRight,
+                                              saved: (sceneTabs, nil, .left), launchFolder: nil) { _ in })
+        try await waitUntil("reopening the window from scene state lists the verified original") {
+            !nextLeft.loading && !nextRight.loading
+        }
+        XCTAssertEqual(nextLeft.smbShare?.host, "nas.test")
+        XCTAssertEqual(nextLeft.items.map(\.name), ["Remounted.txt"])
+        XCTAssertEqual(nextRight.items.map(\.name), ["Local.txt"])
+        XCTAssertNoThrow(try XCTUnwrap(nextLeft.fileOperationEndpoint().approval).validate())
+
+        let background = makePane()
+        defer { background.stop() }
+        var savedWithInactiveSMB = restored.tabState
+        let shareTab = savedWithInactiveSMB.activeTabID
+        savedWithInactiveSMB.newTab()
+        savedWithInactiveSMB.navigation.open(local.path)
+        let localTab = savedWithInactiveSMB.activeTabID
+        let backgroundScene = try JSONEncoder().encode(savedWithInactiveSMB.anchoringRelativePaths())
+        XCTAssertFalse(startBrowserTabSession(left: background, right: nextRight,
+                                              saved: (backgroundScene, nil, .left), launchFolder: nil) { _ in })
+        try await waitUntil("startup lists the local tab while keeping the SMB tab inactive") {
+            !background.loading && !nextRight.loading
+        }
+        XCTAssertEqual(background.items.map(\.name), ["Local.txt"])
+
+        let beforeSwitch = try Data(contentsOf: listed)
+        cached = replacement
+        var backgroundTabs = background.tabState
+        backgroundTabs.select(shareTab)
+        background.updateTabs(backgroundTabs)
+        try await waitUntil("switching to the replaced inactive share settles") { !background.loading }
+        XCTAssertEqual(background.navigation.path, projects.path)
+        XCTAssertEqual(background.smbShare?.host, "nas.test")
+        XCTAssertNotNil(background.listingError)
+        XCTAssertTrue(background.items.isEmpty)
+        XCTAssertThrowsError(try background.fileOperationEndpoint())
+        XCTAssertEqual(try Data(contentsOf: listed), beforeSwitch)
+        XCTAssertEqual(nextRight.items.map(\.name), ["Local.txt"])
+
+        backgroundTabs.select(localTab)
+        background.updateTabs(backgroundTabs)
+        try await waitUntil("returning to the local tab lists its own files") { !background.loading }
+        XCTAssertEqual(background.items.map(\.name), ["Local.txt"])
+    }
+
+    @MainActor
     func testSMBTabsKeepSeparateHostsAndApprovalsThroughReconnect() throws {
         let alpha = URL(fileURLWithPath: "/Volumes/Alpha", isDirectory: true)
         let bravo = URL(fileURLWithPath: "/Volumes/Bravo", isDirectory: true)

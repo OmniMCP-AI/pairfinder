@@ -26,6 +26,10 @@ public struct PaneNavigation: Codable {
     public var canGoBack: Bool { index > 0 }
     public var canGoForward: Bool { index + 1 < paths.count }
 
+    func containsLocation(on volume: MountedVolumePath) -> Bool {
+        paths.contains { volume.contains($0) }
+    }
+
     public mutating func open(_ path: String) {
         open(rawPath: Data(path.utf8))
     }

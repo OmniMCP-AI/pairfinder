@@ -53,6 +53,7 @@ public struct PaneTabs: Codable {
     public private(set) var groups: [Group] = []
     private var dismissedLocations: Set<String> = []
     private var dismissedPurposes: Set<String> = []
+    private var savedSMBMounts: [SavedSMBMount]?
     private var activeIndex = 0
     private var recentlyClosed: [ClosedTabs] = []
 
@@ -61,7 +62,9 @@ public struct PaneTabs: Codable {
     }
 
     // Workspace snapshots save open tabs. Recently closed tabs belong to the current session.
-    private enum CodingKeys: String, CodingKey { case tabs, activeIndex, groups, dismissedLocations, dismissedPurposes }
+    private enum CodingKeys: String, CodingKey {
+        case tabs, activeIndex, groups, dismissedLocations, dismissedPurposes, savedSMBMounts
+    }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -83,10 +86,16 @@ public struct PaneTabs: Codable {
         groups = try container.decodeIfPresent([Group].self, forKey: .groups) ?? []
         dismissedLocations = try container.decodeIfPresent(Set<String>.self, forKey: .dismissedLocations) ?? []
         dismissedPurposes = try container.decodeIfPresent(Set<String>.self, forKey: .dismissedPurposes) ?? []
+        savedSMBMounts = try container.decodeIfPresent([SavedSMBMount].self, forKey: .savedSMBMounts)
         let groupIDs = Set(groups.map(\.id))
         guard groupIDs.count == groups.count, groupIDs == Set(tabs.compactMap(\.groupID)) else {
             throw DecodingError.dataCorruptedError(forKey: .groups, in: container,
                                                    debugDescription: "The saved tab groups do not match their members.")
+        }
+        let volumes = rememberedSMBMounts.map(\.volume)
+        guard Set(volumes).count == volumes.count else {
+            throw DecodingError.dataCorruptedError(forKey: .savedSMBMounts, in: container,
+                                                   debugDescription: "The saved SMB mounts contain duplicate paths.")
         }
     }
 
@@ -96,6 +105,18 @@ public struct PaneTabs: Codable {
     }
 
     public var activeTabID: UUID { tabs[activeIndex].id }
+    public var rememberedSMBMounts: [SavedSMBMount] { savedSMBMounts ?? [] }
+
+    public mutating func rememberSMBMount(_ mount: SavedSMBMount) {
+        forgetSMBMount(at: mount.volume)
+        savedSMBMounts = rememberedSMBMounts + [mount]
+    }
+
+    public mutating func forgetSMBMount(at volume: MountedVolumePath) {
+        savedSMBMounts?.removeAll { $0.volume == volume }
+        if savedSMBMounts?.isEmpty == true { savedSMBMounts = nil }
+    }
+
     public var canReopenClosedTab: Bool { !recentlyClosed.isEmpty }
     public var visibleTabs: [Tab] {
         let collapsed = Set(groups.filter(\.isCollapsed).map(\.id))
@@ -293,6 +314,10 @@ public struct PaneTabs: Codable {
         var anchored = self
         for index in tabs.indices {
             anchored.tabs[index].navigation = try tabs[index].navigation.anchoringRelativePaths()
+        }
+        for mount in anchored.rememberedSMBMounts
+            where !anchored.tabs.contains(where: { $0.navigation.containsLocation(on: mount.volume) }) {
+            anchored.forgetSMBMount(at: mount.volume)
         }
         return anchored
     }

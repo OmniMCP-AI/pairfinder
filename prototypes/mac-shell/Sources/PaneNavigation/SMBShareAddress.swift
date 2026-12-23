@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-public struct SMBShareAddress {
+public struct SMBShareAddress: Codable, Equatable {
     public let url: URL
     public let host: String
 
@@ -31,6 +31,50 @@ public struct SMBShareAddress {
         guard let url = components.url else { return nil }
         self.url = url
         self.host = host
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let value = try container.decode(String.self)
+        guard let address = Self(value) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid SMB share address.")
+        }
+        self = address
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(url.absoluteString)
+    }
+}
+
+public struct SavedSMBMount: Codable, Equatable {
+    public let address: SMBShareAddress
+    public let path: String
+    public let fingerprint: Data?
+
+    public var volume: MountedVolumePath { MountedVolumePath(path) }
+
+    public init?(address: SMBShareAddress, path: String, fingerprint: Data?) {
+        guard let comparable = MountedVolumePath.comparablePath(path), comparable.count > 1,
+              !path.utf8.contains(0), fingerprint.map({ $0.count == 32 }) != false else { return nil }
+        self.address = address
+        self.path = path
+        self.fingerprint = fingerprint
+    }
+
+    private enum CodingKeys: String, CodingKey { case address, path, fingerprint }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let address = try container.decode(SMBShareAddress.self, forKey: .address)
+        let path = try container.decode(String.self, forKey: .path)
+        let fingerprint = try container.decodeIfPresent(Data.self, forKey: .fingerprint)
+        guard let mount = Self(address: address, path: path, fingerprint: fingerprint) else {
+            throw DecodingError.dataCorruptedError(forKey: .path, in: container,
+                                                   debugDescription: "Invalid saved SMB mount.")
+        }
+        self = mount
     }
 }
 
