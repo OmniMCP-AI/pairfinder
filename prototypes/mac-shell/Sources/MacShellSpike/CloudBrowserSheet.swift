@@ -33,6 +33,19 @@ struct DriveListing {
     }
 }
 
+struct DriveDownloadFolder: Sendable {
+    let url: URL
+    let identity: String
+
+    init?(_ url: URL) {
+        guard FinderTransfer.path(for: url) != nil,
+              let path = FinderTransfer.path(for: url.resolvingSymlinksInPath()),
+              let item = FinderTransfer.movableIdentity(at: path), item.kind == S_IFDIR else { return nil }
+        self.url = url
+        identity = "\(item.device):\(item.inode):\(item.birthSeconds):\(item.birthNanoseconds)"
+    }
+}
+
 struct CloudReply: Decodable {
     let accounts: [String]?
     let entries: [DriveEntry]?
@@ -132,13 +145,18 @@ final class CloudBrowser: ObservableObject {
         }
     }
 
-    func download(_ selection: DriveSelection, to folder: URL, protected: [String], onPublished: @escaping () -> Void) {
+    func download(_ selection: DriveSelection, to folder: DriveDownloadFolder, protected: [String], onPublished: @escaping () -> Void) {
         guard let source = fileSource(for: selection) else { return }
-        run(["download"] + source.arguments + [folder.path] + protected, activity: "Downloading and verifying \(source.name)…") { [weak self] reply in
+        let arguments = ["download-reviewed"] + source.arguments + [folder.url.path, folder.identity] + protected
+        run(arguments, activity: "Downloading and verifying \(source.name)…") { [weak self] reply in
             guard let path = reply.downloaded else { return }
             self?.message = "Verified and downloaded to \(path)."
             onPublished()
         }
+    }
+
+    func downloadFolderUnavailable() {
+        message = "PairFinder couldn’t verify the selected download folder. Choose it again."
     }
 
     func destinationUnavailable() {
@@ -230,12 +248,13 @@ struct CloudBrowserSheet: View {
     @State private var prefix = ""
     @State private var selection: DriveSelection?
     @State private var pending: DownloadReview?
+    @State private var destinationCheck: UUID?
 
     private struct DownloadReview {
         let entry: DriveEntry
         let selection: DriveSelection
         let source: String
-        let folder: URL
+        let folder: DriveDownloadFolder
     }
 
     var body: some View {
@@ -299,6 +318,7 @@ struct CloudBrowserSheet: View {
                 .disabled(browser.activity != nil)
                 .onChange(of: selection) { _ in
                     pending = nil
+                    destinationCheck = nil
                     browser.clearPreview()
                 }
                 HStack {
@@ -323,7 +343,7 @@ struct CloudBrowserSheet: View {
                         Button("Download…") {
                             if let activeSelection { chooseDestination(for: activeSelection, in: listing) }
                         }
-                        .disabled(selected?.canDownload != true || browser.activity != nil)
+                        .disabled(selected?.canDownload != true || browser.activity != nil || destinationCheck != nil)
                     }
                 }
             }
@@ -339,7 +359,7 @@ struct CloudBrowserSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Review Download").font(.headline)
                     Text(verbatim: pending.source).textSelection(.enabled)
-                    Text(verbatim: pending.folder.appendingPathComponent(pending.entry.name).path).textSelection(.enabled)
+                    Text(verbatim: pending.folder.url.appendingPathComponent(pending.entry.name).path).textSelection(.enabled)
                     HStack {
                         Button("Back") { self.pending = nil }
                         Button("Download") { confirm(pending) }.disabled(browser.activity != nil)
@@ -352,6 +372,9 @@ struct CloudBrowserSheet: View {
                     ProgressView().controlSize(.small)
                     Text(activity)
                     Button("Cancel Request") { browser.cancel() }
+                } else if destinationCheck != nil {
+                    ProgressView().controlSize(.small)
+                    Text("Checking the download folder…")
                 }
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -360,12 +383,16 @@ struct CloudBrowserSheet: View {
         .padding(18)
         .frame(minWidth: 560, idealWidth: 620)
         .onAppear { browser.discover(relay: onSaveDestination != nil) }
-        .onDisappear { browser.cancel() }
+        .onDisappear {
+            destinationCheck = nil
+            browser.cancel()
+        }
     }
 
     private func clearSelection() {
         selection = nil
         pending = nil
+        destinationCheck = nil
     }
 
     private func locationLabel(_ location: String?) -> String? {
@@ -402,10 +429,24 @@ struct CloudBrowserSheet: View {
         }
         guard panel.runModal() == .OK, let directory = panel.url,
               self.selection == selection, browser.listing?.id == listing.id else { return }
-        let source = listing.folder.isEmpty ? entry.name : "\(listing.folder)/\(entry.name)"
-        pending = DownloadReview(
-            entry: entry, selection: selection, source: "\(listing.remote):\(source)", folder: directory
-        )
+        pending = nil
+        let request = UUID()
+        destinationCheck = request
+        let work = Task.detached(priority: .userInitiated) { DriveDownloadFolder(directory) }
+        Task { @MainActor in
+            let folder = await work.value
+            guard destinationCheck == request else { return }
+            destinationCheck = nil
+            guard self.selection == selection, browser.listing?.id == listing.id else { return }
+            guard let folder else {
+                browser.downloadFolderUnavailable()
+                return
+            }
+            let source = listing.folder.isEmpty ? entry.name : "\(listing.folder)/\(entry.name)"
+            pending = DownloadReview(
+                entry: entry, selection: selection, source: "\(listing.remote):\(source)", folder: folder
+            )
+        }
     }
 
     private func confirm(_ review: DownloadReview) {

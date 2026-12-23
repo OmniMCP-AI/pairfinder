@@ -383,6 +383,68 @@ fn previews_and_verifies_a_reviewed_file_without_overwriting() {
 }
 
 #[test]
+fn reviewed_download_rejects_a_local_folder_replaced_before_approval() {
+    let fixture = Fixture::new();
+    let destination = fixture.0.path().join("destination");
+    fs::create_dir(&destination).unwrap();
+    let folder = rustix::fs::stat(&destination).unwrap();
+    #[cfg(target_os = "macos")]
+    let identity = format!(
+        "{}:{}:{}:{}",
+        folder.st_dev, folder.st_ino, folder.st_birthtime, folder.st_birthtime_nsec
+    );
+    #[cfg(not(target_os = "macos"))]
+    let identity = format!("{}:{}", folder.st_dev, folder.st_ino);
+    let source = fixture.0.path().join("source");
+    fs::write(&source, b"hello").unwrap();
+    let read_marker = fixture.0.path().join("download-started");
+    let confirm = || {
+        let output = fixture
+            .command(
+                &[
+                    "download-reviewed",
+                    "Team Work",
+                    "Reports",
+                    "Status.txt",
+                    "team",
+                    DIGEST,
+                    destination.to_str().unwrap(),
+                    &identity,
+                ],
+                "",
+            )
+            .env("MOCK_BODY", &source)
+            .env("MOCK_TRANSFER_MARKER", &read_marker)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+
+    let moved = fixture.0.path().join("original-destination");
+    fs::rename(&destination, &moved).unwrap();
+    fs::create_dir(&destination).unwrap();
+    let stopped = confirm();
+    assert_eq!(
+        stopped,
+        json!({"error": "The selected local folder changed. Choose it again to review the download."})
+    );
+    assert!(!read_marker.exists());
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&moved).unwrap().count(), 0);
+
+    fs::remove_dir(&destination).unwrap();
+    fs::rename(&moved, &destination).unwrap();
+    let completed = confirm();
+    let published = destination.join("Status.txt");
+    assert_eq!(
+        completed["downloaded"],
+        published.canonicalize().unwrap().to_str().unwrap()
+    );
+    assert_eq!(fs::read(published).unwrap(), b"hello");
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
+}
+
+#[test]
 fn transfer_access_failure_with_matching_bytes_exposes_no_content() {
     let fixture = Fixture::new();
     let (output, preview) = fixture.run(

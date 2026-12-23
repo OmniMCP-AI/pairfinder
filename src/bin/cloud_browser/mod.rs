@@ -32,6 +32,8 @@ const INCOMPLETE_LIST: &str = "Google Drive did not return a complete folder lis
 const SOURCE_CHANGED: &str =
     "The selected file changed or is unavailable. Refresh the folder and select it again.";
 const DESTINATION: &str = "The selected local folder is unavailable or protected.";
+const DOWNLOAD_FOLDER_CHANGED: &str =
+    "The selected local folder changed. Choose it again to review the download.";
 const CANCELLED: &str = "Cancelled.";
 
 #[derive(Deserialize)]
@@ -267,8 +269,21 @@ impl Bridge {
             }
             (Some("download"), [name, id, sha256, destination, protected @ ..]) => {
                 let selection = selection(&target, name, id, sha256)?;
-                self.download(&selection, Path::new(destination), protected)
+                self.download(&selection, Path::new(destination), protected, None)
                     .await
+            }
+            (
+                Some("download-reviewed"),
+                [name, id, sha256, destination, identity, protected @ ..],
+            ) => {
+                let selection = selection(&target, name, id, sha256)?;
+                self.download(
+                    &selection,
+                    Path::new(destination),
+                    protected,
+                    Some(identity),
+                )
+                .await
             }
             (Some("relay-destination"), [expected]) => {
                 let id = self
@@ -466,15 +481,33 @@ impl Bridge {
         selection: &Selection<'_>,
         folder: &Path,
         protected: &[OsString],
+        reviewed_folder: Option<&OsStr>,
     ) -> Result<Value, &'static str> {
+        let unavailable = if reviewed_folder.is_some() {
+            DOWNLOAD_FOLDER_CHANGED
+        } else {
+            DESTINATION
+        };
         if !folder.is_absolute() {
             return Err(DESTINATION);
         }
         let requested = folder.join(selection.name);
-        let destination = mutable_path(&requested).map_err(|_| DESTINATION)?;
+        let destination = mutable_path(&requested).map_err(|error| {
+            if reviewed_folder.is_some() && error.kind() == io::ErrorKind::NotFound {
+                DOWNLOAD_FOLDER_CHANGED
+            } else {
+                DESTINATION
+            }
+        })?;
         protect_destination(&requested, &destination, protected)?;
         let folder = destination.parent().ok_or(DESTINATION)?;
-        let parent = open(folder, DIRECTORY_FLAGS, Mode::empty()).map_err(|_| DESTINATION)?;
+        let parent = open(folder, DIRECTORY_FLAGS, Mode::empty()).map_err(|_| unavailable)?;
+        let original = fstat(&parent).map_err(|_| unavailable)?;
+        if reviewed_folder
+            .is_some_and(|reviewed| reviewed != OsStr::new(&download_folder_identity(&original)))
+        {
+            return Err(DOWNLOAD_FOLDER_CHANGED);
+        }
         let name = OsStr::new(selection.name);
         match statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(_) => return Err("A file with this name already exists in the local folder."),
@@ -504,12 +537,14 @@ impl Bridge {
         }
         file.sync_all().map_err(|_| DESTINATION)?;
         self.reviewed_entry(selection).await?;
-        let original = fstat(&parent).map_err(|_| DESTINATION)?;
+        if mutable_path(&requested).map_err(|_| unavailable)? != destination {
+            return Err(unavailable);
+        }
         let current = open(folder, DIRECTORY_FLAGS, Mode::empty())
             .and_then(|current| fstat(&current))
-            .map_err(|_| DESTINATION)?;
+            .map_err(|_| unavailable)?;
         if (original.st_dev, original.st_ino) != (current.st_dev, current.st_ino) {
-            return Err(DESTINATION);
+            return Err(unavailable);
         }
         match stage.publish(name) {
             Ok(()) => {}
@@ -848,6 +883,17 @@ impl Write for VerifiedWriter<'_> {
     fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
     }
+}
+
+// The native picker records the same device, inode and creation time before approval.
+fn download_folder_identity(info: &rustix::fs::Stat) -> String {
+    #[cfg(target_os = "macos")]
+    return format!(
+        "{}:{}:{}:{}",
+        info.st_dev, info.st_ino, info.st_birthtime, info.st_birthtime_nsec
+    );
+    #[cfg(not(target_os = "macos"))]
+    return format!("{}:{}", info.st_dev, info.st_ino);
 }
 
 fn protect_destination(

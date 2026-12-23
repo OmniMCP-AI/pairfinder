@@ -1352,8 +1352,11 @@ listing prompts you to check the account and refresh.
 the selected revision in memory. Preview supports files up to 8 MiB. **Download…**
 lets you review the selected file and local destination before copying a single
 file up to 512 MiB. Both check the source identity, byte count, and SHA-256 from
-Google Drive. The download creates the reviewed destination without replacing an
-existing item and requires a destination filesystem that supports hard links.
+Google Drive. PairFinder checks that the local folder chosen for the review is
+still the same directory before it reads the file and again before publishing
+the download. Choose the destination again if the folder changed. The download
+creates the reviewed destination without replacing an existing item and requires
+a destination filesystem that supports hard links.
 A transfer that reports a provider error produces no preview or published file.
 **Cancel Request** discards an unpublished download.
 An abrupt process kill can leave a private `.pairfinder-cloud-*` staging
@@ -1361,8 +1364,10 @@ directory in the selected download folder.
 
 Use rclone 1.68 or later in `PATH`, `/opt/homebrew/bin`, or `/usr/local/bin`. Set
 `PAIRFINDER_RCLONE` to an absolute executable path for another installation.
-`PAIRFINDER_CLOUD` can point to a custom PairFinder adapter. The adapter was
-checked with rclone v1.76.0 and two synthetic accounts on a local HTTPS fixture.
+`PAIRFINDER_CLOUD` can point to a custom PairFinder adapter. Mac downloads require
+the `download-reviewed` operation with the expected local directory identity.
+The adapter was checked with rclone v1.76.0 and two synthetic accounts on a
+local HTTPS fixture.
 The check covered personal and restricted Shared Drive listings, cross-account
 selection rejection, verified preview and download, revoked access, and a
 truncated transfer. Live Google Drive sign-in and permissions remain unverified.
