@@ -110,6 +110,32 @@ Path Finder in the desktop file-manager market.
 [PairFinder by Simplified Media](https://play.google.com/store/apps/details?id=net.simplifiedmedia.pairfinder)
 · [Bluetooth scanner Pair Finder](https://play.google.com/store/apps/details?id=com.tcm.Bluetoothpair.bluetoothfinder.connector)
 
+### Existing use of the exact name on desktop
+
+On 2026-12-23, Simplified Media LLC's published terms identified **PairFinder**
+and related names and logos as its trademarks. The product is a telecom field
+reference with a verified Google Play listing. Its own changelog records
+desktop browser installation beginning with its 2026-10-26 entry and refers
+to a Windows Microsoft Store version in its 2026-11-12 and 2026-12-22 entries.
+A direct Microsoft Store listing was not verified. These sources establish a
+publisher claim and reported desktop distribution in a different software
+category. They leave registration status, priority and the scope of any rights
+unverified. Include this product's use of the exact spelling in the desktop
+brand review. [Publisher terms](https://pairfinder.simplifiedmedia.net/legal/terms.html)
+· [Publisher changelog](https://pairfinder.simplifiedmedia.net/pages/changelog.html)
+· [Google Play listing](https://play.google.com/store/apps/details?id=net.simplifiedmedia.pairfinder)
+
+BugSwarm's public repository calls part of its CI build-pair mining tool
+`PairFinder`. Its documentation presents this as a component name within
+BugSwarm. Include it as an existing software use when reviewing search
+discoverability. [BugSwarm Miner](https://github.com/BugSwarm/bugswarm#miner)
+
+The UK search presented a security check and TMview did not load in this
+session. This review therefore adds public-use evidence, with the separate UK
+and EU register searches still unverified.
+[UK Intellectual Property Office](https://www.gov.uk/search-for-trademark)
+· [TMview](https://www.tmdn.org/tmview/)
+
 ### Branding guardrails
 
 1. Use original two-pane artwork. Avoid the Finder face, a face-derived “F,” and Finder-like colors
