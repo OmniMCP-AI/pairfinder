@@ -81,19 +81,40 @@ struct ListingProbe {
         let homeRoot = URL(fileURLWithPath: arguments[2], isDirectory: true)
         let workspace = NSWorkspace.shared
         let originalFocus = workspace.frontmostApplication
+        let launchTarget = 1.5
+        let scrollTarget = 1.0
+        var launchMisses: [String] = []
+        var scrollMisses: [String] = []
         print("trial,accessible_window_s,visible_file_s,scroll_confirmed_s,full_rows_s,first_file,before_scroll,after_scroll")
         for index in 1...trials {
             let home = homeRoot.appendingPathComponent("trial-\(index)", isDirectory: true)
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
-            try await measure(index, app: app, fixture: fixture, home: home, workspace: workspace,
-                              originalFocus: originalFocus)
+            let timing = try await measure(index, app: app, fixture: fixture, home: home, workspace: workspace,
+                                           originalFocus: originalFocus)
+            if timing.windowTime >= launchTarget {
+                launchMisses.append(String(format: "trial %d (%.9f s)", index, timing.windowTime))
+            }
+            if timing.scrollTime >= scrollTarget {
+                scrollMisses.append(String(format: "trial %d (%.9f s)", index, timing.scrollTime))
+            }
             try await Task.sleep(for: .milliseconds(300))
         }
+        guard !launchMisses.isEmpty || !scrollMisses.isEmpty else { return }
+
+        func reportMisses(_ target: String, _ misses: [String]) {
+            let details = misses.isEmpty ? "" : ". " + misses.joined(separator: ", ")
+            fputs("\(target): \(misses.count)/\(trials) missed\(details)\n", stderr)
+        }
+        fputs("Native listing performance targets missed after \(trials) completed trials.\n", stderr)
+        reportMisses("Cold launch (< \(launchTarget) s)", launchMisses)
+        reportMisses("Confirmed scroll (< \(scrollTarget) s)", scrollMisses)
+        exit(2)
     }
 
     @MainActor
     private static func measure(_ index: Int, app: URL, fixture: URL, home: URL, workspace: NSWorkspace,
-                                originalFocus: NSRunningApplication?) async throws {
+                                originalFocus: NSRunningApplication?) async throws
+        -> (windowTime: Double, scrollTime: Double) {
         func owns(_ candidate: NSRunningApplication) -> Bool {
             candidate.bundleURL?.resolvingSymlinksInPath().path == app.path
         }
@@ -246,6 +267,7 @@ struct ListingProbe {
         print(String(format: "%d,%.6f,%.6f,%.6f,%.6f,%@,%@,%@", index, windowTime, firstTime, scrollTime,
                      allTime, firstName, scrollBeforeName, scrollName))
         fflush(stdout)
+        return (windowTime, scrollTime)
     }
 
     private static func dumpWindow(_ element: AXUIElement, remainingDepth: Int) {

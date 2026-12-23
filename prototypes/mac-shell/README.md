@@ -1968,6 +1968,11 @@ for all 100,000 rows in the same browser. A trial reports timings only when
 that browser is the sole window and still shows the fixture. These are
 Accessibility observations with a 5 ms polling interval.
 
+After all trials complete, the benchmark exits with status 2 if any trial
+reaches or exceeds 1.5 seconds to the accessible window or 1 second to
+confirmed scroll. It keeps every CSV row on stdout and reports the missed
+targets and trials on stderr. An incomplete probe exits with status 1.
+
 The probe attempts to restore the original foreground app if the benchmark
 app still has focus when a trial ends. The script removes its processes,
 temporary Launch Services registration, fixture preferences and files when
