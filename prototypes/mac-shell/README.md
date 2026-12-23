@@ -1492,7 +1492,7 @@ An unresponsive share can delay cancellation. Use Finder to eject a mounted shar
 After macOS reports an unmount, PairFinder clears the disconnected pane’s
 file list and keeps that path unavailable through refreshes and navigation.
 When macOS reports a mount at the same path, PairFinder relists the folder if
-the pane is showing it. For the SMB connection it remembers, automatic
+the pane is showing it. For SMB shares opened from PairFinder, automatic
 relisting requires the cached mount source to match. If another volume uses
 that path, Retry keeps the disconnected folder unavailable. Reconnect to the
 original share or select the mounted volume explicitly in **Volumes**.
@@ -1504,9 +1504,9 @@ If a network listing stops responding, choose
 **Choose Network Folder…** and confirm the folder shown in the macOS picker to
 grant access and retry the same pane. Choose **Reconnect…** next to the host to
 reconnect from PairFinder. Confirm **Reconnect** to open the share root in the
-same pane, even if macOS assigns a new mount path. The pane remembers
-the address of its most recent PairFinder SMB connection for the life of the
-window. macOS handles sign-in. The SMB check covers address validation, mount
+same pane, even if macOS assigns a new mount path. A pane remembers the SMB
+shares opened from PairFinder until the window closes, including shares in
+other tabs. macOS handles sign-in. The SMB check covers address validation, mount
 outcomes, and path matching before and after reconnecting. A headless pane test
 simulates unmounting and remounting during a stalled listing and checks that the
 other pane keeps its rows, selection and history. A local fixture also checks

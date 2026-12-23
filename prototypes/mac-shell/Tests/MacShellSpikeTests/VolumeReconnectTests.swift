@@ -5,6 +5,81 @@ import XCTest
 
 final class VolumeReconnectTests: XCTestCase {
     @MainActor
+    func testSMBTabsKeepSeparateHostsAndApprovalsThroughReconnect() throws {
+        let alpha = URL(fileURLWithPath: "/Volumes/Alpha", isDirectory: true)
+        let bravo = URL(fileURLWithPath: "/Volumes/Bravo", isDirectory: true)
+        let alphaProject = alpha.appendingPathComponent("Projects")
+        let alphaSource = CachedMounts.Source(fileSystem: Data("smbfs".utf8), name: Data("//alpha.test/Alpha".utf8))
+        let bravoSource = CachedMounts.Source(fileSystem: Data("smbfs".utf8), name: Data("//bravo.test/Bravo".utf8))
+        let replacement = CachedMounts.Source(fileSystem: Data("smbfs".utf8), name: Data("//other.test/Alpha".utf8))
+        var mounts = [alpha.path: alphaSource, bravo.path: bravoSource]
+        let pane = PaneModel(path: Data("/Volumes".utf8), listingExecutable: "/usr/bin/true", startsListing: false,
+                             mountSource: { mounts[$0] })
+        defer { pane.stop() }
+
+        pane.openSMBMount(alpha.path, address: try XCTUnwrap(SMBShareAddress("smb://alpha.test/Alpha")))
+        pane.open(alphaProject.path)
+        let alphaTab = pane.tabState.activeTabID
+        let alphaApproval = try XCTUnwrap(pane.fileOperationEndpoint().approval)
+
+        var tabs = pane.tabState
+        tabs.newTab()
+        pane.updateTabs(tabs)
+        pane.openSMBMount(bravo.path, address: try XCTUnwrap(SMBShareAddress("smb://bravo.test/Bravo")))
+        let bravoTab = pane.tabState.activeTabID
+        let bravoApproval = try XCTUnwrap(pane.fileOperationEndpoint().approval)
+        XCTAssertEqual(pane.smbShare?.host, "bravo.test")
+        XCTAssertNoThrow(try alphaApproval.validate())
+
+        func select(_ id: UUID) {
+            var tabs = pane.tabState
+            tabs.select(id)
+            pane.updateTabs(tabs)
+        }
+
+        select(alphaTab)
+        XCTAssertEqual(pane.navigation.path, alphaProject.path)
+        XCTAssertEqual(pane.smbShare?.host, "alpha.test")
+        XCTAssertNoThrow(try XCTUnwrap(pane.fileOperationEndpoint().approval).validate())
+
+        select(bravoTab)
+        let bravoGeneration = pane.generation
+        mounts.removeValue(forKey: alpha.path)
+        pane.volumeDidUnmount(alpha)
+        mounts[alpha.path] = replacement
+        pane.volumeDidMount(alpha)
+        XCTAssertEqual(pane.generation, bravoGeneration)
+        XCTAssertNoThrow(try bravoApproval.validate())
+        XCTAssertThrowsError(try alphaApproval.validate())
+
+        select(alphaTab)
+        XCTAssertEqual(pane.smbShare?.host, "alpha.test")
+        XCTAssertEqual(pane.listingError, "PairFinder could not verify the SMB share at this path. Reconnect to alpha.test or open the volume from its parent folder.")
+        XCTAssertThrowsError(try pane.fileOperationEndpoint())
+
+        mounts[alpha.path] = alphaSource
+        pane.volumeDidMount(alpha)
+        XCTAssertNil(pane.listingError)
+        XCTAssertEqual(pane.navigation.path, alphaProject.path)
+        XCTAssertNoThrow(try XCTUnwrap(pane.fileOperationEndpoint().approval).validate())
+        XCTAssertThrowsError(try alphaApproval.validate())
+        XCTAssertNoThrow(try bravoApproval.validate())
+
+        mounts.removeValue(forKey: alpha.path)
+        pane.volumeDidUnmount(alpha)
+        mounts[alpha.path] = replacement
+        pane.volumeDidMount(alpha)
+        pane.open("/Volumes")
+        pane.activate(ListingRow(id: alpha.path, path: Data(alpha.path.utf8), kind: .directory,
+                                 name: "Alpha", rawName: Data("Alpha".utf8)))
+        XCTAssertNil(pane.smbShare)
+        XCTAssertNil(try pane.fileOperationEndpoint().approval)
+        select(bravoTab)
+        XCTAssertEqual(pane.smbShare?.host, "bravo.test")
+        XCTAssertNoThrow(try bravoApproval.validate())
+    }
+
+    @MainActor
     func testRetryAndBackKeepSMBFolderDisconnectedUntilRemount() async throws {
         let files = FileManager.default
         let fixture = files.temporaryDirectory.appendingPathComponent("pairfinder-volume-\(UUID().uuidString)")

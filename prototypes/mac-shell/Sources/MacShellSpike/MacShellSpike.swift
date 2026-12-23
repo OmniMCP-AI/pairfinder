@@ -46,6 +46,11 @@ final class PaneModel: ObservableObject {
     private struct ListingTimeout: LocalizedError {
         var errorDescription: String? { "The folder listing stopped responding." }
     }
+    private struct SMBMount {
+        let connection: SMBPaneConnection
+        let source: CachedMounts.Source?
+        var approval: SMBFileOperationApproval?
+    }
 
     @Published private(set) var tabState: PaneTabs
     @Published private(set) var items: [Item] = []
@@ -71,9 +76,7 @@ final class PaneModel: ObservableObject {
     private var listingIdleDeadline = DispatchTime.now()
     private var listingWatchdog: DispatchWorkItem?
     private var unmountedVolumes: [MountedVolumePath: String] = [:]
-    @Published private var smbConnection: SMBPaneConnection?
-    private var smbMountSource: CachedMounts.Source?
-    private var smbOperationApproval: SMBFileOperationApproval?
+    private var smbMounts: [MountedVolumePath: SMBMount] = [:]
 
     var navigation: PaneNavigation { tabState.navigation }
     var filenameFilter: String {
@@ -98,16 +101,16 @@ final class PaneModel: ObservableObject {
     var selectedItems: [Item] {
         selection.isEmpty ? [] : items.filter { selection.contains($0.id) }
     }
-    var smbShare: SMBShareAddress? {
-        guard let smbConnection, smbConnection.contains(navigation.rawPath) else { return nil }
-        return smbConnection.address
+    private var activeSMBMount: SMBMount? {
+        MountedVolumePath.deepest(containing: navigation.rawPath, in: smbMounts.keys).flatMap { smbMounts[$0] }
     }
+    var smbShare: SMBShareAddress? { activeSMBMount?.connection.address }
 
     func fileOperationEndpoint() throws -> (path: Data, approval: SMBFileOperationApproval?) {
         let path = navigation.rawPath
-        guard smbConnection?.contains(path) == true else { return (path, nil) }
-        guard let smbOperationApproval else { throw SMBFileOperationApproval.MountChanged() }
-        return (path, smbOperationApproval)
+        guard let mount = activeSMBMount else { return (path, nil) }
+        guard let approval = mount.approval else { throw SMBFileOperationApproval.MountChanged() }
+        return (path, approval)
     }
 
     func listedDirectoryURL(for path: Data) -> URL? {
@@ -130,24 +133,27 @@ final class PaneModel: ObservableObject {
     }
     func open(_ path: String) { tabState.navigation.open(path); reload() }
     func openSMBMount(_ path: String, address: SMBShareAddress) {
-        unmountedVolumes.removeValue(forKey: MountedVolumePath(path))
-        smbMountSource = mountSource(path)
-        updateSMBOperationApproval(at: path, source: smbMountSource)
-        smbConnection = SMBPaneConnection(address: address, mountPath: path)
+        let connection = SMBPaneConnection(address: address, mountPath: path)
+        let volume = connection.mount
+        let source = mountSource(path)
+        unmountedVolumes.removeValue(forKey: volume)
+        smbMounts[volume]?.approval?.invalidate()
+        smbMounts[volume] = SMBMount(connection: connection, source: source,
+                                     approval: smbApproval(at: path, expecting: source))
         open(path)
     }
-    private func updateSMBOperationApproval(at path: String, source: CachedMounts.Source?) {
-        smbOperationApproval?.invalidate()
-        smbOperationApproval = source.map { expected in
+    private func smbApproval(at path: String, expecting source: CachedMounts.Source?) -> SMBFileOperationApproval? {
+        source.map { expected in
             SMBFileOperationApproval { [mountSource] in mountSource(path) == expected }
         }
     }
 
     func volumeDidUnmount(_ url: URL) {
         let volume = MountedVolumePath(url.path)
-        if let smbConnection, smbConnection.matchesMount(at: url.path) {
-            updateSMBOperationApproval(at: url.path, source: nil)
-            unmountedVolumes[volume] = "The SMB share on \(smbConnection.address.host) was unmounted."
+        if let mount = smbMounts[volume] {
+            mount.approval?.invalidate()
+            smbMounts[volume]?.approval = nil
+            unmountedVolumes[volume] = "The SMB share on \(mount.connection.address.host) was unmounted."
         } else {
             unmountedVolumes[volume] = "The volume \(url.lastPathComponent) was unmounted."
         }
@@ -156,12 +162,12 @@ final class PaneModel: ObservableObject {
     func volumeDidMount(_ url: URL) {
         let volume = MountedVolumePath(url.path)
         guard unmountedVolumes[volume] != nil else { return }
-        if let connection = smbConnection, connection.matchesMount(at: url.path) {
-            if let smbMountSource, mountSource(url.path) == smbMountSource {
-                updateSMBOperationApproval(at: url.path, source: smbMountSource)
+        if let mount = smbMounts[volume] {
+            if let source = mount.source, mountSource(url.path) == source {
+                smbMounts[volume]?.approval = smbApproval(at: url.path, expecting: source)
                 unmountedVolumes.removeValue(forKey: volume)
             } else {
-                unmountedVolumes[volume] = "PairFinder could not verify the SMB share at this path. Reconnect to \(connection.address.host) or open the volume from its parent folder."
+                unmountedVolumes[volume] = "PairFinder could not verify the SMB share at this path. Reconnect to \(mount.connection.address.host) or open the volume from its parent folder."
             }
         } else {
             unmountedVolumes.removeValue(forKey: volume)
@@ -192,16 +198,17 @@ final class PaneModel: ObservableObject {
 
     func activate(_ item: Item) {
         if item.directory {
-            if let path = String(data: item.path, encoding: .utf8),
-               let smbConnection, smbConnection.matchesMount(at: path),
-               unmountedVolumes[MountedVolumePath(path)] != nil, let source = mountSource(path) {
-                // Opening a mounted volume row is an explicit navigation. Back and Retry keep the old share guarded.
-                unmountedVolumes.removeValue(forKey: MountedVolumePath(path))
-                if source != smbMountSource {
-                    self.smbConnection = nil
-                    smbMountSource = nil
+            if let path = String(data: item.path, encoding: .utf8) {
+                let volume = MountedVolumePath(path)
+                if let mount = smbMounts[volume], unmountedVolumes[volume] != nil, let source = mountSource(path) {
+                    // Opening a mounted volume row is an explicit navigation. Back and Retry keep the old share guarded.
+                    unmountedVolumes.removeValue(forKey: volume)
+                    if source == mount.source {
+                        smbMounts[volume]?.approval = smbApproval(at: path, expecting: source)
+                    } else {
+                        smbMounts.removeValue(forKey: volume)
+                    }
                 }
-                updateSMBOperationApproval(at: path, source: smbMountSource)
             }
             open(rawPath: item.path)
         } else {

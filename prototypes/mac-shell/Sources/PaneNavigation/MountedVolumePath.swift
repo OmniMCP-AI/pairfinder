@@ -25,4 +25,8 @@ public struct MountedVolumePath: Hashable {
         let prefix = root.last == 47 ? root : root + Data([47])
         return path == root || path.starts(with: prefix)
     }
+
+    public static func deepest(containing path: Data, in mounts: some Sequence<Self>) -> Self? {
+        mounts.lazy.filter { $0.contains(path) }.max { $0.root.count < $1.root.count }
+    }
 }

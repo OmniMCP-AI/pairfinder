@@ -36,7 +36,7 @@ public struct SMBShareAddress {
 
 public struct SMBPaneConnection {
     public let address: SMBShareAddress
-    private let mount: MountedVolumePath
+    public let mount: MountedVolumePath
 
     public init(address: SMBShareAddress, mountPath: String) {
         self.address = address
