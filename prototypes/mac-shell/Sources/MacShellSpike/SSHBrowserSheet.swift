@@ -386,6 +386,15 @@ struct SSHSendRequest: Identifiable {
     let destination: SendToDestination.SSH
     let files: [FinderTransfer.File]
     let localFolder: Data
+    let sourceApproval: SMBFileOperationApproval?
+
+    init(destination: SendToDestination.SSH, files: [FinderTransfer.File], localFolder: Data,
+         sourceApproval: SMBFileOperationApproval? = nil) {
+        self.destination = destination
+        self.files = files
+        self.localFolder = localFolder
+        self.sourceApproval = sourceApproval
+    }
 }
 
 struct SSHBrowserSheet: View {
@@ -397,6 +406,7 @@ struct SSHBrowserSheet: View {
     @StateObject private var browser = SSHBrowserModel()
     @State private var alias = ""
     @State private var nextFile = 0
+    @State private var savedSourceError: String?
     @State private var terminalTarget: ContextualTerminal.Remote?
     @State private var terminalOpening = false
     @State private var terminalError: String?
@@ -447,6 +457,9 @@ struct SSHBrowserSheet: View {
             if let notice = browser.notice {
                 Text(notice).foregroundStyle(.secondary)
             }
+            if let savedSourceError {
+                Text(savedSourceError).foregroundStyle(.red).textSelection(.enabled)
+            }
             if let terminalError {
                 Text(terminalError).foregroundStyle(.red).textSelection(.enabled)
             }
@@ -479,7 +492,10 @@ struct SSHBrowserSheet: View {
                         .foregroundStyle(.secondary)
                     HStack {
                         Button("Back", action: browser.backFromUploadPreview)
-                        Button("Upload", action: browser.upload)
+                        Button("Upload") {
+                            if validateSavedSource() { browser.upload() }
+                            else { browser.backFromUploadPreview() }
+                        }
                     }
                 }
             }
@@ -635,11 +651,26 @@ struct SSHBrowserSheet: View {
             Text(displaySSHPath(Array(source))).textSelection(.enabled)
             if let listing = browser.listing {
                 HStack {
-                    Button("Review Upload…") { browser.prepareUpload(directory: listing.path, source: Array(source)) }
+                    Button("Review Upload…") {
+                        guard validateSavedSource() else { return }
+                        browser.prepareUpload(directory: listing.path, source: Array(source))
+                    }
+                    .disabled(savedSourceError != nil)
                     Button("Skip File") { nextFile += 1 }
                 }
                 .disabled(browser.loading)
             }
+        }
+    }
+
+    private func validateSavedSource() -> Bool {
+        guard savedSourceError == nil else { return false }
+        do {
+            try sendRequest?.sourceApproval?.validate()
+            return true
+        } catch {
+            savedSourceError = error.localizedDescription
+            return false
         }
     }
 

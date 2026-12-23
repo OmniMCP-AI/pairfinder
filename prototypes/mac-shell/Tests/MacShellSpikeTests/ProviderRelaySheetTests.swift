@@ -218,7 +218,7 @@ final class ProviderRelaySheetTests: XCTestCase {
 
 // Use the real SwiftUI labels and actions through test-only AppKit controls.
 // The host stays hidden, so no desktop events or accessibility permissions are needed.
-private struct HostedButtonStyle: PrimitiveButtonStyle {
+struct HostedButtonStyle: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.overlay {
             HostedButton(action: configuration.trigger)

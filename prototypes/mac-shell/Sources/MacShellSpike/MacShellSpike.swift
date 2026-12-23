@@ -1528,8 +1528,9 @@ private struct ShellView: View {
             fileTransfer = FileTransfer(files: files, destination: path, reviewDirection: "Local filesystem → Local filesystem",
                                         smbApprovals: source.approvals)
         case .ssh(let target):
-            guard !items.contains(where: \.directory) else { return }
-            sshSendRequest = SSHSendRequest(destination: target, files: files, localFolder: model.navigation.rawPath)
+            guard !items.contains(where: \.directory), let source = fileOperationTarget(model) else { return }
+            sshSendRequest = SSHSendRequest(destination: target, files: files, localFolder: source.path,
+                                            sourceApproval: source.approvals.first)
         case .drive(let target):
             guard items.count == 1, let item = items.first, !item.directory,
                   let path = String(data: item.path, encoding: .utf8),

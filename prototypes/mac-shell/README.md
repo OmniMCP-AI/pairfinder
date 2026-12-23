@@ -1285,7 +1285,10 @@ when the connection closed, check the reviewed destination before retrying.
 The final name is only created after transfer and verification.
 
 Uploads and downloads show copied bytes against the file size during transfer,
-then show verification until publication succeeds.
+then show verification until publication succeeds. When using **Send To** from
+an SMB share opened in PairFinder, the saved SSH workflow checks that share
+before each upload review and confirmation. If it disconnects or changes,
+reconnect to the share and open **Send To** again.
 
 Set `PAIRFINDER_SFTP` to use a custom adapter path.
 The upload and download round trip passed against an isolated loopback OpenSSH
