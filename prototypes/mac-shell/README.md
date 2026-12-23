@@ -1338,8 +1338,9 @@ preview or download. The remote's configured scope and permissions still apply.
 
 Pick a remote, optionally enter a relative folder path, and choose **Browse**.
 The folder header identifies the configured location, such as My Drive or a
-configured folder in a Shared Drive. PairFinder reads the location from the
-selected remote's [redacted rclone configuration](https://rclone.org/commands/rclone_config_redacted/).
+configured folder in a Shared Drive. PairFinder combines the selected remote's
+[redacted rclone configuration](https://rclone.org/commands/rclone_config_redacted/)
+with any location settings applied specifically to that remote through the environment.
 The remote name and path stay visible when that configuration cannot be classified.
 **Up** stops at that path. Switching remotes clears the previous folder and
 preview and cancels its request. Preview and download approvals belong to the

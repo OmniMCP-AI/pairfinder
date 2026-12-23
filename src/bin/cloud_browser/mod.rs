@@ -73,6 +73,14 @@ struct DriveConfig {
 }
 
 impl DriveConfig {
+    const SCOPE_SETTINGS: [(&'static str, &'static str); 5] = [
+        ("type", "TYPE"),
+        ("team_drive", "TEAM_DRIVE"),
+        ("root_folder_id", "ROOT_FOLDER_ID"),
+        ("shared_with_me", "SHARED_WITH_ME"),
+        ("scope", "SCOPE"),
+    ];
+
     fn from_redacted_config(remote: &str, config: &str, relay: bool) -> Option<Self> {
         let mut lines = config.lines();
         if lines.next()? != format!("[{remote}]") {
@@ -84,37 +92,43 @@ impl DriveConfig {
                 return None;
             }
             if let Some((key, value)) = line.split_once(" = ") {
-                if matches!(
-                    key,
-                    "type" | "team_drive" | "root_folder_id" | "shared_with_me" | "scope"
-                ) && options.insert(key, value.trim()).is_some()
+                if Self::SCOPE_SETTINGS
+                    .iter()
+                    .any(|&(option, _)| option == key)
+                    && options.insert(key, value.trim()).is_some()
                 {
                     return None;
                 }
             }
         }
-        if options.get("type") != Some(&"drive") {
+        let overrides = if relay {
+            BTreeMap::new()
+        } else {
+            Self::scope_overrides(remote)?
+        };
+        let setting = |key| {
+            overrides
+                .get(key)
+                .map(String::as_str)
+                .or_else(|| options.get(key).copied())
+                .unwrap_or_default()
+        };
+        if setting("type") != "drive" {
             return None;
         }
-        let configured = |key| options.get(key).is_some_and(|value| !value.is_empty());
-        let shared_with_me = match (relay, options.get("shared_with_me").copied().unwrap_or("")) {
-            (true, _) | (false, "" | "false") => false,
-            (false, "true") => true,
+        let shared_with_me = match (relay, setting("shared_with_me")) {
+            (true, _) | (false, "" | "0" | "f" | "F" | "false" | "False" | "FALSE") => false,
+            (false, "1" | "t" | "T" | "true" | "True" | "TRUE") => true,
             _ => return None,
         };
-        let mut scopes = options
-            .get("scope")
-            .copied()
-            .unwrap_or("")
-            .split(',')
-            .map(str::trim);
+        let mut scopes = setting("scope").split(',').map(str::trim);
         let app_folder = scopes.clone().any(|scope| scope == "drive.appfolder");
         let read_only =
             scopes.all(|scope| matches!(scope, "drive.readonly" | "drive.metadata.readonly"));
         let location = match (
             shared_with_me,
-            configured("team_drive"),
-            configured("root_folder_id") || app_folder,
+            !setting("team_drive").is_empty(),
+            !setting("root_folder_id").is_empty() || app_folder,
         ) {
             (true, _, _) => DriveLocation::SharedWithMe,
             (false, true, true) => DriveLocation::SharedDriveFolder,
@@ -126,6 +140,31 @@ impl DriveConfig {
             location,
             read_only,
         })
+    }
+
+    fn scope_overrides(remote: &str) -> Option<BTreeMap<&'static str, String>> {
+        // rclone uppercases the section name without changing spaces or punctuation.
+        let uppercase = remote.to_uppercase();
+        if uppercase.chars().count() != remote.chars().count() {
+            // Go uses single-character casing. Don't guess an environment key when Rust expands one.
+            return (!env::vars_os().any(|(name, _)| {
+                name.to_str().is_some_and(|name| {
+                    name.starts_with("RCLONE_CONFIG_")
+                        && Self::SCOPE_SETTINGS.iter().any(|&(_, key)| {
+                            name.strip_suffix(key)
+                                .is_some_and(|prefix| prefix.ends_with('_'))
+                        })
+                })
+            }))
+            .then(BTreeMap::new);
+        }
+        let mut overrides = BTreeMap::new();
+        for (setting, key) in Self::SCOPE_SETTINGS {
+            if let Some(value) = env::var_os(format!("RCLONE_CONFIG_{uppercase}_{key}")) {
+                overrides.insert(setting, value.into_string().ok()?);
+            }
+        }
+        Some(overrides)
     }
 }
 
@@ -347,23 +386,6 @@ impl Bridge {
         remote: &str,
         relay: bool,
     ) -> Result<Option<DriveConfig>, &'static str> {
-        // Remote-specific environment options can override the file's scope.
-        // Relay commands discard those overrides as well.
-        let settings = ["TEAM_DRIVE", "ROOT_FOLDER_ID", "SHARED_WITH_ME", "SCOPE"];
-        if !relay
-            && env::vars_os().any(|(key, _)| {
-                key.to_str().is_some_and(|key| {
-                    key.strip_prefix("RCLONE_CONFIG_").is_some_and(|name| {
-                        settings.iter().any(|setting| {
-                            name.strip_suffix(setting)
-                                .is_some_and(|prefix| prefix.ends_with('_'))
-                        })
-                    })
-                })
-            })
-        {
-            return Ok(None);
-        }
         let args = ["config", "redacted", remote];
         let command = if relay {
             self.relay_command(&args)

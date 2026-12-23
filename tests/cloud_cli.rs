@@ -58,6 +58,7 @@ listremotes:--json)
 config:redacted)
     case "$3" in
     Personal) printf '%s\n' '[Personal]' 'type = drive' 'team_drive = ' 'token = XXX' ;;
+    Ephemeral) printf '%s\n' '[Ephemeral]' ;;
     'Team Work')
         printf '%s\n' '[Team Work]' 'type = drive' 'team_drive = XXX' 'root_folder_id = XXX' 'token = fixture-secret'
         if [ "${MOCK_MODE:-}" = shared-view ]; then printf '%s\n' 'shared_with_me = true'; fi
@@ -65,7 +66,7 @@ config:redacted)
     *) exit 1 ;;
     esac
     ;;
-lsjson:'Personal:'|lsjson:'工作+user@team:')
+lsjson:'Personal:'|lsjson:'工作+user@team:'|lsjson:'Ephemeral:')
     printf '[{"Name":"Personal.txt","ID":"personal","IsDir":false,"Size":4}]'
     ;;
 lsjson:'Team Work:')
@@ -193,7 +194,7 @@ fn browses_only_the_selected_drive_and_folder() {
         .output()
         .unwrap();
     let overridden: Value = serde_json::from_slice(&overridden.stdout).unwrap();
-    assert!(overridden["location"].is_null());
+    assert_eq!(overridden["location"], "configured_folder");
     assert_eq!(overridden["entries"][0]["name"], "Personal.txt");
     let (_, invalid) = fixture.run(&["list", "Team Work", "Reports/../Private"], "");
     assert!(invalid["error"].is_string());
@@ -215,6 +216,67 @@ fn browses_only_the_selected_drive_and_folder() {
         .contains("complete folder listing"));
     assert!(partial.get("entries").is_none());
     assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn drive_location_only_uses_the_selected_remotes_scope() {
+    let fixture = Fixture::new();
+    for (operation, remote, option, value, expected) in [
+        (
+            "list",
+            "Personal",
+            "RCLONE_CONFIG_TEAM WORK_ROOT_FOLDER_ID",
+            "team-only-folder",
+            "my_drive",
+        ),
+        (
+            "list",
+            "Team Work",
+            "RCLONE_CONFIG_TEAM-WORK_SHARED_WITH_ME",
+            "true",
+            "shared_drive_folder",
+        ),
+        (
+            "list",
+            "Team Work",
+            "RCLONE_CONFIG_TEAM WORK_SHARED_WITH_ME",
+            "TRUE",
+            "shared_with_me",
+        ),
+        (
+            "list",
+            "Team Work",
+            "RCLONE_CONFIG_TEAM WORK_ROOT_FOLDER_ID",
+            "",
+            "shared_drive",
+        ),
+        (
+            "relay-list",
+            "Team Work",
+            "RCLONE_CONFIG_TEAM WORK_ROOT_FOLDER_ID",
+            "",
+            "shared_drive_folder",
+        ),
+    ] {
+        let output = fixture
+            .command(&[operation, remote, ""], "")
+            .env(option, value)
+            .output()
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["location"], expected, "{reply}");
+    }
+
+    let output = fixture
+        .command(&["list", "Ephemeral", ""], "")
+        .envs([
+            ("RCLONE_CONFIG_EPHEMERAL_TYPE", "drive"),
+            ("RCLONE_CONFIG_EPHEMERAL_SHARED_WITH_ME", "true"),
+        ])
+        .output()
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["location"], "shared_with_me", "{reply}");
 }
 
 #[test]
