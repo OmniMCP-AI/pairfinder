@@ -57,6 +57,10 @@ action on a selected row and on an unselected row. It verifies that the menu
 targets the full selection or the requested file respectively and preserves
 the selection.
 
+A hosted AppKit test checks that pane rows expose their filenames and the item
+kinds “Folder,” “File,” and “Unsupported item.” It covers extensionless names
+and checks the labels, selection, and menu target after reordering the listing.
+
 On the same Mac at `8413616`, real macOS Pinyin keystrokes entered a Chinese
 candidate in the Left pane filename filter. Space committed the candidate and
 only the matching file remained listed. The check preserved the input source

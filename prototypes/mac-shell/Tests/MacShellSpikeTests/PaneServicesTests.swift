@@ -6,6 +6,50 @@ import XCTest
 
 final class PaneServicesTests: XCTestCase {
     @MainActor
+    func testAccessiblePaneRowsIdentifyTheItemNameAndKindAfterReload() throws {
+        _ = NSApplication.shared
+        let items: [(String, ListingRow.Kind)] = [("Projects", .directory), ("README", .file), ("Pipe", .unsupported)]
+        let rows = items.map { name, kind in
+            ListingRow(id: name, path: Data("/fixtures/\(name)".utf8), kind: kind,
+                       name: name, rawName: Data(name.utf8))
+        }
+        var menuSelections: [[String]] = []
+        func pane(_ rows: [ListingRow], order: Int) -> PaneTable {
+            PaneTable(label: "File pane", rows: rows, order: order, selection: ["README"],
+                      rowHeight: 20, wantsFocus: false,
+                      onFocus: {}, onSelect: { _ in }, onOpen: { _ in },
+                      onDrop: { _, _ in false }, buildMenu: { items, menu, _ in
+                menuSelections.append(items.map(\.name))
+                menu.addAction("Fixture action") {}
+            })
+        }
+        let host = NSHostingController(rootView: pane(rows, order: 0).frame(width: 320, height: 240))
+        let window = HiddenWindow(contentViewController: host)
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 320, height: 240))
+        defer {
+            window.pretendsToBeKey = false
+            window.close()
+        }
+        let content = try XCTUnwrap(window.contentView)
+        content.layoutSubtreeIfNeeded()
+        let table = try XCTUnwrap(fileTable(in: content))
+        XCTAssertEqual(try accessibleNamesAndKinds(in: table),
+                       [["Projects", "Folder"], ["README", "File"], ["Pipe", "Unsupported item"]])
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(integer: 1))
+
+        host.rootView = pane([rows[1], rows[2], rows[0]], order: 1).frame(width: 320, height: 240)
+        content.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(try accessibleNamesAndKinds(in: table),
+                       [["README", "File"], ["Pipe", "Unsupported item"], ["Projects", "Folder"]])
+        let requested = try XCTUnwrap(table.rowView(atRow: 2, makeIfNecessary: true))
+        XCTAssertTrue(requested.accessibilityPerformShowMenu())
+        XCTAssertEqual(menuSelections, [["Projects"]])
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(integer: 0))
+    }
+
+    @MainActor
     func testAccessibleFileRowBuildsTheContextMenuForTheRequestedFiles() throws {
         _ = NSApplication.shared
         let names = ["First.txt", "Second.txt", "Third.txt"]
@@ -147,6 +191,28 @@ final class PaneServicesTests: XCTestCase {
     private func fileTable(in view: NSView) -> NSTableView? {
         if let table = view as? NSTableView { return table }
         return view.subviews.lazy.compactMap { self.fileTable(in: $0) }.first
+    }
+
+    @MainActor
+    private func accessibleNamesAndKinds(in table: NSTableView) throws -> [[String?]] {
+        let accessibleRows = table.accessibilityArrayAttributeValues(.visibleRows, index: 0, maxCount: table.numberOfRows)
+        return try accessibleRows.map { element in
+            let row = try XCTUnwrap(element as? NSObject)
+            XCTAssertEqual(attribute(.role, of: row) as? String, NSAccessibility.Role.row.rawValue)
+            let cells = try XCTUnwrap(attribute(.children, of: row) as? [NSObject])
+            let cell = try XCTUnwrap(cells.first)
+            let children = try XCTUnwrap(attribute(.children, of: cell) as? [NSObject])
+            let name = children.first { attribute(.role, of: $0) as? String == NSAccessibility.Role.staticText.rawValue }
+            let icon = children.first { attribute(.role, of: $0) as? String == NSAccessibility.Role.image.rawValue }
+            return [name.flatMap { attribute(.value, of: $0) as? String },
+                    icon.flatMap { attribute(.description, of: $0) as? String }]
+        }
+    }
+
+    private func attribute(_ attribute: NSAccessibility.Attribute, of element: NSObject) -> Any? {
+        // AppKit returns accessibility proxies that do not conform to the typed Swift row protocol.
+        element.perform(NSSelectorFromString("accessibilityAttributeValue:"), with: attribute.rawValue)?
+            .takeUnretainedValue()
     }
 
     // Keep the AppKit responder chain and row selection while avoiding fronting a test window.

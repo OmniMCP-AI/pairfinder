@@ -6,6 +6,8 @@ import SwiftUI
 struct PaneTable: NSViewRepresentable {
     typealias RowMenu = (menu: NSMenu, isCurrent: () -> Bool)
 
+    private static let fileKindDescription = "File"
+
     let label: String
     let rows: [Item]
     let order: Int
@@ -86,8 +88,9 @@ struct PaneTable: NSViewRepresentable {
         private var sharingPicker: NSSharingServicePicker?
         private let rowID = NSUserInterfaceItemIdentifier("FileRow")
         private let cellID = NSUserInterfaceItemIdentifier("File")
-        private let folderIcon = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
-        private let fileIcon = NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
+        private let folderIcon = NSImage(systemSymbolName: "folder", accessibilityDescription: "Folder")
+        private let fileIcon = NSImage(systemSymbolName: "doc", accessibilityDescription: PaneTable.fileKindDescription)
+        private let unsupportedIcon = NSImage(systemSymbolName: "doc", accessibilityDescription: "Unsupported item")
         private var thumbnailQueue: OperationQueue?
 
         init(_ view: PaneTable) { self.view = view }
@@ -162,7 +165,13 @@ struct PaneTable: NSViewRepresentable {
             let item = rows[row]
             let cell = tableView.makeView(withIdentifier: cellID, owner: nil) as? FileCell ?? makeCell()
             cell.cancelThumbnail()
-            cell.imageView?.image = item.directory ? folderIcon : fileIcon
+            if item.directory {
+                cell.imageView?.image = folderIcon
+            } else if item.supportsFileHandoff {
+                cell.imageView?.image = fileIcon
+            } else {
+                cell.imageView?.image = unsupportedIcon
+            }
             cell.textField?.stringValue = item.name
             if view.showsThumbnails, FileThumbnail.supports(item) {
                 if thumbnailQueue == nil {
@@ -281,7 +290,9 @@ struct PaneTable: NSViewRepresentable {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.thumbnail === request, !request.isCancelled else { return }
                     self.thumbnail = nil
-                    self.imageView?.image = NSImage(cgImage: image, size: .zero)
+                    let thumbnail = NSImage(cgImage: image, size: .zero)
+                    thumbnail.accessibilityDescription = PaneTable.fileKindDescription
+                    self.imageView?.image = thumbnail
                 }
             }
             thumbnail = request

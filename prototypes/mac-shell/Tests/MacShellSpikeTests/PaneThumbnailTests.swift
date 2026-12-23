@@ -32,6 +32,7 @@ final class PaneThumbnailTests: XCTestCase {
         XCTAssertTrue(cell(in: table, at: 0)?.imageView?.image?.isTemplate == true)
         let displayedRed = try await waitForThumbnail(in: table)
         XCTAssertGreaterThan(displayedRed.redComponent - displayedRed.greenComponent, 0.7)
+        XCTAssertEqual(cell(in: table, at: 0)?.imageView?.image?.accessibilityDescription, "File")
 
         host.rootView = pane([red], order: 0, showsThumbnails: false).frame(width: 320, height: 80)
         content.layoutSubtreeIfNeeded()
