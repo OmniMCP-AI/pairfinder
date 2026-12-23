@@ -102,7 +102,8 @@ struct ListingProbe {
         }
         guard running() == nil else { throw ProbeFailure("The probe bundle already has a running process.") }
         let config = NSWorkspace.OpenConfiguration()
-        config.activates = false
+        // Use the same foreground folder-open request as an interactive launch.
+        config.activates = true
         config.addsToRecentItems = false
         config.createsNewApplicationInstance = true
         config.allowsRunningApplicationSubstitution = false

@@ -7,7 +7,7 @@ set -euo pipefail
    $(/usr/sbin/sysctl -n hw.model) == VirtualMac* && $(sw_vers -productVersion) == 26.* ]]
 base=b5060081f4a69990979c33b20c6591182e932a37
 probe_source=prototypes/mac-shell/Checks/ListingPerformance/main.swift
-test "$(git rev-parse HEAD^^)" = "$base"
+test "$(git hash-object "$probe_source")" = 34f52ede8a71d38bf3fec77644306c63505db305
 git diff --exit-code "$base" HEAD -- . \
     ":!$probe_source" ':!.github/workflows/core.yml' \
     ':!.github/workflows/hosted-native-listing-identity.yml' ':!tests/benchmark_hosted_listing_identity.sh'
@@ -109,9 +109,7 @@ if defaults read "$domain" >/dev/null 2>&1 || defaults -currentHost read "$domai
     printf 'Fixture preferences already registered for %s\n' "$domain" >&2
     exit 1
 fi
-mkdir "$scratch/tmp" "$scratch/fixture" "$scratch/wrong" \
-    "$scratch/homes-exact" "$scratch/homes-exact-repeat" "$scratch/homes-baseline" \
-    "$scratch/homes-candidate" "$scratch/homes-foreground" "$scratch/homes-foreground-repeat"
+mkdir "$scratch/tmp" "$scratch/fixture" "$scratch/wrong" "$scratch/homes-exact" "$scratch/homes-baseline" "$scratch/homes-candidate"
 export TMPDIR="$scratch/tmp"
 export CARGO_HOME="$scratch/cargo-home"
 export CLANG_MODULE_CACHE_PATH="$scratch/clang-cache"
@@ -165,6 +163,9 @@ assert (root / 'fixture').stat().st_ino != (root / 'wrong').stat().st_ino
 
 for source, arm in [(root / 'baseline.swift', 'baseline'), (candidate, 'candidate')]:
     code = source.read_text()
+    if arm == 'baseline':
+        assert code.count('config.activates = false') == 1
+        code = code.replace('config.activates = false', 'config.activates = true')
     request = 'workspace.open([fixture], withApplicationAt: app, configuration: config)'
     write = 'AXUIElementSetAttributeValue(scrollBar,'
     assert code.count(request) == code.count(write) == 1
@@ -178,34 +179,16 @@ private func recordScrollWrite(_ element: AXUIElement, _ attribute: CFString, _ 
 '''
     (root / f'{arm}-wrong.swift').write_text(code)
 
-receipt = '''
-        if label == "Left pane location path" {
-            let path: String? = value(element, "AXValue")
-            fputs("Observed left field AXValue \\(String(reflecting: path))\\n", stderr)
-        }
-'''
-dump_label = '        let label: String = value(element, "AXDescription") ?? ""\n'
-code = candidate.read_text()
-normal_activation = 'config.activates = false'
-one_browser = '        guard windows.count == 1, let browser = windows.first else {\n'
-assert code.count(dump_label) == code.count(normal_activation) == code.count(one_browser) == 1
-final_window_receipt = '''
-        fputs("Final AX window count \\(windows.count) for owned PID \\(String(describing: measuredApp?.processIdentifier))\\n", stderr)
-'''
-foreground = (code.replace(normal_activation, 'config.activates = true')
-    .replace(dump_label, dump_label + receipt)
-    .replace(one_browser, final_window_receipt + one_browser))
-(root / 'exact-foreground.swift').write_text(foreground)
 PY
-for scenario in exact baseline-wrong candidate-wrong exact-foreground; do
+for scenario in exact baseline-wrong candidate-wrong; do
     source="$scratch/$scenario.swift"
     [[ $scenario != exact ]] || source="$probe_source"
     run_owned swiftc -O -parse-as-library -module-cache-path "$scratch/modules" "$source" -o "$scratch/$scenario"
 done
 
 run_case() {
-    local scenario=$1 fixture=$2 homes=$3 status=0
-    run_owned "$scratch/$scenario" "$app" "$fixture" "$homes" 1 > "$scratch/$scenario.out" 2> "$scratch/$scenario.err" || status=$?
+    local scenario=$1 fixture=$2 homes=$3 trials=${4:-1} status=0
+    run_owned "$scratch/$scenario" "$app" "$fixture" "$homes" "$trials" > "$scratch/$scenario.out" 2> "$scratch/$scenario.err" || status=$?
     printf '\nScenario %s exit %s\n' "$scenario" "$status"
     cat "$scratch/$scenario.out" "$scratch/$scenario.err"
     for _ in {1..30}; do
@@ -216,6 +199,7 @@ run_case() {
 }
 
 launch_attempted=1
+run_case exact "$scratch/fixture-alias" "$scratch/homes-exact" 7
 run_case baseline-wrong "$scratch/fixture" "$scratch/homes-baseline"
 grep -E '^1,.*entry-.*entry-.*entry-' "$scratch/baseline-wrong.out"
 grep 'Diagnostic observed a scrollbar write' "$scratch/baseline-wrong.err"
@@ -227,25 +211,16 @@ if grep '^1,' "$scratch/candidate-wrong.out" || grep 'Diagnostic observed a scro
     exit 1
 fi
 grep 'never showed the exact fixture' "$scratch/candidate-wrong.err"
-valid=exact
-if ! run_case exact "$scratch/fixture-alias" "$scratch/homes-exact" &&
-   ! run_case exact "$scratch/fixture-alias" "$scratch/homes-exact-repeat"; then
-    printf 'The unmodified background probe rejected both routing attempts. Checking the same gates with foreground activation only.\n'
-    valid=exact-foreground
-    run_case exact-foreground "$scratch/fixture-alias" "$scratch/homes-foreground" ||
-        run_case exact-foreground "$scratch/fixture-alias" "$scratch/homes-foreground-repeat"
-fi
-python3 - "$scratch/$valid.out" <<'PY'
+python3 - "$scratch/exact.out" <<'PY'
 import csv
 from pathlib import Path
 from sys import argv
 
 rows = list(csv.DictReader(Path(argv[1]).open()))
-assert len(rows) == 1, rows
-row = rows[0]
-times = [float(row[name]) for name in ('accessible_window_s', 'visible_file_s', 'scroll_confirmed_s', 'full_rows_s')]
-assert times == sorted(times), row
-assert row['before_scroll'] != row['after_scroll'], row
-print('Verified timing order, confirmed scroll, and complete rows at the normalized exact fixture after rejecting the wrong fixture without a scroll write.')
+assert [row['trial'] for row in rows] == list(map(str, range(1, 8))), rows
+for row in rows:
+    times = [float(row[name]) for name in ('accessible_window_s', 'visible_file_s', 'scroll_confirmed_s', 'full_rows_s')]
+    assert times == sorted(times), row
+    assert row['before_scroll'] != row['after_scroll'], row
+print('Verified seven exact-fixture timing receipts, changed visible rows and complete listings. The negative arm rejected the unrelated folder without a scrollbar write.')
 PY
-printf 'Positive receipt mode: %s\n' "$valid"
