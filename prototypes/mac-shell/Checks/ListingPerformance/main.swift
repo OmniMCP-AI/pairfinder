@@ -110,13 +110,17 @@ struct ListingProbe {
         config.promptsUserIfNeeded = false
         config.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
         config.environment = ["HOME": home.path, "CFFIXED_USER_HOME": home.path]
+        let trace = index <= 3 && NativeStartupTrace.enabled
+        if trace { config.environment[NativeStartupTrace.environmentKey] = NativeStartupTrace.path }
         var launch: Result<NSRunningApplication, Error>?
         let started = DispatchTime.now().uptimeNanoseconds
         let launchTask = Task {
             do {
+                if trace { NativeStartupTrace.mark("probe.trial.\(index).request") }
                 let launched = try await workspace.open([fixture], withApplicationAt: app, configuration: config)
                 guard owns(launched) else { throw ProbeFailure("Launch Services returned a different app bundle.") }
                 launch = .success(launched)
+                if trace { NativeStartupTrace.mark("probe.trial.\(index).launch.complete.pid=\(launched.processIdentifier)") }
             } catch { launch = .failure(error) }
         }
         var measuredApp: NSRunningApplication?
@@ -165,10 +169,14 @@ struct ListingProbe {
                     fputs("Trial \(index) owned PID \(measuredApp.processIdentifier)\n", stderr)
                 }
             }
-            if let application, window == nil, let windows: [AXUIElement] = value(application, "AXWindows"),
-               let browser = windows.first {
-                window = browser
-                windowTime = seconds()
+            if let application, window == nil {
+                if trace { NativeStartupTrace.mark("probe.trial.\(index).axWindows.begin") }
+                let windows: [AXUIElement]? = value(application, "AXWindows")
+                if let browser = windows?.first {
+                    window = browser
+                    windowTime = seconds()
+                }
+                if trace { NativeStartupTrace.mark("probe.trial.\(index).axWindows.end.count=\(windows.map(\.count) ?? -1)") }
             }
             if let window, locationField == nil { locationField = leftLocationField(window) }
             let pathMatches = locationField.flatMap { showsFixture($0, fixture: fixture) }
@@ -188,6 +196,7 @@ struct ListingProbe {
                     if firstTime == nil {
                         firstTime = seconds()
                         firstName = name
+                        if trace { NativeStartupTrace.mark("probe.trial.\(index).exactFixture.visibleRow") }
                     }
                     // The exact bundle can expose its window before Launch Services returns its PID.
                     guard case .success = launch else {
@@ -203,6 +212,7 @@ struct ListingProbe {
                             if position > old, name != before {
                                 scrollTime = seconds()
                                 scrollName = name
+                                if trace { NativeStartupTrace.mark("probe.trial.\(index).exactFixture.scroll") }
                             } else if let attempted = scrollAttemptTime, seconds() - attempted > 0.1 {
                                 scrollBeforeName = nil
                                 priorPosition = nil
@@ -243,6 +253,7 @@ struct ListingProbe {
               showsFixture(field, fixture: fixture) == true else {
             throw ProbeFailure("Trial \(index) did not finish in the measured browser at the exact fixture.")
         }
+        if trace { NativeStartupTrace.mark("probe.trial.\(index).exactFixture.confirmed") }
         print(String(format: "%d,%.6f,%.6f,%.6f,%.6f,%@,%@,%@", index, windowTime, firstTime, scrollTime,
                      allTime, firstName, scrollBeforeName, scrollName))
         fflush(stdout)

@@ -1907,14 +1907,26 @@ from a terminal with Accessibility access. The script builds the optimized
 bundle, creates 100,000 empty regular files on local APFS and runs seven new
 processes against that folder. Pass a number to change the trial count. Each
 trial starts with a temporary home and window restoration disabled. The clock
-starts at the background Launch Services folder-open request. The probe checks
-for one accessible browser, finds the first visible filename, moves the native
-scrollbar and confirms a different visible filename. It then waits for the
-native table to expose all 100,000 rows. These are Accessibility observations
-with a 5 ms polling interval. The script removes its processes, temporary
-Launch Services registration, fixture preferences and files when it exits.
-The benchmark bundle uses a unique identifier with Finder Services and URL
-scheme registrations removed.
+starts at the foreground Launch Services folder-open request. The probe
+verifies the launched bundle and process. It waits for the left pane's location
+to resolve to the exact fixture before timing visible rows or moving the native
+scrollbar. It confirms a different visible filename after scrolling and waits
+for all 100,000 rows in the same browser. A trial reports timings only when
+that browser is the sole window and still shows the fixture. These are
+Accessibility observations with a 5 ms polling interval.
+
+The probe attempts to restore the original foreground app if the benchmark
+app still has focus when a trial ends. The script removes its processes,
+temporary Launch Services registration, fixture preferences and files when
+it exits. The benchmark bundle uses a unique identifier with Finder Services
+and URL scheme registrations removed.
+
+The earlier probe accepted a different folder with the same filenames and row
+count in a hosted diagnostic. The exact-fixture check rejected that folder
+before moving the scrollbar. Given a symlink to the fixture, the foreground
+diagnostic verified the resolved folder, scrolling and all 100,000 rows in one
+window. The archived folder-open timings below predate this change.
+[Hosted folder identity diagnostic](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50951906264/job/157293103798)
 
 The stock optimized bundle at `27331bf` ran on hosted macOS 26.7.3 on a
 virtual Apple M1 with three vCPUs, 7 GiB of RAM and local APFS. With a

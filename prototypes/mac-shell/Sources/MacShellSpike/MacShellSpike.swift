@@ -365,7 +365,12 @@ struct MacShellSpike: App {
     @StateObject private var scheduledReviews = ScheduledReviewsModel()
     @StateObject private var browserPreferences = BrowserPreferences()
 
+    init() {
+        NativeStartupTrace.mark("app.init")
+    }
+
     var body: some Scene {
+        let _ = NativeStartupTrace.mark("app.scene.body")
         let schedule = scheduledReviews
         // DesktopFolderOpen handles the request. SwiftUI opens the initial
         // browser on macOS 15 and 26. On macOS 27, opting in opens a duplicate.
@@ -612,6 +617,7 @@ private struct ShellView: View {
     }
 
     var body: some View {
+        let _ = NativeStartupTrace.mark("app.shell.body")
         HSplitView {
             HSplitView {
                 pane("Left", model: left, pane: .left)
@@ -883,6 +889,7 @@ private struct ShellView: View {
             if smbConnectRequest?.pane != .right { right.volumeDidMount(url) }
         }
         .onAppear {
+            NativeStartupTrace.mark("app.shell.appear")
             // Use scene storage and any folder the delegate has already validated before listing.
             restoreTabSession(launchFolder: connectDesktop() ?? launchFolder)
             focus = lastActive.active

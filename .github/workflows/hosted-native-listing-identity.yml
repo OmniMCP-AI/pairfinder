@@ -1,4 +1,4 @@
-name: Measure exact-folder scrolling on macOS 27
+name: Attribute PairFinder first-window startup on hosted macOS 26
 
 on:
   push:
@@ -9,14 +9,49 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  trace:
     if: github.repository == 'OmniMCP-AI/pairfinder'
-    runs-on: xcode-27
-    timeout-minutes: 14
+    runs-on: macos-26
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - run: bash tests/benchmark_hosted_listing_identity.sh
+      - name: Trace three exact 100,000-entry folder launches
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+             ${GITHUB_REPOSITORY:-} == OmniMCP-AI/pairfinder && ${RUNNER_ARCH:-} == ARM64 &&
+             ${GITHUB_REF:-} == refs/heads/codex/pf10-native-listing-identity-diagnostic &&
+             $(sysctl -n hw.model) == VirtualMac* && $(sw_vers -productVersion) == 26.* ]]
+          stage="$(mktemp -d /private/tmp/pairfinder-phase-trace-wrapper.XXXXXX)"
+          cleanup() {
+            local result=$?
+            trap - EXIT INT TERM
+            find "$stage" -depth -delete
+            [[ ! -e "$stage" && ! -L "$stage" ]] || exit 1
+            printf 'Verified cleanup of trace receipt files at %s\n' "$stage"
+            exit "$result"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          mkdir "$stage/tmp"
+          export TMPDIR="$stage/tmp/" CLANG_MODULE_CACHE_PATH="$stage/clang-cache"
+          export SWIFTPM_MODULECACHE_OVERRIDE="$stage/swift-manifest-cache"
+          sw_vers
+          xcodebuild -version
+          sysctl hw.model hw.memsize hw.ncpu
+          if ! PAIRFINDER_TRACE_NATIVE_STARTUP=1 bash tests/benchmark_native_listing.sh 3 > "$stage/timings" 2> "$stage/trace"; then
+            tail -n 160 "$stage/trace"
+            cat "$stage/timings"
+            exit 1
+          fi
+          cat "$stage/timings"
+          grep -E '^[0-9]+ [0-9]+ (app|probe)\.' "$stage/trace"
+          [[ $(grep -c 'exactFixture.confirmed$' "$stage/trace") == 3 ]]
+          [[ -z $(find /private/tmp -maxdepth 1 -type d -name 'pairfinder-native-listing.*' -print) ]]
+          printf 'Verified three exact-folder timing receipts and no benchmark work directories.\n'
