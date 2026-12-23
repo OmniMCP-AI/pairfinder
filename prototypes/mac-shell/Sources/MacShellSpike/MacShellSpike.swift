@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import PaneNavigation
-import QuickLookUI
+import QuickLookPreview
 import UniformTypeIdentifiers
 
 typealias Item = ListingRow
@@ -1650,33 +1650,33 @@ private struct PreviewPane: View {
 }
 
 struct QuickLookView: NSViewRepresentable {
+    enum Style { case normal, compact }
+
     let url: URL
-    var style: QLPreviewViewStyle = .normal
+    var style: Style = .normal
 
     final class Coordinator {
-        var isClosed = false
+        var isPreviewOpen = false
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSView(context: Context) -> QLPreviewView {
-        let view = QLPreviewView(frame: .zero, style: style)!
-        // Let dismantleNSView close Quick Look after SwiftUI finishes with the view.
-        view.shouldCloseWithWindow = false
-        if style == .compact { view.autostarts = false }
+    func makeNSView(context: Context) -> NSView {
+        guard let view = PFMakeQuickLookPreview(style == .compact) else {
+            return NSTextField(labelWithString: "Quick Look is unavailable.")
+        }
+        context.coordinator.isPreviewOpen = true
         return view
     }
-    func updateNSView(_ view: QLPreviewView, context: Context) {
-        guard !context.coordinator.isClosed else { return }
-        if (view.previewItem as? NSURL) != url as NSURL {
-            view.previewItem = url as NSURL
-        }
+    func updateNSView(_ view: NSView, context: Context) {
+        guard context.coordinator.isPreviewOpen else { return }
+        PFUpdateQuickLookPreview(view, url)
     }
 
-    static func dismantleNSView(_ view: QLPreviewView, coordinator: Coordinator) {
-        guard !coordinator.isClosed else { return }
-        coordinator.isClosed = true
-        view.close()
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        guard coordinator.isPreviewOpen else { return }
+        coordinator.isPreviewOpen = false
+        PFCloseQuickLookPreview(view)
     }
 }
 
