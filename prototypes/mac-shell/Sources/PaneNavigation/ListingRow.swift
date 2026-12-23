@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct ListingRow: Identifiable, Hashable, Sendable {
@@ -23,23 +24,34 @@ struct ListingDecoder {
 
     mutating func consume(_ chunk: Data) -> [ListingRow] {
         partialRecord.append(chunk)
-        guard let end = partialRecord.lastIndex(of: 0) else { return [] }
-        let records = partialRecord.prefix(upTo: end).split(separator: 0, omittingEmptySubsequences: false)
-        let rows: [ListingRow] = records.compactMap { record in
-            guard record.count > 1, let marker = record.first, let kind = ListingRow.Kind(rawValue: marker) else {
-                malformed = true
-                return nil
+        var consumed = 0
+        var hadMalformedRecord = false
+        let rows = partialRecord.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> [ListingRow] in
+            guard let base = bytes.baseAddress else { return [] }
+            var rows: [ListingRow] = []
+            while consumed < bytes.count,
+                  let delimiter = memchr(base.advanced(by: consumed), 0, bytes.count - consumed) {
+                let start = consumed
+                let end = base.distance(to: UnsafeRawPointer(delimiter))
+                consumed = end + 1
+                guard end > start + 1, let kind = ListingRow.Kind(rawValue: bytes[start]) else {
+                    hadMalformedRecord = true
+                    continue
+                }
+                let pathStart = start + 1
+                let pathBytes = bytes[pathStart..<end]
+                let path = Data(pathBytes)
+                let nameStart = pathBytes.lastIndex(of: 47).map { $0 + 1 } ?? pathStart
+                let nameBytes = nameStart == pathStart ? path : Data(bytes[nameStart..<end])
+                let name = String(data: nameBytes, encoding: .utf8)
+                    ?? "[non-UTF-8 name: \(nameBytes.map { String(format: "%02x", $0) }.joined())]"
+                rows.append(ListingRow(id: path.base64EncodedString(), path: path, kind: kind,
+                                       name: name, rawName: nameBytes))
             }
-            let path = Data(record.dropFirst())
-            let nameBytes = path.lastIndex(of: 47).map { separator in
-                Data(path[path.index(after: separator)...])
-            } ?? path
-            let name = String(data: nameBytes, encoding: .utf8)
-                ?? "[non-UTF-8 name: \(nameBytes.map { String(format: "%02x", $0) }.joined())]"
-            return ListingRow(id: path.base64EncodedString(), path: path, kind: kind,
-                              name: name, rawName: nameBytes)
+            return rows
         }
-        partialRecord.removeSubrange(...end)
+        partialRecord.removeFirst(consumed)
+        malformed = malformed || hadMalformedRecord
         return rows
     }
 }

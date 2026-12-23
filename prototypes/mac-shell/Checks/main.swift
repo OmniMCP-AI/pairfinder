@@ -19,7 +19,7 @@ func runChecks() throws {
     defer { try? FileManager.default.removeItem(at: directory) }
     let pidPath = directory.appendingPathComponent("pid")
     let script = directory.appendingPathComponent("slow")
-    try "#!/bin/sh\necho $$ > '\(pidPath.path)'\nexec /bin/sleep 30\n".write(to: script, atomically: true, encoding: .utf8)
+    try "#!/bin/sh\nexec >/dev/null 2>&1\necho $$ > '\(pidPath.path)'\nexec /bin/sleep 30\n".write(to: script, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
     let first = ListingWorker()
     let second = ListingWorker()
@@ -149,7 +149,7 @@ func runChecks() throws {
     }
     let secondDeadline = Date().addingTimeInterval(5)
     while !replacement && Date() < secondDeadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
-    try check(waiting && replacement && !obsolete, "replacement did not supersede slow request")
+    try check(waiting && replacement && !obsolete, "replacement did not supersede the child after both output pipes reached EOF")
     try check(kill(pid, 0) == -1 && errno == ESRCH, "superseded process not reaped")
 
     let verbose = directory.appendingPathComponent("verbose")

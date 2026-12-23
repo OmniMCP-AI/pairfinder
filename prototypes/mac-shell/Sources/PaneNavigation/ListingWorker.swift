@@ -195,6 +195,12 @@ public final class ListingWorker {
                 excessOutput = true
                 break
             }
+            if !exited && !descriptors.contains(where: { $0.fd >= 0 }) {
+                // Both pipes reached EOF. Wait for exit without reaping so cancellation
+                // can still signal the child until the locked waitpid clears active.
+                var child = siginfo_t()
+                if waitid(P_PID, id_t(pid), &child, WEXITED | WNOWAIT) == 0 || errno == EINTR { continue }
+            }
             let ready = poll(&descriptors, nfds_t(descriptors.count), exited ? 0 : 100)
             if ready > 0 {
                 for index in descriptors.indices where descriptors[index].fd >= 0 && descriptors[index].revents != 0 {
