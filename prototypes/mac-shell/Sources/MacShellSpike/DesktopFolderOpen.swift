@@ -137,8 +137,7 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let isDefault = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool
-        FolderLaunchTrace.record("didFinish defaultLaunch=\(String(describing: isDefault))")
+        FolderLaunchTrace.record("didFinish")
         launchFinished = true
         NSApp.servicesProvider = self
     }

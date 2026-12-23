@@ -11,8 +11,8 @@ permissions:
 jobs:
   verify:
     if: github.repository == 'OmniMCP-AI/pairfinder'
-    runs-on: macos-latest
-    timeout-minutes: 14
+    runs-on: macos-26
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
         with:
