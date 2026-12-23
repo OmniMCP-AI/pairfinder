@@ -19,12 +19,15 @@ struct FileNameBatch: Identifiable {
     let id = UUID()
     let kind: FileAction.Kind
     let destination: Data
+    private let smbApprovals: [SMBFileOperationApproval]
     private let caseInsensitiveNames: Bool
     var rows: [Row]
 
-    init(kind: FileAction.Kind, destination: Data, files: [FinderTransfer.File] = []) {
+    init(kind: FileAction.Kind, destination: Data, files: [FinderTransfer.File] = [],
+         smbApprovals: [SMBFileOperationApproval] = []) {
         self.kind = kind
         self.destination = destination
+        self.smbApprovals = smbApprovals
         caseInsensitiveNames = kind == .rename && FinderTransfer.usesCaseInsensitiveNames(at: destination)
         rows = kind == .rename ? files.map { Row(file: $0) } : [Row(), Row()]
     }
@@ -68,7 +71,7 @@ struct FileNameBatch: Identifiable {
         guard validationError == nil else { return [] }
         return rows.filter(\.hasChange).map {
             FileAction(kind: kind, source: $0.file?.path, destinationFolder: destination,
-                       initialName: $0.name, sourceIdentity: $0.sourceIdentity)
+                       initialName: $0.name, sourceIdentity: $0.sourceIdentity, smbApprovals: smbApprovals)
         }
     }
 }

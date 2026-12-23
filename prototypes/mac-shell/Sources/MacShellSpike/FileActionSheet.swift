@@ -2,6 +2,29 @@ import Foundation
 import PaneNavigation
 import SwiftUI
 
+final class SMBFileOperationApproval {
+    struct MountChanged: LocalizedError {
+        var errorDescription: String? {
+            "The SMB share disconnected or changed. Reconnect and open a new file operation."
+        }
+    }
+
+    private let lock = NSLock()
+    private var matchesMount: (() -> Bool)?
+
+    init(matchesMount: @escaping () -> Bool) {
+        self.matchesMount = matchesMount
+    }
+
+    func invalidate() {
+        lock.withLock { matchesMount = nil }
+    }
+
+    func validate() throws {
+        guard lock.withLock({ matchesMount?() == true }) else { throw MountChanged() }
+    }
+}
+
 struct FileAction: Identifiable {
     enum Kind: String {
         case create, copy, move, rename
@@ -31,19 +54,22 @@ struct FileAction: Identifiable {
     var sourceIdentity: FinderTransfer.FileIdentity? = nil
     var sourceHost: String? = nil
     var copyReview: String? = nil
+    var smbApprovals: [SMBFileOperationApproval] = []
 
     static func reviewCopy(
         source: Data, destinationFolder: Data, initialName: Data, sourceHost: String?,
+        smbApprovals: [SMBFileOperationApproval] = [],
         journal: URL? = nil, on worker: ListingWorker,
         completion: @escaping (Result<FileAction, Error>) -> Void
     ) {
         do {
             try FileOperations.submit(worker: worker, arguments: [Data("review-copy".utf8), source, destinationFolder],
-                                      withHistory: false, journal: journal) { result in
+                                      withHistory: false, journal: journal, smbApprovals: smbApprovals) { result in
                 completion(Result {
                     let review = try JSONDecoder().decode(String.self, from: result.get())
                     return FileAction(kind: .copy, source: source, destinationFolder: destinationFolder,
-                                      initialName: initialName, sourceHost: sourceHost, copyReview: review)
+                                      initialName: initialName, sourceHost: sourceHost, copyReview: review,
+                                      smbApprovals: smbApprovals)
                 })
             }
         } catch {
@@ -88,7 +114,8 @@ struct FileAction: Identifiable {
                     { stream.consume($0, onProgress: handler) }
                 }
                 try FileOperations.submit(worker: worker, arguments: arguments, withHistory: recordUndo,
-                                          journal: journal, batch: batch, input: cancelInput, onData: onData) { result in
+                                          journal: journal, batch: batch, input: cancelInput,
+                                          smbApprovals: smbApprovals, onData: onData) { result in
                     completion(Result {
                         let data = try result.get()
                         return try JSONDecoder().decode(FileActionResult.self, from: progress == nil ? data : stream.outcome)
@@ -114,6 +141,7 @@ enum FileOperations {
     static func submit(
         worker: ListingWorker, arguments: [Data], withHistory: Bool = true, journal: URL? = nil,
         batch: (id: UUID, step: Int)? = nil, input: Pipe? = nil,
+        smbApprovals: [SMBFileOperationApproval] = [],
         onData: ((Data) -> Void)? = nil,
         completion: @escaping (Result<Data, Error>) -> Void
     ) throws {
@@ -128,8 +156,11 @@ enum FileOperations {
         if withHistory, let batch {
             prefix += ["--batch", batch.id.uuidString, String(batch.step)]
         }
+        let beforeLaunch: (() throws -> Void)? = smbApprovals.isEmpty ? nil : {
+            for approval in smbApprovals { try approval.validate() }
+        }
         worker.submit(executable: executable, arguments: prefix.map { Data($0.utf8) } + arguments,
-                      input: input, onData: onData, completion: completion)
+                      input: input, beforeLaunch: beforeLaunch, onData: onData, completion: completion)
     }
 
     static func journalURL() throws -> URL {
@@ -311,7 +342,7 @@ struct FileActionSheet: View {
         do {
             try FileOperations.submit(worker: worker, arguments: [
                 Data("review-replace".utf8), recoveryRoot, source, action.destination(named: leaf),
-            ]) { result in
+            ], smbApprovals: action.smbApprovals) { result in
                 running = false
                 do {
                     replacementReview = try JSONDecoder().decode(ReplacementReview.self, from: result.get())
@@ -330,7 +361,7 @@ struct FileActionSheet: View {
         running = true
         message = nil
         do {
-            try FileOperations.submit(worker: worker, arguments: preview.arguments) { result in
+            try FileOperations.submit(worker: worker, arguments: preview.arguments, smbApprovals: action.smbApprovals) { result in
                 finish(Result { try JSONDecoder().decode(FileActionResult.self, from: result.get()) })
             }
         } catch {

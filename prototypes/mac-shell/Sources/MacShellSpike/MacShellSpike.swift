@@ -73,6 +73,7 @@ final class PaneModel: ObservableObject {
     private var unmountedVolumes: [MountedVolumePath: String] = [:]
     @Published private var smbConnection: SMBPaneConnection?
     private var smbMountSource: CachedMounts.Source?
+    private var smbOperationApproval: SMBFileOperationApproval?
 
     var navigation: PaneNavigation { tabState.navigation }
     var filenameFilter: String {
@@ -102,6 +103,13 @@ final class PaneModel: ObservableObject {
         return smbConnection.address
     }
 
+    func fileOperationEndpoint() throws -> (path: Data, approval: SMBFileOperationApproval?) {
+        let path = navigation.rawPath
+        guard smbConnection?.contains(path) == true else { return (path, nil) }
+        guard let smbOperationApproval else { throw SMBFileOperationApproval.MountChanged() }
+        return (path, smbOperationApproval)
+    }
+
     func listedDirectoryURL(for path: Data) -> URL? {
         guard !loading, listingError == nil, path == navigation.rawPath,
               path.first == 47, !path.contains(0) else { return nil }
@@ -124,12 +132,21 @@ final class PaneModel: ObservableObject {
     func openSMBMount(_ path: String, address: SMBShareAddress) {
         unmountedVolumes.removeValue(forKey: MountedVolumePath(path))
         smbMountSource = mountSource(path)
+        updateSMBOperationApproval(at: path, source: smbMountSource)
         smbConnection = SMBPaneConnection(address: address, mountPath: path)
         open(path)
     }
+    private func updateSMBOperationApproval(at path: String, source: CachedMounts.Source?) {
+        smbOperationApproval?.invalidate()
+        smbOperationApproval = source.map { expected in
+            SMBFileOperationApproval { [mountSource] in mountSource(path) == expected }
+        }
+    }
+
     func volumeDidUnmount(_ url: URL) {
         let volume = MountedVolumePath(url.path)
         if let smbConnection, smbConnection.matchesMount(at: url.path) {
+            updateSMBOperationApproval(at: url.path, source: nil)
             unmountedVolumes[volume] = "The SMB share on \(smbConnection.address.host) was unmounted."
         } else {
             unmountedVolumes[volume] = "The volume \(url.lastPathComponent) was unmounted."
@@ -139,9 +156,13 @@ final class PaneModel: ObservableObject {
     func volumeDidMount(_ url: URL) {
         let volume = MountedVolumePath(url.path)
         guard unmountedVolumes[volume] != nil else { return }
-        if let connection = smbConnection, connection.matchesMount(at: url.path),
-           smbMountSource == nil || mountSource(url.path) != smbMountSource {
-            unmountedVolumes[volume] = "PairFinder could not verify the SMB share at this path. Reconnect to \(connection.address.host) or open the volume from its parent folder."
+        if let connection = smbConnection, connection.matchesMount(at: url.path) {
+            if let smbMountSource, mountSource(url.path) == smbMountSource {
+                updateSMBOperationApproval(at: url.path, source: smbMountSource)
+                unmountedVolumes.removeValue(forKey: volume)
+            } else {
+                unmountedVolumes[volume] = "PairFinder could not verify the SMB share at this path. Reconnect to \(connection.address.host) or open the volume from its parent folder."
+            }
         } else {
             unmountedVolumes.removeValue(forKey: volume)
         }
@@ -180,6 +201,7 @@ final class PaneModel: ObservableObject {
                     self.smbConnection = nil
                     smbMountSource = nil
                 }
+                updateSMBOperationApproval(at: path, source: smbMountSource)
             }
             open(rawPath: item.path)
         } else {
@@ -1049,24 +1071,22 @@ private struct ShellView: View {
 
     private func newFileMenu() -> [BrowserToolbar.MenuEntry] {
         [
-            .button("New File…") {
-                fileAction = FileAction(kind: .create, source: nil,
-                                        destinationFolder: activeModel.navigation.rawPath,
-                                        initialName: Data("Untitled".utf8))
-            },
-            .button("New Folder…") {
-                fileAction = FileAction(kind: .createFolder, source: nil,
-                                        destinationFolder: activeModel.navigation.rawPath,
-                                        initialName: Data("Untitled Folder".utf8))
-            },
+            .button("New File…") { reviewNewItem(.create, name: "Untitled") },
+            .button("New Folder…") { reviewNewItem(.createFolder, name: "Untitled Folder") },
             .separator,
-            .button("New Files…") {
-                fileNameBatch = FileNameBatch(kind: .create, destination: activeModel.navigation.rawPath)
-            },
-            .button("New Folders…") {
-                fileNameBatch = FileNameBatch(kind: .createFolder, destination: activeModel.navigation.rawPath)
-            }
+            .button("New Files…") { reviewNewItem(.create) },
+            .button("New Folders…") { reviewNewItem(.createFolder) }
         ]
+    }
+
+    private func reviewNewItem(_ kind: FileAction.Kind, name: String? = nil) {
+        guard let target = fileOperationTarget(activeModel) else { return }
+        if let name {
+            fileAction = FileAction(kind: kind, source: nil, destinationFolder: target.path,
+                                    initialName: Data(name.utf8), smbApprovals: target.approvals)
+        } else {
+            fileNameBatch = FileNameBatch(kind: kind, destination: target.path, smbApprovals: target.approvals)
+        }
     }
 
     private func springCleaningMenu() -> [BrowserToolbar.MenuEntry] {
@@ -1187,6 +1207,12 @@ private struct ShellView: View {
         read: (@escaping ([URL]) -> Void) -> Void
     ) -> Bool {
         guard window?.attachedSheet == nil, fileTransfer == nil, incomingTransfer == nil else { return false }
+        // A single folder drop can navigate away even when this mount is unavailable.
+        let endpoint = try? model.fileOperationEndpoint()
+        if endpoint == nil && mode != .openSingleFolder {
+            model.error = SMBFileOperationApproval.MountChanged().localizedDescription
+            return false
+        }
         let token = UUID()
         incomingTransfer = token
         let destination = model.navigation.rawPath
@@ -1208,8 +1234,13 @@ private struct ShellView: View {
                         focus = target
                         model.open(rawPath: path)
                     case .success(.files(let files)):
+                        guard let endpoint else {
+                            model.error = SMBFileOperationApproval.MountChanged().localizedDescription
+                            return
+                        }
                         let kind: FileTransfer.Kind = mode == .move ? .move : .copy
-                        fileTransfer = FileTransfer(files: files, destination: destination, kind: kind)
+                        fileTransfer = FileTransfer(files: files, destination: endpoint.path, kind: kind,
+                                                    smbApprovals: [endpoint.approval].compactMap { $0 })
                     case .failure(let error):
                         model.error = error.localizedDescription
                     }
@@ -1451,7 +1482,7 @@ private struct ShellView: View {
         if selected.count > 1 {
             menu.addAction("Rename \(selected.count) Items…") { renameItems(selected, in: model) }
             menu.addAction("Copy \(selected.count) Items to Other Pane…") {
-                copyToPane(selected, destination: destination)
+                copyToPane(selected, from: model, to: receivingPane)
             }
             menu.addAction("Move \(selected.count) Items to Other Pane…", enabled: model.navigation.rawPath != destination) {
                 reviewMove(selected, from: model, to: receivingPane, kind: .move)
@@ -1463,7 +1494,7 @@ private struct ShellView: View {
         }
         menu.addAction("Copy to Other Pane…") {
             if item.directory {
-                copyToPane(selected, destination: destination)
+                copyToPane(selected, from: model, to: receivingPane)
             } else {
                 reviewCopy(item, from: model, to: receivingPane)
             }
@@ -1486,7 +1517,9 @@ private struct ShellView: View {
         let files = items.map { FinderTransfer.File(path: $0.path, name: $0.rawName) }
         switch destination {
         case .local(let path, _):
-            fileTransfer = FileTransfer(files: files, destination: path, reviewDirection: "Local filesystem → Local filesystem")
+            guard let source = fileOperationTarget(model) else { return }
+            fileTransfer = FileTransfer(files: files, destination: path, reviewDirection: "Local filesystem → Local filesystem",
+                                        smbApprovals: source.approvals)
         case .ssh(let target):
             guard !items.contains(where: \.directory) else { return }
             sshSendRequest = SSHSendRequest(destination: target, files: files, localFolder: model.navigation.rawPath)
@@ -1497,12 +1530,25 @@ private struct ShellView: View {
         }
     }
 
+    private func fileOperationTarget(_ target: PaneModel, from source: PaneModel? = nil)
+        -> (path: Data, approvals: [SMBFileOperationApproval])? {
+        do {
+            let targetEndpoint = try target.fileOperationEndpoint()
+            let sourceApproval = source === target ? nil : try source?.fileOperationEndpoint().approval
+            return (targetEndpoint.path, [targetEndpoint.approval, sourceApproval].compactMap { $0 })
+        } catch {
+            (source ?? target).error = error.localizedDescription
+            return nil
+        }
+    }
+
     private func renameItems(_ items: [Item], in model: PaneModel) {
+        guard let target = fileOperationTarget(model) else { return }
         let generation = model.generation
-        let destination = model.navigation.rawPath
         let files = items.map { FinderTransfer.File(path: $0.path, name: $0.rawName) }
         DispatchQueue.global(qos: .userInitiated).async {
-            let request = FileNameBatch(kind: .rename, destination: destination, files: files)
+            let request = FileNameBatch(kind: .rename, destination: target.path, files: files,
+                                        smbApprovals: target.approvals)
             DispatchQueue.main.async {
                 guard model.generation == generation, window?.attachedSheet == nil, fileNameBatch == nil else { return }
                 guard request.hasMovableSources else {
@@ -1514,16 +1560,18 @@ private struct ShellView: View {
         }
     }
 
-    private func copyToPane(_ items: [Item], destination: Data) {
+    private func copyToPane(_ items: [Item], from source: PaneModel, to target: PaneModel) {
+        guard let endpoint = fileOperationTarget(target, from: source) else { return }
         let files = items.map { FinderTransfer.File(path: $0.path, name: $0.rawName) }
-        fileTransfer = FileTransfer(files: files, destination: destination)
+        fileTransfer = FileTransfer(files: files, destination: endpoint.path, smbApprovals: endpoint.approvals)
     }
 
     private func reviewCopy(_ item: Item, from source: PaneModel, to target: PaneModel) {
+        guard let endpoint = fileOperationTarget(target, from: source) else { return }
         let sourceGeneration = source.generation
         let targetGeneration = target.generation
-        FileAction.reviewCopy(source: item.path, destinationFolder: target.navigation.rawPath,
-                              initialName: item.rawName, sourceHost: source.smbShare?.host, on: copyReviewWorker) { result in
+        FileAction.reviewCopy(source: item.path, destinationFolder: endpoint.path, initialName: item.rawName,
+                              sourceHost: source.smbShare?.host, smbApprovals: endpoint.approvals, on: copyReviewWorker) { result in
             guard source.generation == sourceGeneration, target.generation == targetGeneration,
                   window?.attachedSheet == nil, fileAction == nil, fileTransfer == nil, incomingTransfer == nil else { return }
             switch result {
@@ -1534,9 +1582,9 @@ private struct ShellView: View {
     }
 
     private func reviewMove(_ items: [Item], from source: PaneModel, to target: PaneModel, kind: FileAction.Kind) {
+        guard let endpoint = fileOperationTarget(target, from: source) else { return }
         let sourceGeneration = source.generation
         let targetGeneration = target.generation
-        let destination = target.navigation.rawPath
         let files = items.map { FinderTransfer.File(path: $0.path, name: $0.rawName) }
         Task {
             let review = await Task.detached(priority: .userInitiated) {
@@ -1547,10 +1595,12 @@ private struct ShellView: View {
             switch review {
             case .success(let reviewed):
                 if let file = reviewed.first, reviewed.count == 1 {
-                    fileAction = FileAction(kind: kind, source: file.path, destinationFolder: destination,
-                                            initialName: file.name, sourceIdentity: file.moveIdentity)
+                    fileAction = FileAction(kind: kind, source: file.path, destinationFolder: endpoint.path,
+                                            initialName: file.name, sourceIdentity: file.moveIdentity,
+                                            smbApprovals: endpoint.approvals)
                 } else if !reviewed.isEmpty {
-                    fileTransfer = FileTransfer(files: reviewed, destination: destination, kind: .move)
+                    fileTransfer = FileTransfer(files: reviewed, destination: endpoint.path, kind: .move,
+                                                smbApprovals: endpoint.approvals)
                 }
             case .failure(let error):
                 source.error = error.localizedDescription

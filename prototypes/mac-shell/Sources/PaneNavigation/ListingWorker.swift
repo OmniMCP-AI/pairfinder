@@ -3,7 +3,8 @@ import Darwin
 
 public final class ListingWorker {
     private typealias PrepareData = (Data) -> (() -> Void)?
-    private typealias Request = (Int, String, [Data], () -> Void, prepareData: PrepareData?, (Result<Data, Error>) -> Void, Pipe?, inheritEnvironment: Bool)
+    private typealias Request = (Int, String, [Data], () -> Void, prepareData: PrepareData?, (Result<Data, Error>) -> Void,
+                                 Pipe?, inheritEnvironment: Bool, beforeLaunch: (() throws -> Void)?)
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "pairfinder.listing", qos: .userInitiated)
     private var pending: Request?
@@ -24,12 +25,15 @@ public final class ListingWorker {
     }
 
     @discardableResult
-    public func submit(executable: String, arguments: [Data], input: Pipe? = nil, inheritEnvironment: Bool = true, onStart: @escaping () -> Void = {}, onData: ((Data) -> Void)? = nil, completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
+    public func submit(executable: String, arguments: [Data], input: Pipe? = nil, inheritEnvironment: Bool = true,
+                       beforeLaunch: (() throws -> Void)? = nil, onStart: @escaping () -> Void = {},
+                       onData: ((Data) -> Void)? = nil,
+                       completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
         let prepareData: PrepareData? = onData.map { callback in
             { chunk in { callback(chunk) } }
         }
         return enqueue(executable: executable, arguments: arguments, input: input, inheritEnvironment: inheritEnvironment,
-                       onStart: onStart, prepareData: prepareData, completion: completion)
+                       beforeLaunch: beforeLaunch, onStart: onStart, prepareData: prepareData, completion: completion)
     }
 
     @discardableResult
@@ -54,11 +58,12 @@ public final class ListingWorker {
     }
 
     private func enqueue(executable: String, arguments: [Data], input: Pipe?, inheritEnvironment: Bool,
+                         beforeLaunch: (() throws -> Void)? = nil,
                          onStart: @escaping () -> Void, prepareData: PrepareData?,
                          completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
         lock.lock()
         generation += 1
-        pending = (generation, executable, arguments, onStart, prepareData, completion, input, inheritEnvironment)
+        pending = (generation, executable, arguments, onStart, prepareData, completion, input, inheritEnvironment, beforeLaunch)
         let waiting = running
         if !running {
             running = true
@@ -96,6 +101,7 @@ public final class ListingWorker {
 
     private func execute(_ request: Request) throws -> Data {
         guard !request.2.contains(where: { $0.contains(0) }) else { throw posixError(EINVAL) }
+        try request.beforeLaunch?()
         var out: [Int32] = [0, 0]
         var err: [Int32] = [0, 0]
         guard pipe(&out) == 0 else { throw posixError(errno) }

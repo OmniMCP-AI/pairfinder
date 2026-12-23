@@ -9,18 +9,22 @@ struct FileTransfer: Identifiable {
     let destination: Data
     let kind: Kind
     let reviewDirection: String?
+    let smbApprovals: [SMBFileOperationApproval]
 
-    init(files: [FinderTransfer.File], destination: Data, kind: Kind = .copy, reviewDirection: String? = nil) {
+    init(files: [FinderTransfer.File], destination: Data, kind: Kind = .copy, reviewDirection: String? = nil,
+         smbApprovals: [SMBFileOperationApproval] = []) {
         self.files = files
         self.destination = destination
         self.kind = kind
         self.reviewDirection = reviewDirection
+        self.smbApprovals = smbApprovals
     }
 
     var actions: [FileAction] {
         files.map {
             FileAction(kind: kind == .copy ? .copy : .move, source: $0.path,
-                       destinationFolder: destination, initialName: $0.name, sourceIdentity: $0.moveIdentity)
+                       destinationFolder: destination, initialName: $0.name, sourceIdentity: $0.moveIdentity,
+                       smbApprovals: smbApprovals)
         }
     }
 }

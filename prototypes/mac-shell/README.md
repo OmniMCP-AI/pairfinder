@@ -1496,6 +1496,10 @@ the pane is showing it. For the SMB connection it remembers, automatic
 relisting requires the cached mount source to match. If another volume uses
 that path, Retry keeps the disconnected folder unavailable. Reconnect to the
 original share or select the mounted volume explicitly in **Volumes**.
+If a remembered SMB share disconnects while a pane file operation is awaiting
+approval, reopen the operation after reconnecting. PairFinder checks the
+remembered SMB mounts of the participating panes before launching each helper step.
+An operation already running can still be delayed by an unresponsive share.
 If a network listing stops responding, choose
 **Choose Network Folder…** and confirm the folder shown in the macOS picker to
 grant access and retry the same pane. Choose **Reconnect…** next to the host to
