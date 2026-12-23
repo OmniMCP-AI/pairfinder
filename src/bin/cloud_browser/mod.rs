@@ -569,11 +569,37 @@ impl Bridge {
                 "1",
                 "--rc=false",
                 "--log-file=",
-            ])
-            // Inherited file lists must not broaden the exact file selected for cat.
-            .env_remove("RCLONE_FILES_FROM")
-            .env_remove("RCLONE_FILES_FROM_RAW")
-            .env_remove("RCLONE_FILES_FROM0");
+            ]);
+        // PairFinder owns the listing and exact-file selection. Shell filters can
+        // silently hide entries or change the filename selection provided on stdin.
+        for key in [
+            "RCLONE_DIRS_ONLY",
+            "RCLONE_EXCLUDE",
+            "RCLONE_EXCLUDE_FROM",
+            "RCLONE_EXCLUDE_IF_PRESENT",
+            "RCLONE_FILES_FROM",
+            "RCLONE_FILES_FROM0",
+            "RCLONE_FILES_FROM_RAW",
+            "RCLONE_FILES_ONLY",
+            "RCLONE_FILTER",
+            "RCLONE_FILTER_FROM",
+            "RCLONE_HASH_FILTER",
+            "RCLONE_IGNORE_CASE",
+            "RCLONE_INCLUDE",
+            "RCLONE_INCLUDE_FROM",
+            "RCLONE_MAX_AGE",
+            "RCLONE_MAX_SIZE",
+            "RCLONE_METADATA_EXCLUDE",
+            "RCLONE_METADATA_EXCLUDE_FROM",
+            "RCLONE_METADATA_FILTER",
+            "RCLONE_METADATA_FILTER_FROM",
+            "RCLONE_METADATA_INCLUDE",
+            "RCLONE_METADATA_INCLUDE_FROM",
+            "RCLONE_MIN_AGE",
+            "RCLONE_MIN_SIZE",
+        ] {
+            command.env_remove(key);
+        }
         // rclone applies backend-wide environment options before the selected
         // remote's config. Keep credentials and the Drive view scoped to that remote.
         for (key, _) in env::vars_os() {

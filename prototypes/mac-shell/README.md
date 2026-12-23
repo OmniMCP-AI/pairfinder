@@ -1331,6 +1331,9 @@ folder one level at a time and never synchronizes a drive.
 Set credentials and folder scope on each named remote. PairFinder ignores
 Drive-wide `RCLONE_DRIVE_*` environment defaults so they cannot reroute the
 selected account or widen its configured folder.
+PairFinder also ignores shell-wide rclone listing and file selection filters.
+The browser lists the selected folder and reads only the reviewed file for
+preview or download. The remote's configured scope and permissions still apply.
 
 Pick a remote, optionally enter a relative folder path, and choose **Browse**.
 The folder header identifies the configured location, such as My Drive or a

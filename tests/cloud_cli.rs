@@ -28,6 +28,25 @@ if [ "${RCLONE_DRIVE_TOKEN:-}" = team-override ]; then
         ;;
     esac
 fi
+if [ "${MOCK_MODE:-}" = inherited-filters ]; then
+    [ "${RCLONE_CONFIG:-}" = /fixture/rclone.conf ] &&
+        [ "${RCLONE_CONFIG_TEAM_WORK_TYPE:-}" = drive ] &&
+        [ "${RCLONE_CA_CERT:-}" = /fixture/ca.pem ] &&
+        [ "${HTTPS_PROXY:-}" = http://127.0.0.1:9 ] || exit 3
+    case "$1:$2" in
+    lsjson:'Team Work:Reports')
+        if [ -n "${RCLONE_EXCLUDE:-}${RCLONE_MIN_AGE:-}${RCLONE_METADATA_FILTER:-}${RCLONE_DIRS_ONLY:-}" ]; then
+            printf '%s' '[]'
+            exit 0
+        fi
+        ;;
+    cat:'Team Work:Reports')
+        if [ -n "${RCLONE_FILTER_FROM:-}${RCLONE_EXCLUDE_IF_PRESENT:-}${RCLONE_MAX_SIZE:-}" ]; then
+            exit 0
+        fi
+        ;;
+    esac
+fi
 case "$1:$2" in
 listremotes:--json)
     if [ "${RCLONE_CONFIG_EPHEMERAL_TYPE:-}" = drive ]; then
@@ -258,6 +277,57 @@ fn drive_wide_credentials_cannot_route_personal_requests_to_the_team_account() {
     let delivered = destination.canonicalize().unwrap().join("Status.txt");
     assert_eq!(download["downloaded"], delivered.to_str().unwrap());
     assert_eq!(fs::read(delivered).unwrap(), b"hello");
+}
+
+#[test]
+fn shell_filters_do_not_hide_drive_entries_or_change_a_reviewed_transfer() {
+    let fixture = Fixture::new();
+    let request = |args: &[&str]| {
+        let output = fixture
+            .command(args, "inherited-filters")
+            .envs([
+                ("RCLONE_CONFIG", "/fixture/rclone.conf"),
+                ("RCLONE_CONFIG_TEAM_WORK_TYPE", "drive"),
+                ("RCLONE_CA_CERT", "/fixture/ca.pem"),
+                ("HTTPS_PROXY", "http://127.0.0.1:9"),
+                ("RCLONE_EXCLUDE", "Status.txt"),
+                ("RCLONE_MIN_AGE", "1d"),
+                ("RCLONE_METADATA_FILTER", "- *"),
+                ("RCLONE_DIRS_ONLY", "true"),
+                ("RCLONE_FILTER_FROM", "/fixture/other-filters.txt"),
+                ("RCLONE_EXCLUDE_IF_PRESENT", ".ignore"),
+                ("RCLONE_MAX_SIZE", "1B"),
+            ])
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+
+    let listing = request(&["list", "Team Work", "Reports"]);
+    assert_eq!(listing["entries"][0]["name"], "Status.txt", "{listing}");
+    let preview = request(&[
+        "preview",
+        "Team Work",
+        "Reports",
+        "Status.txt",
+        "team",
+        DIGEST,
+    ]);
+    assert_eq!(preview["preview"], "hello", "{preview}");
+
+    let destination = fixture.0.path().join("destination");
+    fs::create_dir(&destination).unwrap();
+    let download = request(&[
+        "download",
+        "Team Work",
+        "Reports",
+        "Status.txt",
+        "team",
+        DIGEST,
+        destination.to_str().unwrap(),
+    ]);
+    assert!(download["downloaded"].is_string(), "{download}");
+    assert_eq!(fs::read(destination.join("Status.txt")).unwrap(), b"hello");
 }
 
 #[test]
