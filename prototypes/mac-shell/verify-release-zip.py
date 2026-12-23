@@ -166,6 +166,37 @@ def run_check(*command):
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if result.returncode:
         raise ValueError(f"{Path(command[0]).name} failed for {command[-1]}\n{result.stdout.rstrip()}")
+    return result.stdout
+
+
+def version_parts(value, label):
+    if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{0,4}(?:\.[0-9]{1,3}){0,2}", value):
+        raise ValueError(f"Invalid macOS version for {label}: {value!r}")
+    parts = tuple(int(part) for part in value.split("."))
+    return parts + (0,) * (3 - len(parts))
+
+
+def verify_deployment_targets(app, helpers, advertised):
+    supported = version_parts(advertised, "Info.plist LSMinimumSystemVersion")
+    for name in (MAIN, *helpers):
+        executable = str(app / name)
+        if run_check("/usr/bin/xcrun", "lipo", "-archs", executable).split() != ["arm64"]:
+            raise ValueError(f"{name} must have exactly one arm64 architecture")
+
+        report = run_check("/usr/bin/xcrun", "vtool", "-show-build", executable)
+        fields = {}
+        for key, value in re.findall(r"^[ \t]*(cmd|platform|minos|version)[ \t]+(\S+)[ \t]*$", report, re.MULTILINE):
+            fields.setdefault(key, []).append(value)
+        if fields.get("cmd") == ["LC_BUILD_VERSION"] and fields.get("platform") == ["MACOS"]:
+            minimum = fields.get("minos", [])
+        elif fields.get("cmd") == ["LC_VERSION_MIN_MACOSX"]:
+            minimum = fields.get("version", [])
+        else:
+            minimum = []
+        if len(minimum) != 1:
+            raise ValueError(f"{name} must declare one macOS deployment target")
+        if version_parts(minimum[0], name) > supported:
+            raise ValueError(f"{name} requires macOS {minimum[0]}, newer than the advertised macOS {advertised}")
 
 
 def verify_signatures(app, helpers, team):
@@ -206,11 +237,13 @@ def audit(archive, candidate, team, signed_reference=None):
                 "and signature files, with matching file permissions.",
             )
             print(reference_result[0], file=sys.stderr)
+        info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+        advertised = info.get("LSMinimumSystemVersion")
+        verify_deployment_targets(app, helpers, advertised)
         verify_signatures(app, helpers, team)
         run_check("/usr/bin/xcrun", "stapler", "validate", str(app))
         run_check("/usr/bin/syspolicy_check", "distribution", str(app))
 
-        info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         sha256 = hashlib.sha256()
         with local_zip.open("rb") as file:
             for block in iter(lambda: file.read(1024 * 1024), b""):
@@ -222,6 +255,8 @@ def audit(archive, candidate, team, signed_reference=None):
             f"Matched {notice_count} notice files and {file_count - notice_count} other resources "
             f"byte for byte against the pre-signing candidate, with all {len(helpers)} helpers present.",
             *reference_result,
+            f"All {len(helpers) + 1} executables declare arm64 macOS deployment targets "
+            f"at or below the bundle's advertised macOS {advertised}.",
             f"Verified strict signatures for Developer ID team {team}, the stapled Apple ticket "
             "and macOS distribution policy.",
         ))

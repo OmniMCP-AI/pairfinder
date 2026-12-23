@@ -323,6 +323,10 @@ python3 prototypes/mac-shell/verify-release-zip.py \
 The verifier extracts a private copy of the ZIP and compares every resource
 file, including each notice and the icon, byte for byte with the retained
 pre-signing candidate. It checks the executable paths and permissions.
+The app and each bundled helper, including the optional Drive helper, need one
+arm64 macOS deployment target at or below the version advertised in the
+bundle's plist. This check reads binary metadata. Runtime support requires
+testing on the advertised macOS version.
 With `--signed-reference`, it also checks the exact inventory, permissions,
 and bytes of all regular bundle files against the retained stapled app,
 including the main executable, helpers and signature files. Both invocations
