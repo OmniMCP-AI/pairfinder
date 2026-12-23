@@ -1,7 +1,7 @@
 import Darwin
-import PaneNavigation
 import XCTest
 @testable import MacShellSpike
+@testable import PaneNavigation
 
 final class VolumeReconnectTests: XCTestCase {
     @MainActor
@@ -15,6 +15,8 @@ final class VolumeReconnectTests: XCTestCase {
         let projects = share.appendingPathComponent("Projects", isDirectory: true)
         let local = fixture.appendingPathComponent("Local", isDirectory: true)
         let hidden = fixture.appendingPathComponent("offline", isDirectory: true)
+        let originalSource = CachedMounts.Source(fileSystem: Data("smbfs".utf8), name: Data("//nas.example.test/Team".utf8))
+        var mountSource = originalSource
         try files.createDirectory(at: projects, withIntermediateDirectories: true)
         try files.createDirectory(at: local, withIntermediateDirectories: true)
         try Data().write(to: projects.appendingPathComponent("Before.txt"))
@@ -28,7 +30,8 @@ final class VolumeReconnectTests: XCTestCase {
         """.write(to: adapter, atomically: true, encoding: .utf8)
         try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: adapter.path)
 
-        let pane = PaneModel(path: Data(local.path.utf8), listingExecutable: adapter.path)
+        let pane = PaneModel(path: Data(local.path.utf8), listingExecutable: adapter.path,
+                             mountSource: { $0 == share.path ? mountSource : nil })
         defer { pane.stop() }
         pane.openSMBMount(share.path, address: try XCTUnwrap(SMBShareAddress("smb://nas.example.test/Team")))
         pane.open(projects.path)
@@ -57,15 +60,47 @@ final class VolumeReconnectTests: XCTestCase {
         XCTAssertEqual(pane.listingError, warning)
         XCTAssertTrue(pane.items.isEmpty)
 
+        mountSource = CachedMounts.Source(fileSystem: Data("smbfs".utf8), name: Data("//other.example.test/Team".utf8))
+        pane.volumeDidMount(share)
+        pane.reload()
+        let mismatch = "PairFinder could not verify the SMB share at this path. Reconnect to nas.example.test or open the volume from its parent folder."
+        XCTAssertEqual(pane.listingError, mismatch)
+        XCTAssertFalse(pane.loading)
+        XCTAssertTrue(pane.items.isEmpty)
+
+        pane.volumeDidUnmount(share)
         try files.removeItem(at: share)
         try files.moveItem(at: hidden, to: share)
         try files.moveItem(at: projects.appendingPathComponent("Before.txt"),
                            to: projects.appendingPathComponent("After.txt"))
+        mountSource = originalSource
         pane.volumeDidMount(share)
         try await waitUntil("the same mount path lists the restored share") {
             !pane.loading && pane.items.map(\.name) == ["After.txt"]
         }
         XCTAssertNil(pane.listingError)
+        XCTAssertEqual(pane.smbShare?.host, "nas.example.test")
+    }
+
+    @MainActor
+    func testOpeningAReplacementMountFromVolumesDropsTheOldShareLabel() throws {
+        let share = URL(fileURLWithPath: "/Volumes/Team", isDirectory: true)
+        var source = CachedMounts.Source(fileSystem: Data("smbfs".utf8), name: Data("//nas.example.test/Team".utf8))
+        let pane = PaneModel(path: Data("/Volumes".utf8), listingExecutable: "/usr/bin/true", startsListing: false,
+                             mountSource: { $0 == share.path ? source : nil })
+        defer { pane.stop() }
+        pane.openSMBMount(share.path, address: try XCTUnwrap(SMBShareAddress("smb://nas.example.test/Team")))
+        pane.volumeDidUnmount(share)
+        source = CachedMounts.Source(fileSystem: Data("apfs".utf8), name: Data("/dev/disk50s1".utf8))
+        pane.volumeDidMount(share)
+        XCTAssertNotNil(pane.listingError)
+
+        pane.open("/Volumes")
+        pane.activate(ListingRow(id: share.path, path: Data(share.path.utf8), kind: .directory,
+                                 name: "Team", rawName: Data("Team".utf8)))
+        XCTAssertEqual(pane.navigation.path, share.path)
+        XCTAssertNil(pane.listingError)
+        XCTAssertNil(pane.smbShare)
     }
 
     @MainActor

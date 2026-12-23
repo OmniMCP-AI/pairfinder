@@ -67,10 +67,12 @@ final class PaneModel: ObservableObject {
     private let worker = ListingWorker()
     private let listingExecutable: String
     private let listingIdleTimeout: TimeInterval
+    private let mountSource: (String) -> CachedMounts.Source?
     private var listingIdleDeadline = DispatchTime.now()
     private var listingWatchdog: DispatchWorkItem?
     private var unmountedVolumes: [MountedVolumePath: String] = [:]
     @Published private var smbConnection: SMBPaneConnection?
+    private var smbMountSource: CachedMounts.Source?
 
     var navigation: PaneNavigation { tabState.navigation }
     var filenameFilter: String {
@@ -110,15 +112,18 @@ final class PaneModel: ObservableObject {
     }
 
     init(path: Data, listingExecutable: String = AdapterLocator.executable("pairfinder-list", override: "PAIRFINDER_LIST"),
-         listingIdleTimeout: TimeInterval = 10, startsListing: Bool = true) {
+         listingIdleTimeout: TimeInterval = 10, startsListing: Bool = true,
+         mountSource: @escaping (String) -> CachedMounts.Source? = CachedMounts.source(at:)) {
         self.listingExecutable = listingExecutable
         self.listingIdleTimeout = listingIdleTimeout
+        self.mountSource = mountSource
         tabState = PaneTabs(navigation: PaneNavigation(rawPath: path))
         if startsListing { reload() }
     }
     func open(_ path: String) { tabState.navigation.open(path); reload() }
     func openSMBMount(_ path: String, address: SMBShareAddress) {
         unmountedVolumes.removeValue(forKey: MountedVolumePath(path))
+        smbMountSource = mountSource(path)
         smbConnection = SMBPaneConnection(address: address, mountPath: path)
         open(path)
     }
@@ -133,9 +138,14 @@ final class PaneModel: ObservableObject {
     }
     func volumeDidMount(_ url: URL) {
         let volume = MountedVolumePath(url.path)
-        if unmountedVolumes.removeValue(forKey: volume) != nil, volume.contains(navigation.rawPath) {
-            reload()
+        guard unmountedVolumes[volume] != nil else { return }
+        if let connection = smbConnection, connection.matchesMount(at: url.path),
+           smbMountSource == nil || mountSource(url.path) != smbMountSource {
+            unmountedVolumes[volume] = "PairFinder could not verify the SMB share at this path. Reconnect to \(connection.address.host) or open the volume from its parent folder."
+        } else {
+            unmountedVolumes.removeValue(forKey: volume)
         }
+        if volume.contains(navigation.rawPath) { reload() }
     }
     func open(rawPath: Data) { tabState.navigation.open(rawPath: rawPath); reload() }
     func restore(_ tabs: PaneTabs) { tabState = tabs; reload() }
@@ -160,8 +170,19 @@ final class PaneModel: ObservableObject {
     }
 
     func activate(_ item: Item) {
-        if item.directory { open(rawPath: item.path) }
-        else {
+        if item.directory {
+            if let path = String(data: item.path, encoding: .utf8),
+               let smbConnection, smbConnection.matchesMount(at: path),
+               unmountedVolumes[MountedVolumePath(path)] != nil, let source = mountSource(path) {
+                // Opening a mounted volume row is an explicit navigation. Back and Retry keep the old share guarded.
+                unmountedVolumes.removeValue(forKey: MountedVolumePath(path))
+                if source != smbMountSource {
+                    self.smbConnection = nil
+                    smbMountSource = nil
+                }
+            }
+            open(rawPath: item.path)
+        } else {
             let request = generation
             let file = item.fileURL
             Task { @MainActor [weak self] in
@@ -878,9 +899,8 @@ private struct ShellView: View {
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)
             .receive(on: DispatchQueue.main)) { notification in
             guard let url = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
-            // The SMB sheet opens its confirmed result in its target pane.
-            if smbConnectRequest?.pane != .left { left.volumeDidMount(url) }
-            if smbConnectRequest?.pane != .right { right.volumeDidMount(url) }
+            left.volumeDidMount(url)
+            right.volumeDidMount(url)
         }
         .onAppear {
             // Use scene storage and any folder the delegate has already validated before listing.

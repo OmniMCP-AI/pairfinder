@@ -3,6 +3,11 @@ import Foundation
 import PaneNavigation
 
 enum CachedMounts {
+    struct Source: Equatable {
+        let fileSystem: Data
+        let name: Data
+    }
+
     static func read() -> ArraySlice<statfs> {
         // MNT_NOWAIT asks the kernel for cached records without touching a share.
         let count = Int(getfsstat(nil, 0, MNT_NOWAIT))
@@ -21,19 +26,38 @@ enum CachedMounts {
         return flags & UInt32(MNT_LOCAL) == 0
     }
 
+    static func source(at path: String) -> Source? {
+        guard let path = MountedVolumePath.comparablePath(path) else { return nil }
+        for mount in read() where root(of: mount) == path {
+            let fileSystem = withUnsafeBytes(of: mount.f_fstypename) { Data($0.prefix { $0 != 0 }) }
+            let source = withUnsafeBytes(of: mount.f_mntfromname) { bytes in
+                bytes.firstIndex(of: 0).map { Data(bytes.prefix($0)) }
+            }
+            guard !fileSystem.isEmpty, let source, !source.isEmpty else { return nil }
+            // Treat the kernel's source bytes as opaque and never show them in the UI.
+            return Source(fileSystem: fileSystem, name: source)
+        }
+        return nil
+    }
+
     static func flags(containing path: Data) -> UInt32? {
         var closest = 0
         var flags: UInt32?
         for mount in read() {
-            let name = withUnsafeBytes(of: mount.f_mntonname) {
-                String(bytes: $0.prefix { $0 != 0 }, encoding: .utf8)
-            }
-            guard let name, let root = MountedVolumePath.comparablePath(name), root.count > closest,
+            guard let root = root(of: mount), root.count > closest,
                   path == root || path.starts(with: root.last == 47 ? root : root + Data([47])) else { continue }
             closest = root.count
             flags = mount.f_flags
         }
         return flags
+    }
+
+    private static func root(of mount: statfs) -> Data? {
+        withUnsafeBytes(of: mount.f_mntonname) { bytes in
+            guard let end = bytes.firstIndex(of: 0),
+                  let name = String(bytes: bytes.prefix(end), encoding: .utf8) else { return nil }
+            return MountedVolumePath.comparablePath(name)
+        }
     }
 }
 
