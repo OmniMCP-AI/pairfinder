@@ -116,7 +116,6 @@ pub(super) async fn download_into(
     let name = OsStr::from_bytes(name);
     let source = Path::new(OsStr::from_bytes(&listing.path)).join(name);
     target.check_current()?;
-    let folder = target.destination.parent().ok_or(LOCAL_UNAVAILABLE)?;
     match statat(&target.parent, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(_) => return Ok(Transfer::Skipped),
         Err(Errno::NOENT) => {}
@@ -141,7 +140,7 @@ pub(super) async fn download_into(
     }
 
     target.check_current()?;
-    let stage = LocalStage::create(folder, &target.parent, ".pairfinder-download-")
+    let stage = LocalStage::create(&target.parent, ".pairfinder-download-")
         .map_err(|_| LOCAL_UNAVAILABLE)?;
     let mut file = stage.create_file().map_err(|_| LOCAL_UNAVAILABLE)?;
     start().map_err(|_| "The SSH browser closed.")?;

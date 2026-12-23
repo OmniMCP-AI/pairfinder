@@ -508,6 +508,18 @@ impl Bridge {
         {
             return Err(DOWNLOAD_FOLDER_CHANGED);
         }
+        let check_selected_folder = || {
+            if mutable_path(&requested).map_err(|_| unavailable)? != destination {
+                return Err(unavailable);
+            }
+            let current = open(folder, DIRECTORY_FLAGS, Mode::empty())
+                .and_then(|current| fstat(&current))
+                .map_err(|_| unavailable)?;
+            if (original.st_dev, original.st_ino) != (current.st_dev, current.st_ino) {
+                return Err(unavailable);
+            }
+            Ok(())
+        };
         let name = OsStr::new(selection.name);
         match statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(_) => return Err("A file with this name already exists in the local folder."),
@@ -522,8 +534,8 @@ impl Bridge {
         if size > MAX_DOWNLOAD {
             return Err("PairFinder can download Google Drive files up to 512 MiB.");
         }
-        let stage =
-            LocalStage::create(folder, &parent, ".pairfinder-cloud-").map_err(|_| DESTINATION)?;
+        check_selected_folder()?;
+        let stage = LocalStage::create(&parent, ".pairfinder-cloud-").map_err(|_| DESTINATION)?;
         let mut file = stage.create_file().map_err(|_| DESTINATION)?;
         let mut stream = VerifiedWriter {
             file: &mut file,
@@ -537,15 +549,7 @@ impl Bridge {
         }
         file.sync_all().map_err(|_| DESTINATION)?;
         self.reviewed_entry(selection).await?;
-        if mutable_path(&requested).map_err(|_| unavailable)? != destination {
-            return Err(unavailable);
-        }
-        let current = open(folder, DIRECTORY_FLAGS, Mode::empty())
-            .and_then(|current| fstat(&current))
-            .map_err(|_| unavailable)?;
-        if (original.st_dev, original.st_ino) != (current.st_dev, current.st_ino) {
-            return Err(unavailable);
-        }
+        check_selected_folder()?;
         match stage.publish(name) {
             Ok(()) => {}
             Err(Errno::EXIST) => {
