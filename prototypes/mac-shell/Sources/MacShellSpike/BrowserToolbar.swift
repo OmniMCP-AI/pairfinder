@@ -38,8 +38,6 @@ struct BrowserToolbar: NSViewRepresentable {
     }
 
     final class Attachment: NSView, NSToolbarDelegate, NSToolbarItemValidation, NSMenuItemValidation {
-        private static var startupWindowCount = 0
-        private var startupWindow: Int?
         private let toolbar = NSToolbar(identifier: "PairFinder.BrowserToolbar")
         private weak var attachedWindow: NSWindow?
         private var previousToolbar: NSToolbar?
@@ -65,18 +63,8 @@ struct BrowserToolbar: NSViewRepresentable {
             super.viewDidMoveToWindow()
             if let window, window !== attachedWindow {
                 attachedWindow = window
-                if NativeStartupTrace.enabled {
-                    Self.startupWindowCount += 1
-                    let number = Self.startupWindowCount
-                    startupWindow = number
-                    NativeStartupTrace.mark("app.window.\(number).toolbar.begin")
-                    if window.isKeyWindow { NativeStartupTrace.mark("app.window.\(number).alreadyKey") }
-                    NotificationCenter.default.addObserver(self, selector: #selector(traceWindowBecameKey),
-                                                           name: NSWindow.didBecomeKeyNotification, object: window)
-                }
                 previousToolbar = window.toolbar
                 window.toolbar = toolbar
-                if let startupWindow { NativeStartupTrace.mark("app.window.\(startupWindow).toolbar.end") }
             }
             DispatchQueue.main.async { [weak self, weak window] in
                 guard let self, self.window === window else { return }
@@ -84,17 +72,8 @@ struct BrowserToolbar: NSViewRepresentable {
             }
         }
 
-        @objc private func traceWindowBecameKey(_ notification: Notification) {
-            if let startupWindow { NativeStartupTrace.mark("app.window.\(startupWindow).becameKey") }
-        }
-
         func detachToolbar() {
             let oldWindow = attachedWindow
-            if let startupWindow {
-                NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: oldWindow)
-                NativeStartupTrace.mark("app.window.\(startupWindow).detached")
-            }
-            startupWindow = nil
             let oldToolbar = previousToolbar
             attachedWindow = nil
             previousToolbar = nil

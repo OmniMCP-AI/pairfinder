@@ -106,18 +106,12 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
     private var launchFolderReserved = false
     private var initialValidation = InitialValidation.noRequest
 
-    func applicationWillFinishLaunching(_ notification: Notification) {
-        NativeStartupTrace.mark("app.willFinishLaunching")
-    }
-
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NativeStartupTrace.mark("app.didFinishLaunching")
         launchFinished = true
         NSApp.servicesProvider = self
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        NativeStartupTrace.mark("app.folder.open.count=\(urls.count)")
         open(urls, fromLaunchServices: true) { application.presentError($0) }
     }
 
@@ -188,7 +182,6 @@ final class DesktopFolderOpen: NSObject, NSApplicationDelegate {
 
     private func showFolder(_ request: DesktopFolderRequest, arrivedBeforeBrowser: Bool) {
         let opensInInitialBrowser = arrivedBeforeBrowser && request.right == nil && !launchFolderReserved
-        NativeStartupTrace.mark("app.folder.route.initial=\(opensInInitialBrowser)")
         if opensInInitialBrowser { launchFolderReserved = true }
         if let show { show(request, opensInInitialBrowser) }
         else { pending.append((request, opensInInitialBrowser)) }

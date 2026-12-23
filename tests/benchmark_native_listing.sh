@@ -101,20 +101,10 @@ folder = Path(argv[3])
 for index in range(100_000):
     (folder / f"entry-{index:05d}.txt").touch(exist_ok=False)
 PY
-swiftc -O -parse-as-library "$repo/prototypes/mac-shell/Checks/ListingPerformance/main.swift" \
-    "$repo/prototypes/mac-shell/Sources/MacShellSpike/NativeStartupTrace.swift" -o "$scratch/listing-probe"
-startup_trace=
-if [[ ${PAIRFINDER_TRACE_NATIVE_STARTUP:-0} == 1 ]]; then
-    startup_trace="$scratch/startup-trace"
-    touch "$startup_trace"
-fi
-PAIRFINDER_NATIVE_STARTUP_TRACE="$startup_trace" \
-    "$scratch/listing-probe" "$app" "$scratch/fixture" "$scratch/homes" "${1:-7}" &
+swiftc -O -parse-as-library "$repo/prototypes/mac-shell/Checks/ListingPerformance/main.swift" -o "$scratch/listing-probe"
+"$scratch/listing-probe" "$app" "$scratch/fixture" "$scratch/homes" "${1:-7}" &
 probe_pid=$!
 status=0
 wait "$probe_pid" || status=$?
 probe_pid=
-if [[ -n $startup_trace ]]; then
-    LC_ALL=C sort -n "$startup_trace" >&2
-fi
 exit "$status"

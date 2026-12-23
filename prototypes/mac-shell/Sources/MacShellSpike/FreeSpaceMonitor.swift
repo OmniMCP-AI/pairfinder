@@ -73,8 +73,7 @@ final class SpaceModel: ObservableObject {
     }
 
     init() {
-        NativeStartupTrace.mark("app.space.init.begin")
-        perform(tracingInitialSample: NativeStartupTrace.enabled)
+        sample()
         timer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.sample() }
         let notifications = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
@@ -87,7 +86,6 @@ final class SpaceModel: ObservableObject {
                 self.sample()
             })
         }
-        NativeStartupTrace.mark("app.space.init.end")
     }
 
     deinit {
@@ -168,8 +166,7 @@ final class SpaceModel: ObservableObject {
 
     private func perform(
         action: String? = nil, value: UInt64? = nil, measuring: String? = nil, selecting: String? = nil,
-        cleanup: CleanupMeasurement? = nil, comparing: (id: String, sameVolumeRecovery: Bool)? = nil,
-        tracingInitialSample: Bool = false
+        cleanup: CleanupMeasurement? = nil, comparing: (id: String, sameVolumeRecovery: Bool)? = nil
     ) {
         if busy {
             if action == nil { samplePending = true }
@@ -201,9 +198,7 @@ final class SpaceModel: ObservableObject {
                 }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                 let volumes = [startup] + added
                 let available = mounted.additional.filter { selections[$0.id] == nil }
-                if tracingInitialSample { NativeStartupTrace.mark("app.space.result.success") }
                 DispatchQueue.main.async {
-                    if tracingInitialSample { NativeStartupTrace.mark("app.space.publish.begin") }
                     self.error = nil
                     self.volumes = volumes
                     self.available = available
@@ -234,12 +229,9 @@ final class SpaceModel: ObservableObject {
                     if let selecting { self.selectedID = selecting }
                     if self.selected == nil { self.selectedID = startup.id }
                     self.finish()
-                    if tracingInitialSample { NativeStartupTrace.mark("app.space.publish.end") }
                 }
             } catch {
-                if tracingInitialSample { NativeStartupTrace.mark("app.space.result.failure") }
                 DispatchQueue.main.async {
-                    if tracingInitialSample { NativeStartupTrace.mark("app.space.publish.begin") }
                     self.error = "Monitor unavailable. \(error.localizedDescription)"
                     self.unmountedPaths.formUnion(unmountedPaths)
                     self.baselines.removeAll()
@@ -249,7 +241,6 @@ final class SpaceModel: ObservableObject {
                                warning: false, message: "Volume reading unavailable.")
                     }
                     self.finish()
-                    if tracingInitialSample { NativeStartupTrace.mark("app.space.publish.end") }
                 }
             }
         }
