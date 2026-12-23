@@ -113,14 +113,20 @@ struct PaneTable: NSViewRepresentable {
 
             let oldCount = rows.count
             if order != view.order || thumbnailsChanged {
-                let first = table.rows(in: table.visibleRect).location
-                let anchor = first > 0 && rows.indices.contains(first) ? rows[first].id : nil
+                let visible = table.visibleRect
+                let first = table.rows(in: visible).location
+                let anchor: (id: Item.ID, offset: CGFloat)?
+                if visible.minY > table.bounds.minY, rows.indices.contains(first) {
+                    anchor = (rows[first].id, visible.minY - table.rect(ofRow: first).minY)
+                } else {
+                    anchor = nil
+                }
                 rows = view.rows
                 order = view.order
                 cancelThumbnails(in: table)
                 table.reloadData()
-                if let anchor, let row = rows.firstIndex(where: { $0.id == anchor }) {
-                    table.scrollRowToVisible(row)
+                if let anchor, let row = rows.firstIndex(where: { $0.id == anchor.id }) {
+                    table.scroll(NSPoint(x: visible.minX, y: table.rect(ofRow: row).minY + anchor.offset))
                 }
             } else if oldCount < view.rows.count {
                 rows = view.rows

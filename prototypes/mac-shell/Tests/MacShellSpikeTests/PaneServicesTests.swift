@@ -6,6 +6,65 @@ import XCTest
 
 final class PaneServicesTests: XCTestCase {
     @MainActor
+    func testFinalListingSortPreservesTheViewportWherePossible() throws {
+        _ = NSApplication.shared
+        let sorted = (0..<40).map { number in
+            let name = String(format: "File %02d.txt", number)
+            let path = Data("/fixtures/\(name)".utf8)
+            return ListingRow(id: path.base64EncodedString(), path: path, kind: .file,
+                              name: name, rawName: Data(name.utf8))
+        }
+        let firstBatch = Array(sorted[0..<3]) + [sorted[24]] + Array(sorted[3..<15])
+        let streamed = firstBatch + Array(sorted[15..<24]) + Array(sorted[25...])
+        func pane(_ rows: [ListingRow], order: Int) -> some View {
+            PaneTable(label: "File pane", rows: rows, order: order, selection: [sorted[7].id],
+                      rowHeight: 20, wantsFocus: false,
+                      onFocus: {}, onSelect: { _ in }, onOpen: { _ in },
+                      onDrop: { _, _ in false }, buildMenu: { _, _, _ in })
+                .frame(width: 320, height: 160)
+        }
+        let host = NSHostingController(rootView: pane(firstBatch, order: 0))
+        let window = HiddenWindow(contentViewController: host)
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 320, height: 160))
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView)
+        content.layoutSubtreeIfNeeded()
+        let table = try XCTUnwrap(fileTable(in: content))
+
+        func publish(_ rows: [ListingRow], order: Int) {
+            host.rootView = pane(rows, order: order)
+            content.layoutSubtreeIfNeeded()
+        }
+
+        let offset: CGFloat = 6
+        let streamOrigin = table.rect(ofRow: 3).minY + offset
+        table.scroll(NSPoint(x: 0, y: streamOrigin))
+        XCTAssertEqual(table.visibleRect.minY, streamOrigin, accuracy: 0.5)
+
+        publish(streamed, order: 0)
+        XCTAssertEqual(table.numberOfRows, 40)
+        XCTAssertEqual(table.visibleRect.minY, streamOrigin, accuracy: 0.5)
+
+        publish(sorted, order: 1)
+        let visible = table.visibleRect
+        let first = table.row(at: NSPoint(x: visible.midX, y: visible.minY))
+        let firstCell = table.view(atColumn: 0, row: first, makeIfNecessary: false) as? NSTableCellView
+        XCTAssertEqual(firstCell?.textField?.stringValue, "File 24.txt")
+        XCTAssertEqual(visible.minY - table.rect(ofRow: 24).minY, offset, accuracy: 0.5)
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(integer: 7))
+
+        table.scroll(.zero)
+        publish([sorted[39]] + Array(sorted.dropLast()), order: 2)
+        XCTAssertEqual(table.visibleRect.minY, 0, accuracy: 0.5)
+
+        table.scroll(NSPoint(x: 0, y: offset))
+        XCTAssertEqual(table.visibleRect.minY, offset, accuracy: 0.5)
+        publish(sorted, order: 3)
+        XCTAssertEqual(table.visibleRect.maxY, table.bounds.maxY, accuracy: 0.5)
+    }
+
+    @MainActor
     func testAccessiblePaneRowsIdentifyTheItemNameAndKindAfterReload() throws {
         _ = NSApplication.shared
         let items: [(String, ListingRow.Kind)] = [("Projects", .directory), ("README", .file), ("Pipe", .unsupported)]

@@ -1793,8 +1793,10 @@ The shell choice remains provisional pending VoiceOver and the large-directory
 performance targets in issue #3. Ordinary rows arrive in filesystem order while
 listing continues. Rows for symbolic links arrive after their targets are
 checked, so a slow target does not hold back ordinary rows. A background sort
-orders the rows by filename once the listing finishes. A loading indicator marks
-incomplete results, and a failure keeps received rows visible with an
+orders the rows by filename once the listing finishes. If you scroll while rows
+arrive, the final sort keeps the first visible row at the same position when
+there is room to scroll. An unscrolled pane stays at the top. A loading indicator
+marks incomplete results, and a failure keeps received rows visible with an
 incomplete-listing error. If an entry's metadata is unavailable, the listing keeps
 the entry and reports the failure after visiting the directory. Each pane has at
 most one listing subprocess. When superseded or the window closes, it receives SIGKILL
