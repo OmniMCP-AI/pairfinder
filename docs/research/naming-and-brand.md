@@ -87,6 +87,28 @@ The searches cover selected U.S. federal wordmark fields. The formal review
 still needs to consider the complete names, artwork, relevant unregistered
 uses and intended markets. [USPTO clearance guidance](https://www.uspto.gov/trademarks/search/comprehensive-clearance-search-similar-trademarks)
 
+### Canadian and Australian register screening
+
+On 2026-12-24, the Canadian Trademarks Database returned zero records for
+`"PAIRFINDER" OR "PAIR FINDER" OR "PAIR-FINDER"` in the Trademark field with no additional
+filters. The same field returned one registered result for the control `"APPLE SPOTLIGHT"`
+(application 2142207). A separate query for `"FINDER"` in Trademark with `APPLE` in Current
+owner name also returned zero records under those filters.
+[Canadian Trademarks Database](https://ised-isde.canada.ca/cipo/trademark-search/srch)
+· [Canadian control record 2142207](https://ised-isde.canada.ca/cipo/trademark-search/2142207)
+
+IP Australia's Advanced Search returned zero results for `PAIRFINDER` using **Exact
+(non-wildcard)** in the Word field. Searches for `PAIR FINDER` and `PAIR-FINDER` using
+the Word phrase field also returned zero. Each query left the status group at All and
+the class filter blank. The control `APPLE` returned 837 records using the same Word
+matching option as `PAIRFINDER`.
+[Australian Trade Mark Search](https://search.ipaustralia.gov.au/trademarks/search/advanced)
+· [IP Australia search guidance](https://www.ipaustralia.gov.au/trade-marks/search-existing-trade-marks/)
+
+These results cover the selected register queries. Formal clearance still needs
+to account for similar marks, unregistered use and the final logo in the intended
+markets.
+
 ### Public app catalog screen
 
 On 2026-12-21, Apple's public Search API returned no title using PairFinder,
