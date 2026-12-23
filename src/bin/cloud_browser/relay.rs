@@ -189,6 +189,9 @@ impl Bridge {
         if size > MAX_UPLOAD || !valid_hash(identity) {
             return Err(SOURCE);
         }
+        self.relay_destination(remote, folder, Some(id)).await?;
+        self.check_copy_name(remote, id, &name).await?;
+
         // Only one adapter on this Mac can confirm a given review at a time.
         let stage = tempfile::Builder::new()
             .prefix(&format!(".pairfinder-relay-{nonce}"))

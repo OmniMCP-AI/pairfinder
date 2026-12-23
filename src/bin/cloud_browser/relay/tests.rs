@@ -31,9 +31,10 @@ if [ "$#" = 2 ]; then
 else
     [ "$3" = {IDENTITY} ] && [ "$4" = 5 ] || exit 1
     mode_file="$(dirname -- "$0")/mode"
-    if [ "$(cat "$mode_file")" = changed-write-scope ]; then
-        printf '%s' read-only > "$mode_file"
-    fi
+    case "$(cat "$mode_file")" in
+    changed-write-scope) printf '%s' read-only > "$mode_file" ;;
+    changed-destination) printf '%s' rebound-folder > "$mode_file" ;;
+    esac
     exec /bin/cat "$2"
 fi
 "#
@@ -191,6 +192,49 @@ fi
     }
 }
 
+async fn assert_blocked_destination_leaves_source_untouched(fixture: &mut Fixture) {
+    fixture.prepare("");
+    let review = fixture.arguments("relay-review");
+    assert_eq!(
+        fixture.bridge.request(&review).await.unwrap()["copyName"],
+        NAME
+    );
+    let source_contact = format!("{}.contacted", fixture.source);
+    fs::remove_file(&source_contact).unwrap();
+
+    let upload = fixture.upload_arguments();
+    for (mode, expected) in [
+        ("rebound-folder", DESTINATION_CHANGED),
+        ("revoked", super::super::ACCESS),
+        ("incomplete-search", DRIVE_CHECK_FAILED),
+        ("collision", COLLISION),
+    ] {
+        fixture.prepare(mode);
+        assert_eq!(
+            fixture.bridge.request(&upload).await,
+            Err(expected),
+            "{mode}"
+        );
+        assert!(
+            !Path::new(&source_contact).exists(),
+            "{mode}: source was read"
+        );
+        assert!(!fixture.directory.path().join("staged-path").exists());
+        assert!(!fixture.directory.path().join("uploaded").exists());
+    }
+
+    // A destination change during staging must still prevent the upload.
+    fixture.prepare("changed-destination");
+    assert_eq!(
+        fixture.bridge.request(&upload).await,
+        Err(DESTINATION_CHANGED)
+    );
+    fs::remove_file(&source_contact).unwrap();
+    assert!(!fixture.directory.path().join("staged-path").exists());
+    assert!(!fixture.directory.path().join("uploaded").exists());
+    assert_eq!(fs::read(&fixture.source).unwrap(), b"hello");
+}
+
 async fn assert_upload_uses_reviewed_folder(fixture: &mut Fixture) {
     fixture.prepare("configured-scope");
     let existing = fixture.directory.path().join("out-of-scope-file");
@@ -292,6 +336,7 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     let mut fixture = Fixture::new();
     assert_missing_helper_stops_before_staging(&mut fixture).await;
     fixture.install_create_only_helper();
+    assert_blocked_destination_leaves_source_untouched(&mut fixture).await;
     assert_read_only_remote_cannot_be_used_for_a_relay_write(&mut fixture).await;
     assert_upload_uses_reviewed_folder(&mut fixture).await;
     assert_interrupted_copy_name_can_be_checked_without_the_source(&mut fixture).await;
