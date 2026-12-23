@@ -320,9 +320,12 @@ python3 prototypes/mac-shell/verify-release-zip.py \
   --signed-reference "$stapled_app" > release-audit.txt
 ```
 
-The verifier extracts a private copy of the ZIP and compares every resource
-file, including each notice and the icon, byte for byte with the retained
-pre-signing candidate. It checks the executable paths and permissions.
+The verifier extracts a private copy of the ZIP and requires the 18 named
+helpers from the default Cargo build, the app executable, and the fixed set of
+candidate files for the plist, icon and notices. The optional Drive helper adds
+its build info and its module and toolchain notice trees. The verifier compares
+the plist and each resource file byte for byte with the pre-signing candidate
+and checks executable paths and permissions.
 The app and each bundled helper, including the optional Drive helper, need one
 arm64 macOS deployment target at or below the version advertised in the
 bundle's plist. This check reads binary metadata. Runtime support requires

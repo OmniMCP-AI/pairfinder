@@ -21,6 +21,14 @@ BUNDLE_ID = "ai.omnimcp.pairfinder"
 MAIN = "Contents/MacOS/PairFinder"
 HELPERS = "Contents/Helpers/"
 DRIVE = HELPERS + "pairfinder-drive-create"
+# Locked default Cargo build (`--bins`), including its default feature-gated helpers.
+RUST_HELPERS = {
+    HELPERS + "pairfinder-" + name for name in (
+        "archive", "cleaning", "cloud", "compare", "convert", "diff", "disk-usage",
+        "duplicates", "fileops", "list", "purpose", "query", "recovery", "revisions",
+        "sftp", "space", "wiki", "zip",
+    )
+}
 GO = "Contents/Resources/Go-Drive-Create/"
 SIGNING_FILES = {"Contents/_CodeSignature/CodeResources", "Contents/CodeResources"}
 RUST = "Contents/Resources/Rust-Standard-Library/"
@@ -83,35 +91,33 @@ def bundle_files(root):
 
 def verify_payload(candidate, app):
     expected = bundle_files(candidate)
-    helpers = {name for name in expected if name.startswith(HELPERS)}
-    has_drive = DRIVE in helpers
-    if (
-        len(helpers) != 18 + has_drive
-        or any(not re.fullmatch(r"pairfinder-[a-z-]+", name[len(HELPERS):])
-               for name in helpers)
-        or HELPERS + "pairfinder-mcp" in helpers
-    ):
-        raise ValueError("Expected the release candidate's 18 Rust helpers and optional Drive helper")
+    if expected.keys() & SIGNING_FILES:
+        raise ValueError("Use the pre-signing release candidate as the reference")
+    has_drive = DRIVE in expected
+    helpers = RUST_HELPERS | ({DRIVE} if has_drive else set())
 
-    notices = NOTICES | {name for name in expected if name.startswith(GO)}
-    if has_drive and not (
-        GO + "BUILD-INFO.txt" in notices
-        and any(name.startswith(GO + "modules/") for name in notices)
-        and any(name.startswith(GO + "toolchain/") for name in notices)
-    ):
-        raise ValueError("The Drive release candidate needs its build info, module and toolchain notices")
-    if not has_drive and notices != NOTICES:
+    notices = NOTICES
+    if has_drive:
+        build_info = GO + "BUILD-INFO.txt"
+        modules = {name for name in expected if name.startswith(GO + "modules/")}
+        toolchain = {name for name in expected if name.startswith(GO + "toolchain/")}
+        if build_info not in expected or not modules or not toolchain:
+            raise ValueError("The Drive release candidate needs its build info, module and toolchain notices")
+        notices = NOTICES | {build_info} | modules | toolchain
+    elif any(name.startswith(GO) for name in expected):
         raise ValueError("Go notices are present without the Drive helper")
 
     executables = helpers | {MAIN}
     required = notices | executables | {
         "Contents/Info.plist", "Contents/Resources/PairFinder.icns",
     }
+    missing = required - expected.keys()
+    extra = expected.keys() - required
+    if missing or extra:
+        raise ValueError(f"Unexpected candidate file inventory. Missing {sorted(missing)}. Extra {sorted(extra)}.")
     for name in sorted(required):
-        if name not in expected or not (candidate / name).stat().st_size:
-            raise ValueError(f"Missing or empty candidate file {name}")
-    if set(expected) & SIGNING_FILES:
-        raise ValueError("Use the pre-signing release candidate as the reference")
+        if not (candidate / name).stat().st_size:
+            raise ValueError(f"Empty candidate file {name}")
 
     actual = bundle_files(app)
     missing = expected.keys() - actual.keys()
