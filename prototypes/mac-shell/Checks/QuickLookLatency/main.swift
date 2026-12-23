@@ -90,7 +90,7 @@ private struct HostedFixture {
         guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted",
               env["RUNNER_OS"] == "macOS", env["RUNNER_ARCH"] == "ARM64",
               env["GITHUB_REPOSITORY"] == "OmniMCP-AI/pairfinder",
-              env["GITHUB_REF"] == "refs/heads/codex/pf10-browser-startup-graph",
+              env["GITHUB_REF"] == "refs/heads/codex/pf10-native-listing-identity-diagnostic",
               ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26,
               sysctlbyname("hw.model", &model, &size, nil, 0) == 0,
               String(cString: model).hasPrefix("VirtualMac") else {
