@@ -1780,13 +1780,14 @@ Look support depends on macOS and installed preview providers. Quick Look is
 created only while preview is open and may perform its own provider work.
 
 The shell choice remains provisional pending VoiceOver and the large-directory
-performance targets in issue #3. Rows arrive in
-filesystem order while listing continues. A background sort orders the rows by
-filename once the listing finishes. A loading indicator marks incomplete results,
-and a failure keeps received rows visible with an incomplete-listing error. If an
-entry's metadata is unavailable, the listing keeps the entry and reports the
-failure after visiting the directory. Each pane has at most one listing
-subprocess. When superseded or the window closes, it receives SIGKILL
+performance targets in issue #3. Ordinary rows arrive in filesystem order while
+listing continues. Rows for symbolic links arrive after their targets are
+checked, so a slow target does not hold back ordinary rows. A background sort
+orders the rows by filename once the listing finishes. A loading indicator marks
+incomplete results, and a failure keeps received rows visible with an
+incomplete-listing error. If an entry's metadata is unavailable, the listing keeps
+the entry and reports the failure after visiting the directory. Each pane has at
+most one listing subprocess. When superseded or the window closes, it receives SIGKILL
 and the worker waits to reap it. If the operating system cannot terminate a
 process stuck in filesystem I/O, that pane waits for it before starting the most
 recent request; the other pane remains usable.

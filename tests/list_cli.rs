@@ -52,6 +52,13 @@ fn adapter_distinguishes_files_and_folders_from_unsupported_entries() -> std::io
     assert!(error.contains("Unable to read metadata"));
     assert!(error.contains("dangling"));
     let mut records: Vec<_> = output.stdout.split_inclusive(|byte| *byte == 0).collect();
+    let ordinary = [&available, &file, &pipe];
+    assert!(
+        records.iter().take(ordinary.len()).all(|record| ordinary
+            .iter()
+            .any(|path| &record[1..record.len() - 1] == path.as_os_str().as_bytes())),
+        "ordinary entries must be reported before symlink targets: {records:?}"
+    );
     records.sort();
     let expected = [
         (b'd', available),

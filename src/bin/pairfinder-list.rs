@@ -54,37 +54,54 @@ fn list_native(path: &OsStr) -> io::Result<()> {
     let mut count = 0usize;
     let mut metadata_failures = 0usize;
     let mut first_failure = None;
-    let listing = std::fs::read_dir(path)?.try_for_each(|entry| {
-        let entry = entry?;
-        let path = entry.path();
-        // Use the type reported by directory enumeration when available. Only
-        // symlinks need a separate lookup to classify their targets.
-        let kind = entry.file_type().and_then(|kind| {
-            if kind.is_symlink() {
-                std::fs::metadata(&path).map(|target| target.file_type())
-            } else {
-                Ok(kind)
+    let mut emit =
+        |out: &mut io::BufWriter<_>, path: &Path, kind: io::Result<std::fs::FileType>| {
+            let marker = match kind {
+                Ok(kind) if kind.is_dir() => b'd',
+                Ok(kind) if kind.is_file() => b'f',
+                Ok(_) => b'u',
+                Err(error) => {
+                    metadata_failures += 1;
+                    first_failure.get_or_insert_with(|| (path.to_owned(), error));
+                    b'u'
+                }
+            };
+            out.write_all(&[marker])?;
+            out.write_all(path.as_os_str().as_bytes())?;
+            out.write_all(&[0])?;
+            count += 1;
+            if count == 1 || count % 128 == 0 {
+                out.flush()?;
             }
-        });
-        let marker = match kind {
-            Ok(kind) if kind.is_dir() => b'd',
-            Ok(kind) if kind.is_file() => b'f',
-            Ok(_) => b'u',
+            Ok::<_, io::Error>(())
+        };
+    let mut links = Vec::new();
+    let mut listing = Ok(());
+    for entry in std::fs::read_dir(path)? {
+        let entry = match entry {
+            Ok(entry) => entry,
             Err(error) => {
-                metadata_failures += 1;
-                first_failure.get_or_insert_with(|| (path.clone(), error));
-                b'u'
+                listing = Err(error);
+                break;
             }
         };
-        out.write_all(&[marker])?;
-        out.write_all(path.as_os_str().as_bytes())?;
-        out.write_all(&[0])?;
-        count += 1;
-        if count == 1 || count % 128 == 0 {
-            out.flush()?;
+        let path = entry.path();
+        let kind = entry.file_type();
+        if kind.as_ref().is_ok_and(|kind| kind.is_symlink()) {
+            links.push(path);
+        } else {
+            emit(&mut out, &path, kind)?;
         }
-        Ok(())
-    });
+    }
+    if !links.is_empty() {
+        // A target can reside on a slow volume. Deliver ordinary rows before
+        // any of these lookups, including rows still in the output buffer.
+        out.flush()?;
+        for path in links {
+            let kind = std::fs::metadata(&path).map(|target| target.file_type());
+            emit(&mut out, &path, kind)?;
+        }
+    }
     listing.and(out.flush())?;
     if let Some((path, error)) = first_failure {
         return Err(io::Error::other(format!(
