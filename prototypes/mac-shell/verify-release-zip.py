@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import plistlib
 import re
@@ -74,7 +75,7 @@ def bundle_files(root):
     for path in root.rglob("*"):
         mode = path.lstat().st_mode
         if stat.S_ISREG(mode):
-            files[path.relative_to(root).as_posix()] = mode & 0o111
+            files[path.relative_to(root).as_posix()] = stat.S_IMODE(mode)
         elif not stat.S_ISDIR(mode):
             raise ValueError(f"Unexpected bundle entry {path.relative_to(root)}")
     return files
@@ -117,14 +118,48 @@ def verify_payload(candidate, app):
     extra = actual.keys() - expected.keys() - SIGNING_FILES
     if missing or extra:
         raise ValueError(f"Bundle file inventory differs. Missing {sorted(missing)}. Extra {sorted(extra)}.")
-    if {name for name, mode in actual.items() if mode} != executables:
+    if {name for name, mode in actual.items() if mode & 0o111} != executables:
         raise ValueError("ZIP executable inventory differs from the release candidate")
     for name, mode in sorted(expected.items()):
-        if mode != actual[name]:
+        if (mode & 0o111) != (actual[name] & 0o111):
             raise ValueError(f"Executable permissions differ for {name}")
         if name not in executables and (candidate / name).read_bytes() != (app / name).read_bytes():
             raise ValueError(f"File differs from the release candidate: {name}")
     return sorted(helpers), len(notices), len(expected) - len(executables)
+
+
+def file_version(metadata):
+    # Reading a file can update its access time.
+    return (metadata.st_dev, metadata.st_ino, metadata.st_mode, metadata.st_size,
+            metadata.st_mtime_ns, metadata.st_ctime_ns)
+
+
+def verify_signed_reference(signed_reference, app):
+    expected = bundle_files(signed_reference)
+    actual = bundle_files(app)
+    missing = expected.keys() - actual.keys()
+    extra = actual.keys() - expected.keys()
+    if missing or extra:
+        raise ValueError(f"Bundle file inventory differs from the signed reference. "
+                         f"Missing {sorted(missing)}. Extra {sorted(extra)}.")
+    for name, mode in sorted(expected.items()):
+        reference = signed_reference / name
+        extracted = app / name
+        with reference.open("rb") as original, extracted.open("rb") as archived:
+            original_state = os.fstat(original.fileno())
+            archived_state = os.fstat(archived.fileno())
+            if stat.S_IMODE(original_state.st_mode) != mode or stat.S_IMODE(archived_state.st_mode) != mode:
+                raise ValueError(f"Permissions differ from the signed reference: {name}")
+            while True:
+                block = original.read(1024 * 1024)
+                if block != archived.read(1024 * 1024):
+                    raise ValueError(f"File differs from the signed reference: {name}")
+                if not block:
+                    break
+            if (file_version(original_state) != file_version(reference.lstat())
+                    or file_version(archived_state) != file_version(extracted.lstat())):
+                raise ValueError(f"File changed during the signed-reference comparison: {name}")
+    return len(expected)
 
 
 def run_check(*command):
@@ -148,7 +183,7 @@ def verify_signatures(app, helpers, team):
         run_check(*verify, "-R", f"={developer_id}", str(app / name))
 
 
-def audit(archive, candidate, team):
+def audit(archive, candidate, team, signed_reference=None):
     with tempfile.TemporaryDirectory(prefix="pairfinder-zip-audit-") as directory:
         staging = Path(directory)
         local_zip = staging / "distribution.zip"
@@ -163,6 +198,14 @@ def audit(archive, candidate, team):
         helpers, notice_count, file_count = verify_payload(candidate, app)
         print(f"Payload matched {file_count} files byte for byte, including {notice_count} notice files. "
               f"Executable inventory matched the app and {len(helpers)} helpers.", file=sys.stderr)
+        reference_result = ()
+        if signed_reference is not None:
+            signed_count = verify_signed_reference(signed_reference, app)
+            reference_result = (
+                f"Signed reference matched all {signed_count} files byte for byte, including executables "
+                "and signature files, with matching file permissions.",
+            )
+            print(reference_result[0], file=sys.stderr)
         verify_signatures(app, helpers, team)
         run_check("/usr/bin/xcrun", "stapler", "validate", str(app))
         run_check("/usr/bin/syspolicy_check", "distribution", str(app))
@@ -178,6 +221,7 @@ def audit(archive, candidate, team):
             f"{BUNDLE_ID} {info['CFBundleShortVersionString']} (build {info['CFBundleVersion']})",
             f"Matched {notice_count} notice files and {file_count - notice_count} other resources "
             f"byte for byte against the pre-signing candidate, with all {len(helpers)} helpers present.",
+            *reference_result,
             f"Verified strict signatures for Developer ID team {team}, the stapled Apple ticket "
             "and macOS distribution policy.",
         ))
@@ -192,6 +236,7 @@ def main():
     parser.add_argument("archive", type=Path, help="Final ditto ZIP containing the stapled app")
     parser.add_argument("candidate", type=Path, help="Retained pre-signing PairFinder.app")
     parser.add_argument("team", help="Expected Apple Developer ID Team ID")
+    parser.add_argument("--signed-reference", type=Path, help="Retained stapled PairFinder.app used to create the ZIP")
     args = parser.parse_args()
     if sys.platform != "darwin" or not Path("/usr/bin/syspolicy_check").is_file():
         parser.error("macOS 14 or later with Xcode command-line tools is required")
@@ -200,7 +245,7 @@ def main():
     signal.signal(signal.SIGHUP, interrupted)
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        print(audit(args.archive, args.candidate, args.team))
+        print(audit(args.archive, args.candidate, args.team, args.signed_reference))
     except (KeyError, OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
         parser.exit(1, f"Release ZIP verification failed: {error}\n")
 

@@ -302,10 +302,10 @@ file table.
 #### Verify the ZIP for direct distribution
 
 Keep an untouched copy of the app produced by `--release-candidate` as the
-reference. Sign the helpers in `Contents/Helpers/` before signing the enclosing
-app with your Developer ID Application identity. After notarization, staple
-the ticket to the app and make the final ZIP from that copy. Use Apple's
-`ditto` to preserve the bundle when creating the archive.
+pre-signing reference. Sign the helpers in `Contents/Helpers/` before signing
+the enclosing app with your Developer ID Application identity. After
+notarization, staple the ticket and retain that exact app as the signed
+reference. Use Apple's `ditto` to make the ZIP from the retained signed app.
 [Apple's bundle signing guidance](https://developer.apple.com/library/archive/technotes/tn2206/_index.html#//apple_ref/doc/uid/DTS40007919-CH1-TNTAG201)
 · [Apple's notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow/)
 
@@ -316,13 +316,17 @@ ID independently of the archive.
 ```sh
 ditto -c -k --keepParent "$stapled_app" "$release_zip"
 python3 prototypes/mac-shell/verify-release-zip.py \
-  "$release_zip" ./target/macos-candidate/PairFinder.app "$APPLE_TEAM_ID" > release-audit.txt
+  "$release_zip" ./target/macos-candidate/PairFinder.app "$APPLE_TEAM_ID" \
+  --signed-reference "$stapled_app" > release-audit.txt
 ```
 
 The verifier extracts a private copy of the ZIP and compares every resource
 file, including each notice and the icon, byte for byte with the retained
-candidate. It checks the executable paths and permissions, verifies the
-Developer ID signatures, and checks the stapled ticket and macOS distribution
+pre-signing candidate. It checks the executable paths and permissions.
+With `--signed-reference`, it also checks the exact inventory, permissions,
+and bytes of all regular bundle files against the retained stapled app,
+including the main executable, helpers and signature files. Both invocations
+verify the Developer ID signatures, stapled ticket and macOS distribution
 policy. On success the receipt identifies the archive by SHA-256 and records
 the app version, Team ID and checks. Attach it to issue 2 alongside the
 component and license review for that release.
