@@ -69,7 +69,7 @@ enum DriveLocation {
 
 struct DriveConfig {
     location: DriveLocation,
-    read_only: bool,
+    has_create_scope: bool,
 }
 
 impl DriveConfig {
@@ -121,10 +121,17 @@ impl DriveConfig {
             (false, "1" | "t" | "T" | "true" | "True" | "TRUE") => true,
             _ => return None,
         };
-        let mut scopes = setting("scope").split(',').map(str::trim);
+        let scope = setting("scope");
+        let mut scopes = scope.split(',').map(str::trim);
         let app_folder = scopes.clone().any(|scope| scope == "drive.appfolder");
-        let read_only =
-            scopes.all(|scope| matches!(scope, "drive.readonly" | "drive.metadata.readonly"));
+        // rclone defaults to drive when no scope is configured.
+        let has_create_scope = scope.is_empty()
+            || scopes.any(|scope| {
+                matches!(
+                    scope,
+                    "drive" | "drive.file" | "drive.appdata" | "drive.appfolder"
+                )
+            });
         let location = match (
             shared_with_me,
             !setting("team_drive").is_empty(),
@@ -138,7 +145,7 @@ impl DriveConfig {
         };
         Some(Self {
             location,
-            read_only,
+            has_create_scope,
         })
     }
 

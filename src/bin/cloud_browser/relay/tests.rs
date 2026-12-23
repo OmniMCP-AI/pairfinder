@@ -32,7 +32,7 @@ else
     [ "$3" = {IDENTITY} ] && [ "$4" = 5 ] || exit 1
     mode_file="$(dirname -- "$0")/mode"
     case "$(cat "$mode_file")" in
-    changed-write-scope) printf '%s' read-only > "$mode_file" ;;
+    changed-write-scope) printf '%s' 'scope=drive.metadata' > "$mode_file" ;;
     changed-destination) printf '%s' rebound-folder > "$mode_file" ;;
     esac
     exec /bin/cat "$2"
@@ -52,8 +52,7 @@ listremotes:--json)
 config:redacted)
     printf '%s\n' '[Team Work]' 'type = drive'
     case "$mode" in
-    read-only) printf '%s\n' 'scope = drive.readonly, drive.metadata.readonly' ;;
-    mixed-scopes) printf '%s\n' 'scope = drive.readonly, drive.file' ;;
+    scope=*) printf 'scope = %s\n' "${{mode#scope=}}" ;;
     esac
     ;;
 rc:--loopback)
@@ -295,38 +294,62 @@ async fn assert_interrupted_copy_name_can_be_checked_without_the_source(fixture:
     fs::write(&fixture.source, b"hello").unwrap();
 }
 
-async fn assert_read_only_remote_cannot_be_used_for_a_relay_write(fixture: &mut Fixture) {
-    fixture.prepare("read-only");
+async fn assert_relay_write_requires_a_create_scope(fixture: &mut Fixture) {
     let destination =
         ["relay-destination", "Team Work", "Reports", "reports-id"].map(OsString::from);
     let review = fixture.arguments("relay-review");
     let upload = fixture.upload_arguments();
-    let explanation = "This Google Drive remote is configured for read-only access. Choose a remote configured for uploads.";
-    for args in [&destination[..], &review, &upload] {
-        assert_eq!(fixture.bridge.request(args).await, Err(explanation));
-    }
-    assert!(!Path::new(&format!("{}.contacted", fixture.source)).exists());
-    assert_eq!(fs::read(&fixture.source).unwrap(), b"hello");
-    assert!(!fixture.directory.path().join("uploaded").exists());
-
     let browse = ["relay-list", "Team Work", ""].map(OsString::from);
-    let listing = fixture.bridge.request(&browse).await.unwrap();
-    assert_eq!(listing["entries"][0]["id"], "reports-id");
     let check = fixture.arguments("relay-check");
-    assert_eq!(
-        fixture.bridge.request(&check).await.unwrap(),
-        json!({"copyName": NAME, "copyMatches": 0})
-    );
+    let source_contact = format!("{}.contacted", fixture.source);
+    let explanation = "This Google Drive remote has no configured OAuth scope for creating files. Choose a remote configured for uploads.";
+    for mode in [
+        "scope=drive.metadata",
+        "scope=drive.readonly, drive.metadata",
+        "scope=drive.readonly, drive.metadata.readonly",
+    ] {
+        fixture.prepare(mode);
+        for args in [&destination[..], &review, &upload] {
+            assert_eq!(
+                fixture.bridge.request(args).await,
+                Err(explanation),
+                "{mode}"
+            );
+        }
 
-    fixture.prepare("mixed-scopes");
-    assert_eq!(
-        fixture.bridge.request(&destination).await.unwrap(),
-        json!({"destinationID": "reports-id"})
-    );
+        let listing = fixture.bridge.request(&browse).await.unwrap();
+        assert_eq!(listing["entries"][0]["id"], "reports-id");
+        assert_eq!(
+            fixture.bridge.request(&check).await.unwrap(),
+            json!({"copyName": NAME, "copyMatches": 0})
+        );
+        assert!(!Path::new(&source_contact).exists());
+        assert!(!fixture.directory.path().join("staged-path").exists());
+        assert!(!fixture.directory.path().join("uploaded").exists());
+    }
+
+    for mode in [
+        "",
+        "scope=",
+        "scope=drive",
+        "scope=drive.readonly, drive.file",
+        "scope=drive.appdata",
+        "scope=drive.appfolder",
+    ] {
+        fixture.prepare(mode);
+        assert_eq!(
+            fixture.bridge.request(&destination).await.unwrap(),
+            json!({"destinationID": "reports-id"}),
+            "{mode}"
+        );
+    }
 
     fixture.prepare("changed-write-scope");
     assert_eq!(fixture.bridge.request(&upload).await, Err(explanation));
+    assert!(Path::new(&source_contact).exists());
+    assert!(!fixture.directory.path().join("staged-path").exists());
     assert!(!fixture.directory.path().join("uploaded").exists());
+    assert_eq!(fs::read(&fixture.source).unwrap(), b"hello");
 }
 
 #[tokio::test]
@@ -337,7 +360,7 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     assert_missing_helper_stops_before_staging(&mut fixture).await;
     fixture.install_create_only_helper();
     assert_blocked_destination_leaves_source_untouched(&mut fixture).await;
-    assert_read_only_remote_cannot_be_used_for_a_relay_write(&mut fixture).await;
+    assert_relay_write_requires_a_create_scope(&mut fixture).await;
     assert_upload_uses_reviewed_folder(&mut fixture).await;
     assert_interrupted_copy_name_can_be_checked_without_the_source(&mut fixture).await;
     fixture.prepare("");

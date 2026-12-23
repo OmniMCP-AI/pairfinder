@@ -1319,13 +1319,14 @@ errors. The fixture passed a temporary client configuration to OpenSSH and
 retained strict host checking.
 
 Choose **Google Drive…** to browse an existing rclone remote. Set up each
-account separately in rclone with the Google Drive read-only scope. Use
+account separately in rclone with the `drive.readonly` scope. Use
 names that identify the account and location, such as `Personal Drive`
 and `Work Team Drive`. For a restricted team folder, configure a Shared Drive
 remote with the team account and set its root folder ID to the authorized
-folder. Follow the [rclone Google Drive setup guide](https://rclone.org/drive/)
-and use your own [Google Drive OAuth client](https://rclone.org/drive/#making-your-own-client-id)
-when configuring the remote, as rclone recommends.
+folder. Follow the [rclone Google Drive setup guide](https://rclone.org/drive/).
+For new interactive setups, use your own or your organization’s
+[Google Drive OAuth client](https://rclone.org/drive/#making-your-own-client-id).
+rclone is retiring its shared client ID during 2026.
 PairFinder discovers configured Drive remote names through `rclone listremotes
 --json`. rclone handles sign-in and token refresh. PairFinder browses the chosen
 folder one level at a time and never synchronizes a drive.
@@ -1379,9 +1380,11 @@ Drive remote with upload access. For a team drive, select that Shared Drive in
 rclone and restrict its configured root to the intended team area. In
 **Send To → Manage Destinations… → Add Google Drive Folder…**, browse that remote
 and save a subfolder. Use a remote in the rclone configuration file. The picker
-browses live folders inside the configured root. PairFinder rejects remotes
-configured exclusively with read-only scopes when saving, reviewing, or uploading
-a copy. The account also needs permission to create files in the selected folder.
+browses live folders inside the configured root. When PairFinder can read the
+remote’s rclone settings, it checks for an OAuth scope that allows file creation,
+such as `drive` or `drive.file`, before saving a destination, reviewing a copy,
+or uploading. An omitted or blank scope uses rclone’s `drive` default. The
+granted token scope and the account’s permissions in the selected folder still apply.
 PairFinder checks that the path still points to the folder you browsed before
 saving its ID, then checks again when reviewing and confirming an upload.
 Browse again if the folder changed.

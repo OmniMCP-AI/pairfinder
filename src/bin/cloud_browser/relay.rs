@@ -23,7 +23,7 @@ const DESTINATION: &str =
     "Choose a unique, accessible Google Drive subfolder and save it again if it has moved.";
 const DESTINATION_CHANGED: &str =
     "The Google Drive folder changed. Browse the destination and select it again.";
-const READ_ONLY_REMOTE: &str = "This Google Drive remote is configured for read-only access. Choose a remote configured for uploads.";
+const MISSING_CREATE_SCOPE: &str = "This Google Drive remote has no configured OAuth scope for creating files. Choose a remote configured for uploads.";
 const SOURCE: &str = "Choose an accessible regular file directly on a mounted SMB share. If the file changed, review it again.";
 const LOCAL_STAGE: &str =
     "Can’t stage the SMB file. Check the share connection and available space on this Mac.";
@@ -76,9 +76,9 @@ impl Bridge {
         if self
             .drive_config(remote, true)
             .await?
-            .is_some_and(|config| config.read_only)
+            .is_some_and(|config| !config.has_create_scope)
         {
-            return Err(READ_ONLY_REMOTE);
+            return Err(MISSING_CREATE_SCOPE);
         }
         Ok(())
     }
