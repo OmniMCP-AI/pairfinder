@@ -4,6 +4,8 @@ import SwiftUI
 
 @MainActor
 struct PaneTable: NSViewRepresentable {
+    typealias RowMenu = (menu: NSMenu, isCurrent: () -> Bool)
+
     let label: String
     let rows: [Item]
     let order: Int
@@ -213,18 +215,27 @@ struct PaneTable: NSViewRepresentable {
             if rows.indices.contains(row) { view.onOpen(rows[row]) }
         }
 
-        func menu(for row: Int, in table: NSTableView) -> NSMenu? {
+        private func menuItems(for row: Int, in table: NSTableView) -> [Item] {
+            table.selectedRowIndexes.contains(row) ? selectedItems(in: table) : [rows[row]]
+        }
+
+        func menu(for row: Int, in table: NSTableView) -> RowMenu? {
             guard rows.indices.contains(row) else { return nil }
-            let selected = table.selectedRowIndexes.contains(row) ? table.selectedRowIndexes : IndexSet(integer: row)
+            let requested = rows[row]
+            let targets = menuItems(for: row, in: table)
             let menu = NSMenu()
             menu.autoenablesItems = false
-            view.buildMenu(selected.map { rows[$0] }, menu) { [weak self, weak table] urls in
+            view.buildMenu(targets, menu) { [weak self, weak table] urls in
                 guard let self, let table, rows.indices.contains(row) else { return }
                 let picker = NSSharingServicePicker(items: urls)
                 sharingPicker = picker
                 picker.show(relativeTo: table.rect(ofRow: row), of: table, preferredEdge: .maxY)
             }
-            return menu.items.isEmpty ? nil : menu
+            guard !menu.items.isEmpty else { return nil }
+            return (menu, { [weak self, weak table] in
+                guard let self, let table, rows.indices.contains(row), rows[row] == requested else { return false }
+                return menuItems(for: row, in: table) == targets
+            })
         }
 
         func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
@@ -289,8 +300,11 @@ struct PaneTable: NSViewRepresentable {
     final class FileTable: NSTableView, @preconcurrency NSServicesMenuRequestor {
         private static let filenames = NSPasteboard.PasteboardType("NSFilenamesPboardType")
         var onFocus: (() -> Void)?
-        var menuForRow: ((Int) -> NSMenu?)?
+        var menuForRow: ((Int) -> RowMenu?)?
         var selectedFileURLs: () -> [URL] = { [] }
+        var presentRowMenu: (NSMenu, NSPoint, NSView) -> Void = { menu, point, view in
+            menu.popUp(positioning: nil, at: point, in: view)
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -343,18 +357,21 @@ struct PaneTable: NSViewRepresentable {
         }
 
         override func menu(for event: NSEvent) -> NSMenu? {
-            menuForRow?(row(at: convert(event.locationInWindow, from: nil)))
+            menuForRow?(row(at: convert(event.locationInWindow, from: nil)))?.menu
         }
 
         func showMenu(for rowView: NSTableRowView) -> Bool {
             let row = row(for: rowView)
-            guard window?.isKeyWindow == true, row >= 0, let menu = menuForRow?(row) else { return false }
+            guard let window, window.isKeyWindow, window.attachedSheet == nil, row >= 0,
+                  let request = menuForRow?(row) else { return false }
 
-            // Let the accessibility call return before the menu starts tracking events.
-            DispatchQueue.main.async { [weak self, weak rowView] in
-                guard let self, let rowView, window?.isKeyWindow == true, self.row(for: rowView) == row else { return }
+            // Let the accessibility call return before tracking events. AppKit
+            // can reuse a row view while the request waits on the main queue.
+            DispatchQueue.main.async { [weak self, weak rowView, weak window] in
+                guard let self, let rowView, let window, self.window === window, window.isKeyWindow,
+                      window.attachedSheet == nil, self.row(for: rowView) == row, request.isCurrent() else { return }
                 let bounds = rect(ofRow: row)
-                menu.popUp(positioning: nil, at: NSPoint(x: bounds.minX, y: bounds.maxY), in: self)
+                presentRowMenu(request.menu, NSPoint(x: bounds.minX, y: bounds.maxY), self)
             }
             return true
         }
