@@ -55,7 +55,7 @@ private struct HostedFixture {
         let arm = app.deletingLastPathComponent()
         let root = arm.deletingLastPathComponent()
         let temp = URL(fileURLWithPath: "/private/tmp", isDirectory: true).resolvingSymlinksInPath()
-        let prefix = "pairfinder-hosted-browser-graph."
+        let prefix = "pairfinder-hosted-quick-look."
         let name = root.lastPathComponent
         self.app = app
         executable = app.appendingPathComponent("Contents/MacOS/PairFinder")
