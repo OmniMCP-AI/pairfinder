@@ -25,6 +25,7 @@ struct DriveListing {
     let folder: String
     let location: String?
     let metadataOnly: Bool
+    let folderID: String?
     let destinationID: String?
     let entries: [DriveEntry]
 
@@ -57,6 +58,7 @@ struct CloudReply: Decodable {
     let preview: String?
     let truncated: Bool?
     let downloaded: String?
+    let folderID: String?
     let destinationID: String?
     let copyName: String?
     let sourceIdentity: String?
@@ -129,13 +131,18 @@ final class CloudBrowser: ObservableObject {
     func browse(remote: String, folder: String, relay: Bool, expectedID: String?) {
         reset()
         var arguments = [relay ? "relay-list" : "list", remote, folder]
-        if relay, let expectedID { arguments.append(expectedID) }
+        if let expectedID { arguments.append(expectedID) }
         run(arguments, activity: "Loading Google Drive folder…") { [weak self] reply in
             guard reply.remote == remote, reply.folder == folder, let entries = reply.entries else { return }
+            let folderID = relay ? nil : reply.folderID
+            guard relay || folderID == expectedID else {
+                self?.message = "PairFinder couldn’t verify the selected Google Drive folder. Browse its parent and select it again."
+                return
+            }
             self?.listing = DriveListing(
                 remote: remote, folder: folder, location: reply.location,
                 metadataOnly: reply.metadataOnly == true,
-                destinationID: reply.destinationID, entries: entries
+                folderID: folderID, destinationID: reply.destinationID, entries: entries
             )
         }
     }
@@ -303,7 +310,7 @@ struct CloudBrowserSheet: View {
                     Spacer()
                     Button("Up") { browse(folder.split(separator: "/").dropLast().joined(separator: "/")) }
                         .disabled(folder == prefix)
-                    Button("Refresh") { browse(folder, expectedID: listing.destinationID) }
+                    Button("Refresh") { browse(folder, expectedID: listing.folderID ?? listing.destinationID) }
                 }
                 if let location = locationLabel(listing.location) {
                     Text(location).foregroundStyle(.secondary)

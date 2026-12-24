@@ -29,6 +29,8 @@ const ACCESS: &str =
     "Google Drive is unavailable. Check your connection and this account’s access in rclone.";
 const INVALID_RESPONSE: &str = "rclone returned unreadable Google Drive metadata.";
 const INCOMPLETE_LIST: &str = "Google Drive did not return a complete folder listing. Check this account’s access and try again.";
+const FOLDER_CHANGED: &str =
+    "The selected Google Drive folder changed or is unavailable. Browse its parent and select it again.";
 const SOURCE_CHANGED: &str =
     "The selected file changed or is unavailable. Refresh the folder and select it again.";
 const METADATA_ONLY: &str = "This Google Drive remote has metadata-only access. To preview or download files, configure and reconnect it in rclone with the drive.readonly scope.";
@@ -301,12 +303,30 @@ impl Bridge {
         }
         let target = format!("{remote}:{folder}");
         match (operation, extra) {
-            (Some("list"), []) => {
+            (Some("list"), [] | [_]) => {
+                let expected = extra
+                    .first()
+                    .map(|id| {
+                        id.to_str()
+                            .filter(|id| !id.is_empty())
+                            .ok_or(FOLDER_CHANGED)
+                    })
+                    .transpose()?;
+                // Check the selection around the path-based read in the same configured Drive view.
+                if let Some(id) = expected {
+                    self.check_selected_folder(remote, folder, id).await?;
+                }
                 let entries = self.list(&target).await?;
+                if let Some(id) = expected {
+                    self.check_selected_folder(remote, folder, id).await?;
+                }
                 let config = self.drive_config(remote, false).await?;
                 let metadata_only = config.as_ref().is_some_and(|config| config.metadata_only);
                 let location = config.map(|config| config.location);
                 let mut reply = json!({"entries": entries, "remote": remote, "folder": folder, "location": location});
+                if let Some(id) = expected {
+                    reply["folderID"] = json!(id);
+                }
                 if metadata_only {
                     reply["metadataOnly"] = json!(true);
                 }
@@ -484,6 +504,28 @@ impl Bridge {
             .await?;
         let rows: Vec<DriveRow> = serde_json::from_slice(&bytes).map_err(|_| INVALID_RESPONSE)?;
         listed_entries(rows)
+    }
+
+    async fn check_selected_folder(
+        &mut self,
+        remote: &str,
+        folder: &str,
+        id: &str,
+    ) -> Result<(), &'static str> {
+        let (parent, name) = folder.rsplit_once('/').unwrap_or(("", folder));
+        if name.is_empty() {
+            return Err(FOLDER_CHANGED);
+        }
+        // list discards ambiguous names before returning entries.
+        let entries = self.list(&format!("{remote}:{parent}")).await?;
+        if entries
+            .iter()
+            .any(|entry| entry.directory && entry.name == name && entry.id == id)
+        {
+            Ok(())
+        } else {
+            Err(FOLDER_CHANGED)
+        }
     }
 
     async fn reviewed_entry(&mut self, selection: &Selection<'_>) -> Result<Entry, &'static str> {

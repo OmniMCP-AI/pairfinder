@@ -79,6 +79,10 @@ lsjson:'Team Work:')
         ;;
     esac
     case "${MOCK_MODE:-}" in
+    rebound-during-list)
+        if [ -e "$0.child-listed" ]; then id=replacement-id; else id=reports-id; fi
+        printf '[{"Name":"Reports","ID":"%s","IsDir":true,"Size":-1}]' "$id"
+        ;;
     shared-view)
         case " $* " in
         *" --drive-shared-with-me=false "*) id=reports-id ;;
@@ -93,6 +97,9 @@ lsjson:'Team Work:')
     esac
     ;;
 lsjson:'Team Work:Reports')
+    if [ "${MOCK_MODE:-}" = rebound-during-list ]; then
+        : > "$0.child-listed"
+    fi
     if [ "${MOCK_MODE:-}" = shared-view ]; then
         printf '%s' '[{"Name":"Shared Reports.txt","ID":"shared-file-id","IsDir":false,"Size":5}]'
         exit 0
@@ -180,6 +187,49 @@ fn download_folder_identity(destination: &Path) -> String {
 }
 
 #[test]
+fn opens_the_selected_drive_folder_in_the_configured_view() {
+    let fixture = Fixture::new();
+    for (mode, id, location, entry) in [
+        ("", "reports-id", "shared_drive_folder", "Status.txt"),
+        (
+            "shared-view",
+            "shared-reports-id",
+            "shared_with_me",
+            "Shared Reports.txt",
+        ),
+    ] {
+        let (_, listing) = fixture.run(&["list", "Team Work", "Reports", id], mode);
+        assert_eq!(listing["folderID"], id, "{listing}");
+        assert_eq!(listing["location"], location);
+        assert_eq!(listing["entries"][0]["name"], entry);
+    }
+}
+
+#[test]
+fn refuses_changed_or_ambiguous_drive_folder_selections() {
+    let fixture = Fixture::new();
+    for (id, mode) in [
+        ("other-id", ""),
+        ("reports-id", "rebound"),
+        ("reports-id", "duplicate-dir"),
+        ("reports-id", "rebound-during-list"),
+    ] {
+        let (_, reply) = fixture.run(&["list", "Team Work", "Reports", id], mode);
+        assert_eq!(
+            reply,
+            json!({"error": "The selected Google Drive folder changed or is unavailable. Browse its parent and select it again."}),
+            "{mode} {id}"
+        );
+    }
+    assert!(fixture.0.path().join("rclone.child-listed").is_file());
+
+    let (_, revoked) = fixture.run(&["list", "Team Work", "Reports", "reports-id"], "revoked");
+    assert!(revoked["error"].as_str().unwrap().contains("access"));
+    assert!(revoked.get("entries").is_none());
+    assert!(revoked.get("folderID").is_none());
+}
+
+#[test]
 fn browses_only_the_selected_drive_and_folder() {
     let fixture = Fixture::new();
     let (_, accounts) = fixture.run(&["accounts"], "");
@@ -197,6 +247,7 @@ fn browses_only_the_selected_drive_and_folder() {
     assert_eq!(team["entries"].as_array().unwrap().len(), 1);
     assert_eq!(team["entries"][0]["name"], "Status.txt");
     assert_eq!(team["location"], "shared_drive_folder");
+    assert!(team.get("folderID").is_none());
     assert!(!String::from_utf8_lossy(&team_reply.stdout).contains("fixture-secret"));
     assert!(team_reply.stderr.is_empty());
     let overridden = fixture

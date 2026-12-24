@@ -11,8 +11,37 @@ final class ProviderRelaySheetTests: XCTestCase {
     )
 
     @MainActor
+    func testDirectBrowseForwardsTheSelectedFolderID() throws {
+        let fixture = try DriveAdapterFixture()
+        defer { fixture.cleanUp() }
+        let browser = CloudBrowser()
+        defer { browser.cancel() }
+
+        browser.browse(remote: "fixture-account", folder: "Shared/Archive", relay: false, expectedID: "folder-fixture")
+        try eventually("folder listing reply") { browser.activity == nil }
+
+        XCTAssertEqual(fixture.arguments("list"), ["fixture-account", "Shared/Archive", "folder-fixture"])
+        XCTAssertEqual(browser.listing?.entries.first?.name, "Report.txt")
+        XCTAssertEqual(browser.listing?.folderID, "folder-fixture")
+    }
+
+    @MainActor
+    func testDirectBrowseDiscardsAReplyForADifferentFolderID() throws {
+        let fixture = try DriveAdapterFixture()
+        defer { fixture.cleanUp() }
+        let browser = CloudBrowser()
+        defer { browser.cancel() }
+
+        browser.browse(remote: "fixture-account", folder: "Shared/Archive", relay: false, expectedID: "former-folder-id")
+        try eventually("folder listing reply") { browser.activity == nil }
+
+        XCTAssertNil(browser.listing)
+        XCTAssertTrue(browser.message?.contains("couldn’t verify") == true)
+    }
+
+    @MainActor
     func testHostedReviewRequiresApprovalAndLooksUpTheExactNameAfterCancellation() throws {
-        let fixture = try RelayFixture()
+        let fixture = try DriveAdapterFixture()
         defer { fixture.cleanUp() }
         var mounted = true
         let (pane, trackedRequest) = try trackedSource { mounted ? $0 : nil }
@@ -68,7 +97,7 @@ final class ProviderRelaySheetTests: XCTestCase {
 
     @MainActor
     func testHostedReviewOffersOnlyCloseAfterVerifiedUpload() throws {
-        let fixture = try RelayFixture()
+        let fixture = try DriveAdapterFixture()
         defer { fixture.cleanUp() }
         let window = hostReview()
         defer { window.close() }
@@ -93,7 +122,7 @@ final class ProviderRelaySheetTests: XCTestCase {
 
     @MainActor
     func testHostedReviewRejectsAnOldAdapterBeforeOfferingApproval() throws {
-        let fixture = try RelayFixture(createOnly: false)
+        let fixture = try DriveAdapterFixture(createOnly: false)
         defer { fixture.cleanUp() }
         let window = hostReview()
         defer { window.close() }
@@ -111,7 +140,7 @@ final class ProviderRelaySheetTests: XCTestCase {
 
     @MainActor
     func testHostedReviewRejectsAReplacedSMBSourceBeforeStartingTheAdapter() throws {
-        let fixture = try RelayFixture()
+        let fixture = try DriveAdapterFixture()
         defer { fixture.cleanUp() }
         let replacement = CachedMounts.Source(fileSystem: Data("smbfs".utf8), name: Data("//other.test/Fixture SMB".utf8))
         var replaced = false
@@ -139,7 +168,7 @@ final class ProviderRelaySheetTests: XCTestCase {
 
     @MainActor
     func testHostedReviewInvalidatesApprovalWhenTheSMBShareDisconnectsAndReturns() throws {
-        let fixture = try RelayFixture()
+        let fixture = try DriveAdapterFixture()
         defer { fixture.cleanUp() }
         let (pane, trackedRequest) = try trackedSource()
         defer { pane.stop() }
@@ -249,7 +278,7 @@ private struct HostedButton: NSViewRepresentable {
     }
 }
 
-private struct RelayFixture {
+private struct DriveAdapterFixture {
     private let directory: URL
     private let originalAdapter = ProcessInfo.processInfo.environment["PAIRFINDER_CLOUD"]
 
@@ -301,7 +330,7 @@ private struct RelayFixture {
         } catch {
             XCTFail("Could not stop fixture adapters: \(error)")
         }
-        for pid in ["relay-review", "relay-upload", "relay-check"].compactMap(processID) {
+        for pid in ["list", "relay-review", "relay-upload", "relay-check"].compactMap(processID) {
             let deadline = Date().addingTimeInterval(15)
             while kill(pid, 0) == 0 && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
             XCTAssertNotEqual(kill(pid, 0), 0, "Owned adapter PID \(pid) did not exit")
@@ -338,7 +367,12 @@ private struct RelayFixture {
             select(undef, undef, undef, 0.01);
         }
     }
-    if ($command eq "relay-review") {
+    if ($command eq "list") {
+        record("$command.pid", $$);
+        record($command, encode_json(\@ARGV));
+        print '{"remote":"fixture-account","folder":"Shared/Archive","folderID":"folder-fixture",
+            "entries":[{"id":"file-fixture","name":"Report.txt","directory":false,"text":true}]}';
+    } elsif ($command eq "relay-review") {
         my $legacy = -e "$FindBin::Bin/legacy-review";
         if ($legacy) { wait_for_release("review"); }
         else { record($command, encode_json(\@ARGV)); }
