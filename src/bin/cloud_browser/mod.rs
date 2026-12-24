@@ -342,12 +342,15 @@ impl Bridge {
             (Some("preview"), [name, id, sha256, expected @ ..]) if expected.len() <= 1 => {
                 let selection = selection(remote, folder, expected.first(), name, id, sha256)?;
                 self.check_content_scope(remote).await?;
-                match self.preview(&selection).await {
+                let reply = match self.preview(&selection).await {
+                    Ok(reply) => reply,
                     Err(error @ (TEXT_ONLY | PREVIEW_TOO_LARGE)) => {
-                        Ok(json!({"error": error, "previewUnavailable": true}))
+                        json!({"error": error, "previewUnavailable": true})
                     }
-                    result => result,
-                }
+                    Err(error) => return Err(error),
+                };
+                self.check_content_scope(remote).await?;
+                Ok(reply)
             }
             (Some("download"), [name, id, sha256, destination, protected @ ..]) => {
                 let selection = selection(remote, folder, None, name, id, sha256)?;

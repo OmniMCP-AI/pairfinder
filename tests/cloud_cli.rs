@@ -69,7 +69,11 @@ config:redacted)
         if [ "${MOCK_MODE:-}" = unreadable-config ]; then exit 1; fi
         printf '%s\n' '[Team Work]' 'type = drive' 'team_drive = XXX' 'root_folder_id = XXX' 'token = fixture-secret'
         if [ "${MOCK_MODE:-}" = shared-view ]; then printf '%s\n' 'shared_with_me = true'; fi
-        if [ -n "${MOCK_SCOPE+x}" ]; then printf 'scope = %s\n' "$MOCK_SCOPE"; fi
+        if [ "${MOCK_MODE:-}" = preview-scope-downgrade ] && [ -e "$MOCK_TRANSFER_MARKER" ]; then
+            printf 'scope = drive.metadata.readonly\n'
+        elif [ -n "${MOCK_SCOPE+x}" ]; then
+            printf 'scope = %s\n' "$MOCK_SCOPE"
+        fi
         ;;
     *) exit 1 ;;
     esac
@@ -731,6 +735,49 @@ fn direct_transfers_recheck_metadata_scope_before_reading_or_staging() {
     ] {
         let reply = request(&preview, scope, mode);
         assert_eq!(reply["preview"], "hello", "{scope} ({mode}): {reply}");
+    }
+}
+
+#[test]
+fn drive_preview_rechecks_content_scope_after_verifying_the_file() {
+    let fixture = Fixture::new();
+    let source = fixture.0.path().join("source");
+    let transfer_marker = fixture.0.path().join("read-started");
+
+    for (description, body) in [("valid text", b"hello"), ("NUL", b"hell\0")] {
+        fs::write(&source, body).unwrap();
+        let hash = format!("{:x}", Sha256::digest(body));
+        let output = fixture
+            .command(
+                &[
+                    "preview",
+                    "Team Work",
+                    "Reports",
+                    "Status.txt",
+                    "team",
+                    &hash,
+                    "reports-id",
+                ],
+                "preview-scope-downgrade",
+            )
+            .env("MOCK_SCOPE", "drive.readonly")
+            .env_remove("RCLONE_CONFIG_TEAM WORK_SCOPE")
+            .env("MOCK_SIZE", body.len().to_string())
+            .env("MOCK_HASH", &hash)
+            .env("MOCK_BODY", &source)
+            .env("MOCK_TRANSFER_MARKER", &transfer_marker)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(transfer_marker.exists());
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(reply.get("preview").is_none(), "{description}: {reply}");
+        assert!(
+            reply.get("previewUnavailable").is_none(),
+            "{description}: {reply}"
+        );
+        assert!(reply["error"].as_str().unwrap().contains("metadata-only"));
+        fs::remove_file(&transfer_marker).unwrap();
     }
 }
 
