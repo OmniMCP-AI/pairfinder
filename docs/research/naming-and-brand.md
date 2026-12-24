@@ -165,10 +165,35 @@ in the review.
 [DPMAregister Basic Search](https://register.dpma.de/DPMAregister/marke/basis)
 · [German Patent and Trademark Office search guidance](https://www.dpma.de/en/ip-search/search-for-ip-rights/search-for-trade-marks)
 
-Direct EUIPO register searches remain unverified. TMview and eSearch plus were
-unavailable in this session.
-The UK search presented a security check and remains unverified.
-[EUIPO search guidance](https://www.euipo.europa.eu/en/help-centre/tm/faq-search-availability)
+### Swiss register and UK opposition evidence
+
+On 2026-12-24, Swissreg's Trade marks IP rights search returned zero records for
+the quoted queries `"PairFinder"`, `"Pair Finder"` and `"Pair-Finder"` with no
+additional filters. The control `"FINDER"` returned 170 entries across the
+Swiss and international-registration datasets. One result was the active
+Swiss designation of Hive Empire Pty Ltd's international **FINDER**
+registration 1447100, which lists Classes 9 and 42 among its classes.
+[Swissreg trade mark search](https://www.swissreg.ch/database-client/search/query/trademarks/?lang=en)
+· [Swiss Federal Institute of Intellectual Property search guidance](https://www.ige.ch/en/services/digital-resources/databases-and-directories/swissreg/trade-mark-database/help-with-the-trade-mark-database/the-search-function)
+
+In its 1 June 2023 decision O/0505/23, the UK Intellectual Property Office
+records Hive Empire relying on the UK designation of registration 1447100
+and three other marks against Findr Global's stylized **findr** application.
+The decision refused most of the application, including certain business
+networking and communications software. It allowed specified online
+community and marketplace services to proceed. The decision concerned
+the marks and goods and services in that case. Include Hive Empire's marks
+and their current scope in the review of PairFinder's intended software
+and services.
+[UK IPO decision O/0505/23](https://www.ipo.gov.uk/t-challenge-decision-results/o050523.pdf)
+
+The French DATA INPI interface showed the submitted `PairFinder` query and
+filters without a result count. The Benelux register displayed zero for the
+PairFinder variants and the `PHILIPS` control, so its results remain unverified.
+Direct EUIPO and UK name searches also remain unverified.
+[French DATA INPI trade mark search](https://data.inpi.fr/recherche_avancee/marques)
+· [Benelux Trademarks Register](https://www.boip.int/en/trademarks-register)
+· [EUIPO search guidance](https://www.euipo.europa.eu/en/help-centre/tm/faq-search-availability)
 · [UK Intellectual Property Office](https://www.gov.uk/search-for-trademark)
 
 ### Branding guardrails
