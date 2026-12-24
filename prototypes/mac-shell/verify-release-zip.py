@@ -34,13 +34,15 @@ GO = "Contents/Resources/Go-Drive-Create/"
 SIGNING_FILES = {"Contents/_CodeSignature/CodeResources", "Contents/CodeResources"}
 RUST = "Contents/Resources/Rust-Standard-Library/"
 SHELL_ROOT = Path(__file__).resolve().parent
+COMPILER_RT_CHECKSUMS = SHELL_ROOT / "LLVM-COMPILER-RT.sha256"
+COMPILER_RT_LICENSE = "Contents/Resources/LLVM-Compiler-RT/LICENSE.TXT"
 SOURCE_NOTICES = {
     "Contents/Resources/LICENSE": SHELL_ROOT.parents[1] / "LICENSE",
     "Contents/Resources/CARGO-THIRD-PARTY-NOTICES.txt": SHELL_ROOT / "CARGO-THIRD-PARTY-NOTICES.txt",
 }
 NOTICES = {
     *SOURCE_NOTICES,
-    "Contents/Resources/LLVM-Compiler-RT/LICENSE.TXT",
+    COMPILER_RT_LICENSE,
     RUST + "COPYRIGHT-library.html",
     RUST + "compiler-builtins/LICENSE.txt",
     RUST + "compiler-builtins/libm/LICENSE.txt",
@@ -124,6 +126,16 @@ def verify_drive_notices(candidate, packaged):
                 raise ValueError(f"Drive notice differs from the regenerated file: {name}")
 
 
+def verify_compiler_rt_notice(candidate, app):
+    checksums = COMPILER_RT_CHECKSUMS.read_text(encoding="ascii")
+    pins = re.findall(r"^([0-9a-f]{64})  LICENSE\.TXT$", checksums, re.MULTILINE)
+    if len(pins) != 1:
+        raise ValueError(f"Expected one LICENSE.TXT SHA-256 pin in {COMPILER_RT_CHECKSUMS}")
+    for bundle, label in ((candidate, "Candidate"), (app, "ZIP")):
+        if hashlib.sha256((bundle / COMPILER_RT_LICENSE).read_bytes()).hexdigest() != pins[0]:
+            raise ValueError(f"{label} notice differs from the pinned SHA-256: {COMPILER_RT_LICENSE}")
+
+
 def verify_payload(candidate, app):
     expected = bundle_files(candidate)
     if expected.keys() & SIGNING_FILES:
@@ -157,6 +169,7 @@ def verify_payload(candidate, app):
         raise ValueError(f"Bundle file inventory differs. Missing {sorted(missing)}. Extra {sorted(extra)}.")
     if {name for name, mode in actual.items() if mode & 0o111} != executables:
         raise ValueError("ZIP executable inventory differs from the release candidate")
+    verify_compiler_rt_notice(candidate, app)
     for name, mode in sorted(expected.items()):
         if (mode & 0o111) != (actual[name] & 0o111):
             raise ValueError(f"Executable permissions differ for {name}")
@@ -328,6 +341,8 @@ def audit(archive, candidate, team, signed_reference=None):
               f"Executable inventory matched the app and {len(helpers)} helpers.", file=sys.stderr)
         source_result = "Matched the PairFinder license and Cargo notices byte for byte against the release source."
         print(source_result, file=sys.stderr)
+        compiler_rt_result = "Matched the compiler-rt license in both apps against the pinned SHA-256."
+        print(compiler_rt_result, file=sys.stderr)
         drive_result = ()
         if DRIVE in helpers:
             drive_result = (
@@ -363,6 +378,7 @@ def audit(archive, candidate, team, signed_reference=None):
             f"Matched {notice_count} notice files and {file_count - notice_count} other resources "
             "byte for byte against the pre-signing candidate.",
             source_result,
+            compiler_rt_result,
             *drive_result,
             f"Matched the app executable and all {len(helpers)} helpers byte for byte against the "
             "pre-signing candidate after local ad hoc signing and signature removal on private copies.",

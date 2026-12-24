@@ -62,12 +62,7 @@ if "$release_candidate"; then
         fi
         cp "$compiler_rt_input/$name" "$runtime/"
     done
-    # Files from swiftlang/llvm-project at 903b9faaae5c43ecc9b7e33f8db9c94c7429374a.
-    if ! (cd "$runtime" && shasum -a 256 -c <<'SUMS'
-37accdfb259f9228c1e5049e8bc3dcc2c996fa17c7fda542eed977237af71a9e  os_version_check.c
-1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d  LICENSE.TXT
-SUMS
-    ); then
+    if ! (cd "$runtime" && shasum -a 256 --strict -c "$shell_root/LLVM-COMPILER-RT.sha256"); then
         printf 'Compiler-rt inputs must match the pinned public source and license.\n' >&2
         exit 1
     fi

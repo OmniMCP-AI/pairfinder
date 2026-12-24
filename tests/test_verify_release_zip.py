@@ -22,10 +22,10 @@ RUST_HELPERS = {
         "sftp", "space", "wiki", "zip",
     )
 }
+COMPILER_RT_LICENSE = "Contents/Resources/LLVM-Compiler-RT/LICENSE.TXT"
 BASE_FILES = """
 Contents/Info.plist
 Contents/Resources/PairFinder.icns
-Contents/Resources/LLVM-Compiler-RT/LICENSE.TXT
 Contents/Resources/Rust-Standard-Library/COPYRIGHT-library.html
 Contents/Resources/Rust-Standard-Library/compiler-builtins/LICENSE.txt
 Contents/Resources/Rust-Standard-Library/compiler-builtins/libm/LICENSE.txt
@@ -64,6 +64,14 @@ class ReleasePayloadTests(unittest.TestCase):
         directory = Path(temporary.name)
         self.candidate = directory / "candidate/PairFinder.app"
         self.extracted = directory / "extracted/PairFinder.app"
+        manifest = directory / "LLVM-COMPILER-RT.sha256"
+        write_text(manifest,
+                   "0" * 64 + "  os_version_check.c\n"
+                   "f00417e9fbe4b6996cf7b1058f7bfcf320e75203953144de34ef3d134ddad70c  LICENSE.TXT\n")
+        pinned_checksums = patch.object(verifier, "COMPILER_RT_CHECKSUMS", manifest)
+        pinned_checksums.start()
+        self.addCleanup(pinned_checksums.stop)
+        write_text(self.candidate / COMPILER_RT_LICENSE, "LLVM compiler-rt license fixture\n")
         for name in BASE_FILES:
             write_file(self.candidate, name)
         resources = self.candidate / "Contents/Resources"
@@ -142,6 +150,20 @@ esac
         self.copy_to_extracted()
 
         with self.assertRaisesRegex(ValueError, "differs from the release source.*CARGO-THIRD-PARTY-NOTICES"):
+            verifier.verify_payload(self.candidate, self.extracted)
+
+    def test_rejects_the_compiler_rt_license_changed_in_both_candidate_and_zip(self):
+        write_text(self.candidate / COMPILER_RT_LICENSE, "Different license text\n")
+        self.copy_to_extracted()
+
+        with self.assertRaisesRegex(ValueError, "Candidate notice differs from the pinned SHA-256.*LLVM-Compiler-RT"):
+            verifier.verify_payload(self.candidate, self.extracted)
+
+    def test_rejects_the_compiler_rt_license_changed_only_in_the_zip(self):
+        self.copy_to_extracted()
+        write_text(self.extracted / COMPILER_RT_LICENSE, "Different license text\n")
+
+        with self.assertRaisesRegex(ValueError, "ZIP notice differs from the pinned SHA-256.*LLVM-Compiler-RT"):
             verifier.verify_payload(self.candidate, self.extracted)
 
     def test_accepts_the_drive_release_inventory_with_module_and_toolchain_notices(self):

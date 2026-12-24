@@ -248,20 +248,17 @@ same dynamic libraries. Separate baseline and alternate command-line probes
 agreed on Swift `#available`, Clang `__builtin_available`, and direct calls
 to the two other compiler-rt version-check entry points on macOS 27.2.1.
 
-To repeat the alternate link, copy the two pinned upstream files into a
-temporary build directory and check their SHA-256 digests with
-`shasum -a 256`. Compile the C file using
+To repeat the alternate link, copy `lib/builtins/os_version_check.c` and
+`LICENSE.TXT` from the pinned Swift LLVM revision into a temporary build
+directory. From that directory, check their SHA-256 digests with
+`shasum -a 256 -c` and the path to the checked-in
+[`LLVM-COMPILER-RT.sha256`](LLVM-COMPILER-RT.sha256) manifest. Compile the C file using
 `xcrun --sdk macosx clang -target arm64-apple-macos13.0 -isysroot <sdk> -O2 -c os_version_check.c -o os_version_check.public.o`.
 Pass `-Xlinker <absolute-path-to-os_version_check.public.o>` and
 `-Xlinker -map -Xlinker <absolute-path-to-link-map>` to the release
 `swift build --product MacShellSpike` invocation. Match the index in the
 map's live symbol table to the index in its object table and compare
 `otool -L` against a stock link from the same toolchain.
-
-| Pinned compiler-rt file | SHA-256 |
-| --- | --- |
-| `lib/builtins/os_version_check.c` | `37accdfb259f9228c1e5049e8bc3dcc2c996fa17c7fda542eed977237af71a9e` |
-| `LICENSE.TXT` | `1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d` |
 
 The normal release assembly also ran with a temporary Swift wrapper supplying
 that object and map. The packaged executable resolved the same live symbol
@@ -300,7 +297,8 @@ bash prototypes/mac-shell/build-app.sh --release-candidate ./target/compiler-rt 
 ```
 
 `--release-candidate` selects the optimized build and checks both input
-digests before compiling the runtime for macOS 13. The packager publishes
+digests against `LLVM-COMPILER-RT.sha256` before compiling the runtime for
+macOS 13. The packager publishes
 `PairFinder.app` only after the Swift link map assigns the live
 `___isPlatformVersionAtLeast` symbol to the public object, shows zero static
 archive members, and the build has included all eight Rust toolchain notices.
@@ -345,8 +343,10 @@ helpers from the default Cargo build, the app executable, and the fixed set of
 candidate files for the plist, icon and notices. The verifier compares the
 plist and each resource file byte for byte with the pre-signing candidate and
 checks executable paths and permissions. It also checks the PairFinder license
-and Cargo notices in both apps against the checked-in copies and records the
-source comparison in the receipt.
+and Cargo notices in both apps against the checked-in copies. The verifier
+checks the compiler-rt license in both apps against the `LICENSE.TXT` SHA-256
+pin in `LLVM-COMPILER-RT.sha256` using local files. The receipt records both
+source checks.
 
 For a candidate built with `--with-drive-create`, use the same Go toolchain on
 `PATH` and make the matching build module cache available to Go. Set
