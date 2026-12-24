@@ -33,6 +33,7 @@ const FOLDER_CHANGED: &str =
     "The selected Google Drive folder changed or is unavailable. Browse its parent and select it again.";
 const SOURCE_CHANGED: &str =
     "The selected file changed or is unavailable. Refresh the folder and select it again.";
+const TEXT_ONLY: &str = "Preview is available for UTF-8 text files.";
 const METADATA_ONLY: &str = "This Google Drive remote has metadata-only access. To preview or download files, configure and reconnect it in rclone with the drive.readonly scope.";
 const DESTINATION: &str = "The selected local folder is unavailable or protected.";
 const DOWNLOAD_FOLDER_CHANGED: &str =
@@ -599,7 +600,7 @@ impl Bridge {
         self.check_source_folder(selection).await?;
         let entry = self.reviewed_entry(selection).await?;
         if !entry.text {
-            return Err("Preview is available for UTF-8 text files.");
+            return Err(TEXT_ONLY);
         }
         let size = entry.size.ok_or(SOURCE_CHANGED)?;
         if size > MAX_PREVIEW_FILE {
@@ -613,8 +614,10 @@ impl Bridge {
         if bytes.len() as u64 != size || checksum(&bytes) != selection.sha256 {
             return Err(SOURCE_CHANGED);
         }
-        let text = std::str::from_utf8(&bytes)
-            .map_err(|_| "Preview is available for UTF-8 text files.")?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| TEXT_ONLY)?;
+        if bytes.contains(&0) {
+            return Err(TEXT_ONLY);
+        }
         let mut end = text.len().min(MAX_PREVIEW_SAMPLE);
         while !text.is_char_boundary(end) {
             end -= 1;
@@ -942,6 +945,7 @@ fn listed_entries(rows: Vec<DriveRow>) -> Result<Vec<Entry>, &'static str> {
             if !valid_leaf(&row.name) || counts.get(&row.name) != Some(&1) || row.id.is_empty() {
                 return None;
             }
+            let text = !row.is_dir && is_text_file(&row.name, &row.mime_type);
             Some(Entry {
                 name: row.name,
                 id: row.id,
@@ -952,13 +956,39 @@ fn listed_entries(rows: Vec<DriveRow>) -> Result<Vec<Entry>, &'static str> {
                     .get("sha256")
                     .filter(|hash| valid_hash(hash))
                     .map(|hash| hash.to_ascii_lowercase()),
-                text: row.mime_type.starts_with("text/"),
+                text,
             })
         })
         .collect();
     entries
         .sort_by(|left, right| (!left.directory, &left.name).cmp(&(!right.directory, &right.name)));
     Ok(entries)
+}
+
+fn is_text_file(name: &str, mime_type: &str) -> bool {
+    let mime_type = mime_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match mime_type.as_str() {
+        "" | "application/octet-stream" => {
+            const TEXT_EXTENSIONS: &[&str] = &[
+                "txt", "md", "markdown", "csv", "tsv", "log", "json", "xml", "yaml", "yml", "toml",
+            ];
+            Path::new(name)
+                .extension()
+                .and_then(OsStr::to_str)
+                .is_some_and(|extension| {
+                    TEXT_EXTENSIONS
+                        .iter()
+                        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+                })
+        }
+        "application/json" | "application/xml" => true,
+        _ => mime_type.starts_with("text/"),
+    }
 }
 
 fn relay_arg(value: &OsStr) -> Result<&str, &'static str> {

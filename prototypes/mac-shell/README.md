@@ -1403,12 +1403,15 @@ names, and unsupported path components are omitted. An incomplete provider
 listing prompts you to check the account and refresh.
 
 **Preview Text** shows up to 32 KiB of a UTF-8 text file after reading and verifying
-the selected revision in memory. Preview supports files up to 8 MiB. **Download…**
-lets you review the selected file and local destination before copying a single
-file up to 512 MiB. Both check the source identity, byte count, and SHA-256 from
-Google Drive. When you open a folder from a listing, both actions also verify
-that the path still points to the selected Drive folder before and after reading
-the file. Browse its parent and select the folder again if it changed.
+the selected revision in memory. If Drive reports `application/octet-stream` or
+omits the MIME type, PairFinder recognizes common text extensions such as `.txt`,
+`.md`, and `.csv`. Preview supports files up to 8 MiB and rejects files with NUL
+bytes. **Download…** lets you review the selected file and local destination
+before copying a single file up to 512 MiB. Both check the source identity, byte
+count, and SHA-256 from Google Drive. When you open a folder from a listing, both
+actions also verify that the path still points to the selected Drive folder
+before and after reading the file. Browse its parent and select the folder again
+if it changed.
 PairFinder checks that the local folder chosen for the review is
 still the same directory before it reads the file and again before publishing
 the download. Choose the destination again if the folder changed. The download

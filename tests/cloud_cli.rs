@@ -131,7 +131,8 @@ lsjson:'Team Work:Reports')
         printf 'ERROR: listing incomplete with private diagnostics\n' >&2
     fi
     if [ -n "${MOCK_SIZE:-}" ]; then
-        printf '[{"Name":"Status.txt","ID":"team","IsDir":false,"Size":%s,"MimeType":"text/plain","Hashes":{"sha256":"%s"}}]' "$MOCK_SIZE" "$MOCK_HASH"
+        printf '[{"Name":"%s","ID":"team","IsDir":false,"Size":%s,"MimeType":"%s","Hashes":{"sha256":"%s"}}]' \
+            "${MOCK_NAME:-Status.txt}" "$MOCK_SIZE" "${MOCK_MIME-text/plain}" "$MOCK_HASH"
         exit 0
     fi
     printf '[{"Name":"Status.txt","ID":"team","IsDir":false,"Size":5,"MimeType":"text/plain","Hashes":{"sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}}]'
@@ -142,7 +143,7 @@ cat:'Team Work:Reports')
     *) exit 2 ;;
     esac
     IFS= read -r name
-    [ "$name" = Status.txt ] || exit 1
+    [ "$name" = "${MOCK_NAME:-Status.txt}" ] || exit 1
     if [ -n "${MOCK_TRANSFER_MARKER:-}" ]; then
         printf '%s' started > "$MOCK_TRANSFER_MARKER"
     fi
@@ -990,6 +991,87 @@ fn transfer_access_failure_with_matching_bytes_exposes_no_content() {
     assert!(output.stderr.is_empty());
     assert!(!String::from_utf8_lossy(&output.stdout).contains("private credential"));
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+}
+
+#[test]
+fn cloud_text_preview_uses_the_drive_mime_type_and_known_suffixes() {
+    let fixture = Fixture::new();
+    let transfer_marker = fixture.0.path().join("started");
+    for (name, mime_type, is_text) in [
+        ("Status.MD", "Application/Octet-Stream", true),
+        ("Status.yml", "", true),
+        ("Status", "application/json", true),
+        ("Status", "application/xml", true),
+        ("Status", "text/plain", true),
+        ("Status.txt", "image/png", false),
+        ("Status.bin", "application/octet-stream", false),
+    ] {
+        let request = |args: &[&str]| -> Value {
+            let output = fixture
+                .command(args, "")
+                .env("MOCK_SIZE", "5")
+                .env("MOCK_HASH", DIGEST)
+                .env("MOCK_NAME", name)
+                .env("MOCK_MIME", mime_type)
+                .env("MOCK_TRANSFER_MARKER", &transfer_marker)
+                .output()
+                .unwrap();
+            serde_json::from_slice(&output.stdout).unwrap()
+        };
+
+        let listing = request(&["list", "Team Work", "Reports"]);
+        assert_eq!(listing["entries"][0]["text"], is_text, "{listing}");
+        let preview = request(&[
+            "preview",
+            "Team Work",
+            "Reports",
+            name,
+            "team",
+            DIGEST,
+            "reports-id",
+        ]);
+        if is_text {
+            assert_eq!(preview, json!({"preview": "hello", "truncated": false}));
+            fs::remove_file(&transfer_marker).unwrap();
+        } else {
+            assert!(preview.get("preview").is_none(), "{name}: {preview}");
+            assert!(preview["error"].as_str().unwrap().contains("UTF-8"));
+            assert!(!transfer_marker.exists(), "Read {name} ({mime_type})");
+        }
+    }
+}
+
+#[test]
+fn cloud_preview_rejects_non_text_outside_the_visible_sample() {
+    let fixture = Fixture::new();
+    let source = fixture.0.path().join("source");
+    let mut body = vec![b'a'; 32 * 1024 + 1];
+    for (description, byte) in [("NUL", 0), ("invalid UTF-8", 0xff)] {
+        *body.last_mut().unwrap() = byte;
+        fs::write(&source, &body).unwrap();
+        let hash = format!("{:x}", Sha256::digest(&body));
+        let output = fixture
+            .command(
+                &[
+                    "preview",
+                    "Team Work",
+                    "Reports",
+                    "Status.txt",
+                    "team",
+                    &hash,
+                    "reports-id",
+                ],
+                "",
+            )
+            .env("MOCK_SIZE", body.len().to_string())
+            .env("MOCK_HASH", &hash)
+            .env("MOCK_BODY", &source)
+            .output()
+            .unwrap();
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(result.get("preview").is_none(), "Accepted {description}");
+        assert!(result["error"].as_str().unwrap().contains("UTF-8"));
+    }
 }
 
 #[test]
