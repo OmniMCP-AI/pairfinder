@@ -2096,6 +2096,34 @@ temporary Launch Services registration, fixture preferences and files when
 it exits. The benchmark bundle uses a unique identifier with Finder Services
 and URL scheme registrations removed.
 
+#### Local foreground acceptance
+
+On 2026-12-24, `bash tests/benchmark_native_listing.sh 7` passed on an
+Apple M4 Mac mini (Mac16,10) with 24 GiB RAM, macOS 27.3.1 (26C91) and an
+internal APFS SSD. The optimized benchmark bundle was built from
+`b192d2b12dc4e124188667d19ef5b4b8062ecc29` with Xcode 27.0 and Rust 1.98.0.
+Each trial launched a fresh process with an isolated home and opened the same
+newly created, cache-warm directory of 100,000 empty regular files. Trial 1
+was the first launch of the new bundle. OS caches stayed in place. The probe
+confirmed a different visible filename after scrolling and verified all
+100,000 rows every time.
+
+| Trial | First accessible window | First visible file | Scroll confirmed | All 100,000 rows |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 0.808348 s | 0.869393 s | 0.878592 s | 1.050698 s |
+| 2 | 0.541401 s | 0.574233 s | 0.584003 s | 0.794874 s |
+| 3 | 0.506483 s | 0.534920 s | 0.544520 s | 0.728316 s |
+| 4 | 0.526372 s | 0.563561 s | 0.571811 s | 0.752134 s |
+| 5 | 0.475512 s | 0.513016 s | 0.521783 s | 0.695489 s |
+| 6 | 0.462742 s | 0.489244 s | 0.497144 s | 0.679457 s |
+| 7 | 0.479957 s | 0.510215 s | 0.520172 s | 0.703924 s |
+
+All seven launches exposed an accessible window in under 1.5 seconds and
+confirmed a scroll in under 1 second. The first launch confirmed a scroll in
+0.879 seconds. [Tracking issue #10](https://github.com/OmniMCP-AI/pairfinder/issues/10)
+
+#### Earlier measurements
+
 The earlier probe accepted a different folder with the same filenames and row
 count in a hosted diagnostic. The exact-fixture check rejected that folder
 before moving the scrollbar. Given a symlink to the fixture, the foreground
@@ -2117,7 +2145,7 @@ A separate instrumented build on the same hosted macOS version measured
 with 0.828–1.047 seconds on repeats. Attachment to the first accessibility
 observation of the window took 1.098–1.685 seconds. The instrumentation and
 accessibility observation affect timing. The stock run remains the
-acceptance result, and issue 10 remains open.
+acceptance measurement at that revision.
 [Hosted startup phase diagnostic](https://github.com/OmniMCP-AI/pairfinder/actions/runs/50818805995/job/156835673889)
 
 On 2026-12-21, commit `de608c2bf74a4d8ca2ceed8301ffdb99aaf85a3d` ran with
