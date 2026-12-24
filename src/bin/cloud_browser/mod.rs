@@ -412,8 +412,26 @@ impl Bridge {
     }
 
     async fn check_account(&mut self, remote: &str, relay: bool) -> Result<(), &'static str> {
-        if !self.accounts(relay).await?.contains(remote) {
+        let remotes = self.configured_remotes(relay).await?;
+        if !remotes
+            .iter()
+            .any(|candidate| candidate.backend == "drive" && candidate.name == remote)
+        {
             return Err("The selected Google Drive remote is no longer configured in rclone.");
+        }
+        if !relay {
+            let namespace: String = remote.chars().map(simple_uppercase).collect();
+            let shared_namespace = remotes.iter().any(|candidate| {
+                candidate.name != remote
+                    && candidate
+                        .name
+                        .chars()
+                        .map(simple_uppercase)
+                        .eq(namespace.chars())
+            });
+            if shared_namespace && has_remote_env_override(&namespace) {
+                return Err("This Google Drive remote shares an rclone environment override with another remote. Rename one remote or move the override into the intended remote’s rclone configuration and unset the environment variable.");
+            }
         }
         Ok(())
     }
@@ -460,6 +478,19 @@ impl Bridge {
     }
 
     async fn accounts(&mut self, relay: bool) -> Result<BTreeSet<String>, &'static str> {
+        Ok(self
+            .configured_remotes(relay)
+            .await?
+            .into_iter()
+            .filter(|remote| remote.backend == "drive" && valid_remote(&remote.name))
+            .map(|remote| remote.name)
+            .collect())
+    }
+
+    async fn configured_remotes(
+        &mut self,
+        relay: bool,
+    ) -> Result<Vec<ConfiguredRemote>, &'static str> {
         let mut bytes = Vec::new();
         let args = &["listremotes", "--json"];
         let command = if relay {
@@ -476,13 +507,7 @@ impl Bridge {
                     error
                 }
             })?;
-        let remotes: Vec<ConfiguredRemote> =
-            serde_json::from_slice(&bytes).map_err(|_| INVALID_RESPONSE)?;
-        Ok(remotes
-            .into_iter()
-            .filter(|remote| remote.backend == "drive" && valid_remote(&remote.name))
-            .map(|remote| remote.name)
-            .collect())
+        serde_json::from_slice(&bytes).map_err(|_| INVALID_RESPONSE)
     }
 
     async fn list(&mut self, target: &str) -> Result<Vec<Entry>, &'static str> {
@@ -918,6 +943,48 @@ fn valid_remote(name: &str) -> bool {
         && name
             .chars()
             .all(|character| character.is_alphanumeric() || "._-+@ ".contains(character))
+}
+
+fn has_remote_env_override(namespace: &str) -> bool {
+    env::vars_os().any(|(key, _)| {
+        let Some(key) = key
+            .to_str()
+            .and_then(|key| key.strip_prefix("RCLONE_CONFIG_"))
+        else {
+            return false;
+        };
+        let mut key = key.chars();
+        // Go and Rust may use different Unicode versions. For the collision
+        // check only, compare non-ASCII key characters in the same casing.
+        let matches_namespace = namespace.chars().all(|expected| {
+            key.next().is_some_and(|character| {
+                character == expected
+                    || (!character.is_ascii() && simple_uppercase(character) == expected)
+            })
+        });
+        matches_namespace && key.next() == Some('_') && key.next().is_some()
+    })
+}
+
+fn simple_uppercase(character: char) -> char {
+    // Use single-character mappings, as rclone does, and preserve punctuation.
+    match character {
+        // These Greek letters have single-character uppercase forms even
+        // though Rust's full uppercase mapping expands them.
+        '\u{1f80}'..='\u{1f87}' | '\u{1f90}'..='\u{1f97}' | '\u{1fa0}'..='\u{1fa7}' => {
+            char::from_u32(character as u32 + 8).unwrap_or(character)
+        }
+        '\u{1fb3}' => '\u{1fbc}',
+        '\u{1fc3}' => '\u{1fcc}',
+        '\u{1ff3}' => '\u{1ffc}',
+        _ => {
+            let mut uppercase = character.to_uppercase();
+            match (uppercase.next(), uppercase.next()) {
+                (Some(uppercase), None) => uppercase,
+                _ => character,
+            }
+        }
+    }
 }
 
 fn valid_leaf(name: &str) -> bool {

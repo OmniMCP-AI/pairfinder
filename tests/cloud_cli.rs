@@ -9,6 +9,7 @@ use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
 const DIGEST: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+const CASE_DISTINCT_REMOTES: &str = r#"[{"name":"Personal","type":"drive"},{"name":"Team Work","type":"drive"},{"name":"personal","type":"drive"}]"#;
 
 struct Fixture(TempDir);
 
@@ -53,11 +54,16 @@ listremotes:--json)
         printf '%s' '[{"name":"Ephemeral","type":"drive"}]'
         exit 0
     fi
-    printf '%s' '[{"name":"Personal","type":"drive"},{"name":"Team Work","type":"drive"},{"name":"工作+user@team","type":"drive"},{"name":"Backups","type":"s3","description":"Example\nFake: drive"}]'
+    if [ -n "${MOCK_REMOTES:-}" ]; then
+        printf '%s' "$MOCK_REMOTES"
+    else
+        printf '%s' '[{"name":"Personal","type":"drive"},{"name":"Team Work","type":"drive"},{"name":"工作+user@team","type":"drive"},{"name":"Backups","type":"s3","description":"Example\nFake: drive"}]'
+    fi
     ;;
 config:redacted)
     case "$3" in
     Personal) printf '%s\n' '[Personal]' 'type = drive' 'team_drive = ' 'token = XXX' ;;
+    'StraßeDrive'|'STRASSEDRIVE') printf '[%s]\ntype = drive\n' "$3" ;;
     Ephemeral) printf '%s\n' '[Ephemeral]' ;;
     'Team Work')
         if [ "${MOCK_MODE:-}" = unreadable-config ]; then exit 1; fi
@@ -68,7 +74,10 @@ config:redacted)
     *) exit 1 ;;
     esac
     ;;
-lsjson:'Personal:'|lsjson:'工作+user@team:'|lsjson:'Ephemeral:')
+lsjson:'personal:')
+    printf '[{"Name":"Shared.txt","ID":"shared","IsDir":false,"Size":5}]'
+    ;;
+lsjson:'Personal:'|lsjson:'工作+user@team:'|lsjson:'Ephemeral:'|lsjson:'StraßeDrive:'|lsjson:'STRASSEDRIVE:'|lsjson:'Personalɤ:'|lsjson:'personalɤ:')
     printf '[{"Name":"Personal.txt","ID":"personal","IsDir":false,"Size":4}]'
     ;;
 lsjson:'Team Work:')
@@ -163,6 +172,7 @@ esac
             .args(args)
             .env("PAIRFINDER_RCLONE", self.0.path().join("rclone"))
             .env_remove("PAIRFINDER_DRIVE_CREATE")
+            .env_remove("MOCK_REMOTES")
             .env("MOCK_MODE", mode);
         command
     }
@@ -281,6 +291,170 @@ fn browses_only_the_selected_drive_and_folder() {
         .contains("complete folder listing"));
     assert!(partial.get("entries").is_none());
     assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn case_distinct_drive_remotes_reject_a_shared_environment_override() {
+    let fixture = Fixture::new();
+    let destination = fixture.0.path().join("destination");
+    fs::create_dir(&destination).unwrap();
+    let identity = download_folder_identity(&destination);
+    let request = |args: &[&str]| {
+        let output = fixture
+            .command(args, "")
+            .env("MOCK_REMOTES", CASE_DISTINCT_REMOTES)
+            .env("RCLONE_CONFIG_PERSONAL_TOKEN", "fixture-override")
+            .output()
+            .unwrap();
+        assert!(output.stderr.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("fixture-override"));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+
+    assert_eq!(
+        request(&["accounts"]),
+        json!({"accounts": ["Personal", "Team Work", "personal"]})
+    );
+    for remote in ["Personal", "personal"] {
+        let list = request(&["list", remote, ""]);
+        let preview = request(&["preview", remote, "", "Shared.txt", "shared", DIGEST]);
+        let download = request(&[
+            "download-reviewed",
+            remote,
+            "",
+            "Shared.txt",
+            "shared",
+            DIGEST,
+            destination.to_str().unwrap(),
+            &identity,
+        ]);
+        let error = list["error"].as_str().unwrap_or_default();
+        assert!(error.contains("Rename"), "{remote}: {list}");
+        assert!(error.contains("rclone configuration"), "{remote}: {list}");
+        assert_eq!(list, json!({"error": error}));
+        assert_eq!(preview, list);
+        assert_eq!(download, list);
+    }
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+
+    let (_, expected) = fixture.run(&["list", "Team Work", "Reports"], "");
+    assert_eq!(request(&["list", "Team Work", "Reports"]), expected);
+    let relay = request(&["relay-list", "Personal", ""]);
+    assert_eq!(relay["location"], "my_drive", "{relay}");
+}
+
+#[test]
+fn case_distinct_drive_remotes_can_be_browsed_without_a_shared_override() {
+    let fixture = Fixture::new();
+    for (remote, file) in [("Personal", "Personal.txt"), ("personal", "Shared.txt")] {
+        let output = fixture
+            .command(&["list", remote, ""], "")
+            .env("MOCK_REMOTES", CASE_DISTINCT_REMOTES)
+            .env(
+                "RCLONE_CONFIG_TEAM WORK_ROOT_FOLDER_ID",
+                "unrelated-override",
+            )
+            .output()
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["entries"][0]["name"], file, "{remote}: {reply}");
+    }
+}
+
+#[test]
+fn a_different_backend_can_share_the_selected_drives_environment_override() {
+    let fixture = Fixture::new();
+    // Go's single-character uppercase of Greek ᾀ is ᾈ. An explicitly
+    // empty override still takes precedence over a value in the config file.
+    let output = fixture
+        .command(&["list", "ᾀDrive", ""], "")
+        .env(
+            "MOCK_REMOTES",
+            r#"[{"name":"ᾀDrive","type":"drive"},{"name":"ᾈDRIVE","type":"s3"}]"#,
+        )
+        .env("RCLONE_CONFIG_ᾈDRIVE_TEAM_DRIVE", "")
+        .output()
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(reply["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("shares an rclone environment override"));
+}
+
+#[test]
+fn unicode_remotes_reject_a_shared_key_spelled_by_older_rclone() {
+    let fixture = Fixture::new();
+    for remote in ["Personalɤ", "personalɤ"] {
+        let output = fixture
+            .command(&["list", remote, ""], "")
+            .env(
+                "MOCK_REMOTES",
+                r#"[{"name":"Personalɤ","type":"drive"},{"name":"personalɤ","type":"drive"}]"#,
+            )
+            // Go's Unicode 15 tables leave ɤ unchanged when uppercasing.
+            .env("RCLONE_CONFIG_PERSONALɤ_TOKEN", "fixture-override")
+            .output()
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            reply["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("shares an rclone environment override"),
+            "{remote}: {reply}"
+        );
+    }
+}
+
+#[test]
+fn remotes_hidden_from_the_picker_can_share_an_environment_key() {
+    let fixture = Fixture::new();
+    let remote = "s".repeat(128);
+    let remotes = json!([
+        {"name": remote, "type": "drive"},
+        {"name": "ſ".repeat(128), "type": "drive"},
+    ]);
+    let key = format!("RCLONE_CONFIG_{}_TOKEN", "S".repeat(128));
+    let request = |args: &[&str]| {
+        let output = fixture
+            .command(args, "")
+            .env("MOCK_REMOTES", remotes.to_string())
+            .env(&key, "fixture-override")
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(request(&["accounts"]), json!({"accounts": [remote]}));
+    let reply = request(&["list", &remote, ""]);
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("shares an rclone environment override"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn unicode_remotes_with_distinct_environment_keys_can_be_browsed() {
+    let fixture = Fixture::new();
+    for remote in ["StraßeDrive", "STRASSEDRIVE"] {
+        let output = fixture
+            .command(&["list", remote, ""], "")
+            .env(
+                "MOCK_REMOTES",
+                r#"[{"name":"StraßeDrive","type":"drive"},{"name":"STRASSEDRIVE","type":"drive"}]"#,
+            )
+            .env("RCLONE_CONFIG_STRAßEDRIVE_ROOT_FOLDER_ID", "a-folder")
+            .output()
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            reply["entries"][0]["name"], "Personal.txt",
+            "{remote}: {reply}"
+        );
+    }
 }
 
 #[test]

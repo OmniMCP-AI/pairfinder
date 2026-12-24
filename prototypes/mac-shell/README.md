@@ -1346,6 +1346,11 @@ folder one level at a time and never synchronizes a drive.
 Set credentials and folder scope on each named remote. PairFinder ignores
 Drive-wide `RCLONE_DRIVE_*` environment defaults so they cannot reroute the
 selected account or widen its configured folder.
+rclone uppercases remote names in `RCLONE_CONFIG_<REMOTE>_*` variables. If two
+remote names share an uppercase form and a shared override is set, PairFinder
+blocks browsing, preview, and download for those remotes. Rename one remote or
+move the override into the intended remote’s rclone configuration and unset the
+environment variable.
 PairFinder also ignores shell-wide rclone listing and file selection filters.
 The browser lists the selected folder and reads only the reviewed file for
 preview or download. The remote's configured scope and permissions still apply.
