@@ -26,19 +26,22 @@ final class RecoveryFolderChoiceTests: XCTestCase {
     }
 
     func testRememberedRecoveryFolderSurvivesReopeningPreferences() throws {
-        let name = "pairfinder-recovery-\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        defer {
-            try? FileManager.default.removeItem(at: folder)
-            defaults.removePersistentDomain(forName: name)
-        }
+        let files = FileManager.default
+        let folder = files.temporaryDirectory
+            .appendingPathComponent("pairfinder-recovery-\(UUID())", isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        addTeardownBlock { try files.removeItem(at: folder) }
+
+        // macOS treats an absolute suite name as a plist path without its extension.
+        let suite = folder.appendingPathComponent("preferences").path
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
 
         let choice = try XCTUnwrap(RecoveryFolderChoice(path: Data(folder.path.utf8)))
         choice.remember(in: defaults)
+        XCTAssertTrue(defaults.synchronize())
+        XCTAssertTrue(files.fileExists(atPath: suite + ".plist"))
 
-        let reopened = try XCTUnwrap(UserDefaults(suiteName: name))
+        let reopened = try XCTUnwrap(UserDefaults(suiteName: suite))
         XCTAssertEqual(RecoveryFolderChoice.remembered(in: reopened)?.path, Data(folder.path.utf8))
     }
 }
