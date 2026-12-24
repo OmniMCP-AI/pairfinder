@@ -112,11 +112,17 @@ impl Monitor {
     }
 
     /// Keep the latest observation in each hour so refresh bursts cannot evict a week's evidence.
+    /// Drop readings from after this observation if the clock has moved back.
     pub fn record_sample(&mut self, volume: &str, reading: Reading) -> io::Result<()> {
         self.record_reading(volume, reading, true)
     }
 
-    fn record_reading(&mut self, volume: &str, reading: Reading, coalesce: bool) -> io::Result<()> {
+    fn record_reading(
+        &mut self,
+        volume: &str,
+        reading: Reading,
+        live_sample: bool,
+    ) -> io::Result<()> {
         if volume.is_empty()
             || volume.len() > 1024
             || reading.capacity == 0
@@ -134,6 +140,11 @@ impl Monitor {
             ));
         }
         let history = self.volumes.entry(volume.to_owned()).or_default();
+        if live_sample {
+            while history.back().is_some_and(|last| last.at > reading.at) {
+                history.pop_back();
+            }
+        }
         if let Some(last) = history.back() {
             if reading.at < last.at {
                 return Err(io::Error::new(
@@ -143,7 +154,8 @@ impl Monitor {
             }
             if reading.capacity != last.capacity {
                 history.clear();
-            } else if reading.at == last.at || (coalesce && reading.at / HOUR == last.at / HOUR) {
+            } else if reading.at == last.at || (live_sample && reading.at / HOUR == last.at / HOUR)
+            {
                 history.pop_back();
             }
         }

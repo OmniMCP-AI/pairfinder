@@ -158,6 +158,70 @@ fn counters(capacity: u64, free: u64) -> Value {
 }
 
 #[test]
+fn a_clock_correction_keeps_valid_history_and_applies_batch_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("space.json");
+
+    for day in 0..=1 {
+        batch(
+            &state,
+            day * DAY,
+            json!({"observations": {
+                "startup": counters(100, 30 - 2 * day),
+                "external": counters(100, 40 - 2 * day)
+            }}),
+        );
+    }
+    for at in [2 * DAY + 60, 3 * DAY] {
+        assert!(Command::new(env!("CARGO_BIN_EXE_pairfinder-space"))
+            .arg(&state)
+            .args([
+                "sample",
+                "startup",
+                &at.to_string(),
+                "100000000000",
+                "60000000000"
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+
+    let observations = json!({"startup": counters(100, 26), "external": counters(100, 36)});
+    let corrected = batch(
+        &state,
+        2 * DAY,
+        json!({"observations": observations, "action": "reserve", "value": 27 * GB}),
+    );
+    assert_eq!(corrected["reserve"], 27 * GB);
+    assert_eq!(
+        corrected["volumes"]["startup"],
+        json!({"warning": true, "message": "Free space is below your reserve"})
+    );
+    assert_eq!(
+        corrected["volumes"]["external"]["message"],
+        "4.0 GB consumed in 2.0 days; reserve reached in about 4.5 days"
+    );
+
+    let reloaded = batch(&state, 2 * DAY, json!({"observations": observations}));
+    assert_eq!(reloaded, corrected);
+
+    let forecast = batch(
+        &state,
+        3 * DAY,
+        json!({
+            "observations": {"startup": counters(100, 24), "external": counters(100, 34)},
+            "action": "reserve", "value": 20 * GB
+        }),
+    );
+    assert_eq!(
+        forecast["volumes"]["startup"]["message"],
+        "6.0 GB consumed in 3.0 days; reserve reached in about 2.0 days"
+    );
+}
+
+#[test]
 fn a_remounted_volume_starts_fresh_while_other_volumes_keep_their_history() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("space.json");
