@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 import PaneNavigation
 @testable import MacShellSpike
@@ -19,6 +20,16 @@ final class BrowserStartupTests: XCTestCase {
     func testOrdinaryLaunchKeepsTheSavedActivePane() async throws {
         try await assertRestoredBrowser(launchFolder: nil, activeLeft: "/Restored Left",
                                         activePane: .right, addedHistory: false)
+    }
+
+    @MainActor
+    func testTallPanePublishesEnoughRowsToScrollWhileListingIsActive() async throws {
+        try await checkPublication(scrollableRowCount: 76, fillsViewportWhileLoading: true)
+    }
+
+    @MainActor
+    func testShortPaneCoalescesRowsAfterTheInitialBatch() async throws {
+        try await checkPublication(scrollableRowCount: 21, fillsViewportWhileLoading: false)
     }
 
     @MainActor
@@ -79,5 +90,73 @@ final class BrowserStartupTests: XCTestCase {
         var history = left.navigation
         history.back()
         XCTAssertEqual(history.path, addedHistory ? "/Restored Left" : "/Previous")
+    }
+
+    @MainActor
+    private func checkPublication(scrollableRowCount: Int, fillsViewportWhileLoading: Bool) async throws {
+        let files = FileManager.default
+        let fixture = files.temporaryDirectory.appendingPathComponent("pairfinder-publishing-\(UUID().uuidString)")
+        try files.createDirectory(at: fixture, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: fixture) }
+        let adapter = fixture.appendingPathComponent("pairfinder-list")
+        try #"""
+        #!/usr/bin/perl
+        $| = 1;
+        alarm 10;
+        my $folder = $ARGV[0];
+        sub emit_rows { print join '', map { "f$folder/Row $_.txt\0" } ($_[0] .. $_[1]); }
+        sub wait_for { select undef, undef, undef, 0.002 until -e "$folder/$_[0]"; }
+        emit_rows(1, 1);
+        wait_for('batch');
+        emit_rows(2, 64);
+        wait_for('overflow');
+        emit_rows(65, 67);
+        select undef, undef, undef, 0.025;
+        emit_rows(68, 76);
+        wait_for('finish');
+        emit_rows(77, 90);
+        """#.write(to: adapter, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: adapter.path)
+
+        let pane = PaneModel(path: Data(fixture.path.utf8), listingExecutable: adapter.path,
+                             startsListing: false, listingPublishDelay: .seconds(5))
+        defer { pane.stop() }
+        pane.updateListingViewportRows(scrollableRowCount)
+        var publications: [Int] = []
+        let observation = pane.$items.sink { items in
+            if !items.isEmpty { publications.append(items.count) }
+        }
+        defer { observation.cancel() }
+
+        pane.reload()
+        try await waitUntil { !publications.isEmpty }
+        XCTAssertEqual(publications, [1])
+
+        try Data().write(to: fixture.appendingPathComponent("batch"))
+        try await waitUntil { publications.count > 1 }
+        XCTAssertEqual(publications, [1, 64])
+
+        try Data().write(to: fixture.appendingPathComponent("overflow"))
+        if fillsViewportWhileLoading {
+            try await waitUntil(timeout: 2) { publications.count > 2 }
+            XCTAssertTrue(pane.loading)
+        }
+
+        try Data().write(to: fixture.appendingPathComponent("finish"))
+        try await waitUntil { !pane.loading }
+        XCTAssertNil(pane.listingError)
+        XCTAssertEqual(publications, fillsViewportWhileLoading ? [1, 64, 76, 90] : [1, 64, 90])
+    }
+
+    @MainActor
+    private func waitUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) async throws {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        while !condition() {
+            guard ProcessInfo.processInfo.systemUptime < deadline else {
+                XCTFail("The expected listing update did not arrive")
+                throw CocoaError(.userCancelled)
+            }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
     }
 }

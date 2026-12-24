@@ -16,6 +16,7 @@ struct PaneTable: NSViewRepresentable {
     let wantsFocus: Bool
     var focusRequest = 0
     var showsThumbnails = true
+    var onScrollableRowCountChange: (Int) -> Void = { _ in }
     let onFocus: () -> Void
     let onSelect: ([Item]) -> Void
     let onOpen: (Item) -> Void
@@ -59,7 +60,10 @@ struct PaneTable: NSViewRepresentable {
         table.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: true)
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
 
-        let scroll = NSScrollView()
+        let scroll = PaneScrollView()
+        scroll.onScrollableRowCountChange = { [weak coordinator] count in
+            coordinator?.view.onScrollableRowCountChange(count)
+        }
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.documentView = table
@@ -70,11 +74,33 @@ struct PaneTable: NSViewRepresentable {
         guard let table = scroll.documentView as? FileTable else { return }
         if table.rowHeight != rowHeight { table.rowHeight = rowHeight }
         context.coordinator.update(self, table: table)
+        (scroll as? PaneScrollView)?.reportScrollableRowCount()
     }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
         if let table = scroll.documentView as? FileTable {
             coordinator.cancelThumbnails(in: table)
+        }
+    }
+
+    private final class PaneScrollView: NSScrollView {
+        var onScrollableRowCountChange: ((Int) -> Void)?
+        private var scrollableRowCount: Int?
+
+        override func tile() {
+            super.tile()
+            reportScrollableRowCount()
+        }
+
+        func reportScrollableRowCount() {
+            guard let table = documentView as? NSTableView else { return }
+            let height = contentView.bounds.height
+            let stride = table.rowHeight + table.intercellSpacing.height
+            guard height.isFinite, height > 0, stride.isFinite, stride > 0 else { return }
+            let count = Int(height / stride) + 1
+            guard count != scrollableRowCount else { return }
+            scrollableRowCount = count
+            onScrollableRowCountChange?(count)
         }
     }
 

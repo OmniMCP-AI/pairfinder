@@ -2215,6 +2215,17 @@ before and 17.4 to 40.4 ms after. These runs measured pane-model publication
 and scheduling. Cold launch, visible rows and keyboard control require the
 native window probes.
 
+The pane still publishes at one and 64 rows. If those rows fit in the native
+viewport, it also publishes as soon as enough rows arrive to scroll. The
+threshold uses the viewport height, row height and spacing between rows.
+
+Seven alternating pairs of fresh processes hosted the native browser offscreen
+in a debug build on an Apple M4 Mac mini running macOS 27.3.1. At Max density,
+the 1,555-point viewport could fit the adapter's first 64 rows. After the
+adapter released 32 more rows, median time to confirmed scrolling fell from
+179.0 ms to 26.7 ms. Both versions displayed all 100,000 rows in every run.
+The foreground cold first-scroll target remains open.
+
 ### Stalled SMB check
 
 On the same Mac, the left pane browsed a real read-only SMB2 share mounted

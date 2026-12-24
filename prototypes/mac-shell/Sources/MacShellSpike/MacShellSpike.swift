@@ -67,6 +67,7 @@ final class PaneModel: ObservableObject {
     private(set) var generation = 0
     private(set) var rowOrder = 0
     private var unpublishedItems: [Item] = []
+    private var viewportBatchSize = PaneModel.initialBatchSize
     private var publication: DispatchWorkItem?
     private var sorting: Task<Void, Never>?
     private var filtering: Task<Void, Never>?
@@ -75,6 +76,7 @@ final class PaneModel: ObservableObject {
     private let worker = ListingWorker()
     private let listingExecutable: String
     private let listingIdleTimeout: TimeInterval
+    private let listingPublishDelay: DispatchTimeInterval
     private let mountSource: (String) -> CachedMounts.Source?
     private var listingIdleDeadline = DispatchTime.now()
     private var listingWatchdog: DispatchWorkItem?
@@ -140,9 +142,11 @@ final class PaneModel: ObservableObject {
 
     init(path: Data, listingExecutable: String = AdapterLocator.executable("pairfinder-list", override: "PAIRFINDER_LIST"),
          listingIdleTimeout: TimeInterval = 10, startsListing: Bool = true,
+         listingPublishDelay: DispatchTimeInterval = .milliseconds(150),
          mountSource: @escaping (String) -> CachedMounts.Source? = CachedMounts.source(at:)) {
         self.listingExecutable = listingExecutable
         self.listingIdleTimeout = listingIdleTimeout
+        self.listingPublishDelay = listingPublishDelay
         self.mountSource = mountSource
         tabState = PaneTabs(navigation: PaneNavigation(rawPath: path))
         if startsListing { reload() }
@@ -388,11 +392,18 @@ final class PaneModel: ObservableObject {
         }
     }
 
+    func updateListingViewportRows(_ rows: Int) {
+        viewportBatchSize = max(Self.initialBatchSize, rows)
+    }
+
     private func publishSoon(request: Int) {
-        // The adapter flushes one row immediately. Fill the first viewport as
-        // soon as more rows arrive, before coalescing later updates.
-        if items.isEmpty || (items.count < Self.initialBatchSize &&
-                             items.count + unpublishedItems.count >= Self.initialBatchSize) {
+        let published = items.count
+        let available = published + unpublishedItems.count
+        func reaches(_ target: Int) -> Bool { published < target && available >= target }
+
+        // Show the first row and initial batch promptly. If they fit in a tall
+        // viewport, also publish as soon as there are enough rows to scroll.
+        if published == 0 || reaches(Self.initialBatchSize) || reaches(viewportBatchSize) {
             publication?.cancel()
             publication = nil
             publishRows()
@@ -403,7 +414,7 @@ final class PaneModel: ObservableObject {
                 self.publishRows()
             }
             self.publication = publication
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150), execute: publication)
+            DispatchQueue.main.asyncAfter(deadline: .now() + listingPublishDelay, execute: publication)
         }
     }
 
@@ -1462,6 +1473,7 @@ private struct ShellView: View {
                 wantsFocus: focus == pane && pathFocus == nil && filterFocus == nil,
                 focusRequest: paneFocusRequest,
                 showsThumbnails: model.smbShare == nil,
+                onScrollableRowCountChange: model.updateListingViewportRows,
                 onFocus: { focusPane(pane) },
                 onSelect: { model.select($0, generation: listingGeneration, filenameFilter: filenameFilter) },
                 onOpen: { item in
