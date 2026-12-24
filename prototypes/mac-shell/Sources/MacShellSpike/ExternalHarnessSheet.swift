@@ -29,6 +29,49 @@ private struct HarnessRenameApproval: Decodable {
 }
 
 @MainActor
+final class ExternalHarnessInspection {
+    private let worker = ListingWorker()
+    private var pending: (id: UUID, continuation: CheckedContinuation<Data, Error>)?
+
+    func inspect<T: Decodable>(_ arguments: [Data]) async throws -> T {
+        let id = UUID()
+        let data: Data = try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                cancel()
+                pending = (id, continuation)
+                do {
+                    try FileOperations.submit(worker: worker, arguments: arguments, withHistory: false) {
+                        self.finish(id, with: $0)
+                    }
+                } catch {
+                    finish(id, with: .failure(error))
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                if self.pending?.id == id { self.cancel() }
+            }
+        }
+        try Task.checkCancellation()
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    func cancel() {
+        guard let pending else { return }
+        worker.cancel()
+        // ListingWorker suppresses callbacks after cancellation.
+        finish(pending.id, with: .failure(CancellationError()))
+    }
+
+    private func finish(_ id: UUID, with result: Result<Data, Error>) {
+        guard let pending, pending.id == id else { return }
+        self.pending = nil
+        pending.continuation.resume(with: result)
+    }
+}
+
+@MainActor
 struct ExternalHarnessSheet: View {
     let request: ExternalHarnessRequest
     let onChange: () -> Void
@@ -37,7 +80,8 @@ struct ExternalHarnessSheet: View {
     @State private var closed = false
     @State private var review: ExternalHarness.Review?
     @State private var originals: [String] = []
-    @State private var worker = ListingWorker()
+    @State private var inspection = ExternalHarnessInspection()
+    @State private var renameWorker = ListingWorker()
     @State private var phase = Phase.choose
 
     private enum Work: Equatable, Sendable {
@@ -126,6 +170,7 @@ struct ExternalHarnessSheet: View {
             guard let work else { return }
             await perform(work)
         }
+        .onDisappear(perform: endAttempt)
     }
 
     private func choose(_ result: Result<URL, Error>) {
@@ -153,7 +198,7 @@ struct ExternalHarnessSheet: View {
                     task.cancel()
                 }
                 try checkCurrent(work)
-                let captured: [String] = try await inspect([Data("capture-rename-sources".utf8)] + request.items.map(\.path))
+                let captured: [String] = try await inspection.inspect([Data("capture-rename-sources".utf8)] + request.items.map(\.path))
                 try checkCurrent(work)
                 guard captured.count == request.items.count else { throw ExternalHarness.Failure.invalidSelection }
                 originals = captured
@@ -173,7 +218,7 @@ struct ExternalHarnessSheet: View {
                 }
                 let source = request.items[index].path
                 let destination = source.prefix(through: separator) + Data(rename.destination.utf8)
-                let approval: HarnessRenameApproval = try await inspect([
+                let approval: HarnessRenameApproval = try await inspection.inspect([
                     Data("review-rename".utf8), source, destination, Data(originals[index].utf8)
                 ])
                 try checkCurrent(work)
@@ -190,19 +235,6 @@ struct ExternalHarnessSheet: View {
         }
     }
 
-    private func inspect<T: Decodable>(_ arguments: [Data]) async throws -> T {
-        let data: Data = try await withCheckedThrowingContinuation { continuation in
-            do {
-                try FileOperations.submit(worker: worker, arguments: arguments, withHistory: false) {
-                    continuation.resume(with: $0)
-                }
-            } catch {
-                continuation.resume(throwing: error)
-            }
-        }
-        return try JSONDecoder().decode(T.self, from: data)
-    }
-
     private func apply(_ approval: HarnessRenameApproval) {
         guard !closed, case .proposal = phase else { return }
         guard request.isCurrent() else {
@@ -211,7 +243,7 @@ struct ExternalHarnessSheet: View {
         }
         phase = .applying
         do {
-            try FileOperations.submit(worker: worker, arguments: approval.arguments) { result in
+            try FileOperations.submit(worker: renameWorker, arguments: approval.arguments) { result in
                 onChange()
                 do {
                     let outcome = try JSONDecoder().decode(FileActionResult.self, from: result.get())
@@ -242,12 +274,19 @@ struct ExternalHarnessSheet: View {
     private func cancelAttempt() {
         guard case .working(.run) = phase, let review else { return }
         phase = .revoking
+        inspection.cancel()
         Task { await review.revoke() }
     }
 
     private func close() {
-        closed = true
-        if let review { Task { await review.revoke() } }
+        endAttempt()
         dismiss()
+    }
+
+    private func endAttempt() {
+        guard !closed else { return }
+        closed = true
+        inspection.cancel()
+        if let review { Task { await review.revoke() } }
     }
 }
