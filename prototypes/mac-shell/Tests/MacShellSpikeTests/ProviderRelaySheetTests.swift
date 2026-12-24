@@ -40,6 +40,121 @@ final class ProviderRelaySheetTests: XCTestCase {
     }
 
     @MainActor
+    func testUpAndRefreshKeepTheReviewedParentIdentityInBothDriveBrowsers() throws {
+        let fixture = try DriveAdapterFixture()
+        defer { fixture.cleanUp() }
+
+        for relay in [false, true] {
+            let browser = CloudBrowser()
+            defer { browser.cancel() }
+            let command = relay ? "relay-list" : "list"
+            let remote = "fixture-account"
+            browser.browse(remote: remote, folder: "", relay: relay, expectedID: nil)
+            try eventually("account root") { browser.activity == nil }
+            XCTAssertEqual(fixture.arguments(command), [remote, ""])
+
+            try openFolder("Records", in: browser)
+            try openFolder("FY26", in: browser)
+            browser.refresh(try XCTUnwrap(browser.listing))
+            try eventually("refreshed child") { browser.activity == nil }
+            XCTAssertEqual(fixture.arguments(command), [remote, "Records/FY26", "fy26-id"])
+
+            let child = try XCTUnwrap(browser.listing)
+            browser.goUp(from: child)
+            try eventually("reviewed parent") { browser.activity == nil }
+            XCTAssertEqual(fixture.arguments(command), [remote, "Records", "records-id"])
+            let parent = try XCTUnwrap(browser.listing)
+            XCTAssertEqual(parent.folderID ?? parent.destinationID, "records-id")
+            XCTAssertNotEqual(parent.id, child.id)
+            if relay {
+                browser.saveDestination(child) { _ in XCTFail("A previous listing cannot authorize saving a destination") }
+                XCTAssertNil(fixture.arguments("relay-destination"))
+            } else {
+                browser.openPreview(DriveSelection(listingID: child.id, entryID: "file-fixture"))
+                XCTAssertNil(fixture.arguments("preview"))
+            }
+            XCTAssertNil(browser.activity)
+
+            browser.refresh(parent)
+            try eventually("refreshed parent") { browser.activity == nil }
+            XCTAssertEqual(fixture.arguments(command), [remote, "Records", "records-id"])
+            browser.goUp(from: try XCTUnwrap(browser.listing))
+            try eventually("account root again") { browser.activity == nil }
+            XCTAssertEqual(fixture.arguments(command), [remote, ""])
+            XCTAssertFalse(browser.canGoUp)
+        }
+    }
+
+    @MainActor
+    func testExplicitBrowseStartsANewTrailAndRemotesCannotReuseIt() throws {
+        let fixture = try DriveAdapterFixture()
+        defer { fixture.cleanUp() }
+
+        for relay in [false, true] {
+            let browser = CloudBrowser()
+            defer { browser.cancel() }
+            let command = relay ? "relay-list" : "list"
+            let remote = "fixture-account"
+            browser.browse(remote: remote, folder: "", relay: relay)
+            try eventually("account root") { browser.activity == nil }
+            try openFolder("Records", in: browser)
+
+            browser.browse(remote: remote, folder: "Records", relay: relay)
+            try eventually("typed starting folder") { browser.activity == nil }
+            XCTAssertEqual(fixture.arguments(command), [remote, "Records"])
+            XCTAssertFalse(browser.canGoUp)
+            try openFolder("FY26", in: browser)
+            browser.goUp(from: try XCTUnwrap(browser.listing))
+            try eventually("typed starting folder again") { browser.activity == nil }
+            // The relay can verify a typed subfolder while the direct browser only has its path.
+            XCTAssertEqual(fixture.arguments(command), [remote, "Records"] + (relay ? ["records-id"] : []))
+            XCTAssertFalse(browser.canGoUp)
+
+            try openFolder("FY26", in: browser)
+            let old = try XCTUnwrap(browser.listing)
+            browser.reset()
+            XCTAssertNil(browser.listing)
+            XCTAssertFalse(browser.canGoUp)
+            browser.browse(remote: "other-account", folder: "Records/FY26", relay: relay)
+            try eventually("new account") { browser.activity == nil }
+            browser.goUp(from: old)
+            XCTAssertNil(browser.activity)
+            XCTAssertEqual(fixture.arguments(command), ["other-account", "Records/FY26"])
+            XCTAssertFalse(browser.canGoUp)
+        }
+    }
+
+    @MainActor
+    func testUpRejectsAReplacedParentAndCanBrowseAgain() throws {
+        for relay in [false, true] {
+            let fixture = try DriveAdapterFixture()
+            defer { fixture.cleanUp() }
+            let browser = CloudBrowser()
+            defer { browser.cancel() }
+            let remote = "fixture-account"
+            let command = relay ? "relay-list" : "list"
+            browser.browse(remote: remote, folder: "", relay: relay)
+            try eventually("account root") { browser.activity == nil }
+            try openFolder("Records", in: browser)
+            try openFolder("FY26", in: browser)
+            try fixture.replaceRecordsFolder()
+
+            browser.goUp(from: try XCTUnwrap(browser.listing))
+            try eventually("replaced parent refusal") { browser.activity == nil }
+            XCTAssertEqual(fixture.arguments(command), [remote, "Records", "records-id"])
+            XCTAssertNil(browser.listing)
+            XCTAssertTrue(browser.message?.contains("Browse") == true)
+
+            browser.browse(remote: remote, folder: "", relay: relay)
+            try eventually("fresh account root") { browser.activity == nil }
+            XCTAssertFalse(browser.canGoUp)
+            try openFolder("Records", in: browser)
+            XCTAssertEqual(fixture.arguments(command), [remote, "Records", "new-records-id"])
+            XCTAssertEqual(browser.listing?.folder, "Records")
+        }
+    }
+
+    @MainActor
     func testDirectFileActionsForwardAKnownFolderID() throws {
         let fixture = try DriveAdapterFixture()
         defer { fixture.cleanUp() }
@@ -321,6 +436,14 @@ final class ProviderRelaySheetTests: XCTestCase {
     }
 
     @MainActor
+    private func openFolder(_ name: String, in browser: CloudBrowser) throws {
+        let listing = try XCTUnwrap(browser.listing)
+        let entry = try XCTUnwrap(listing.entries.first { $0.name == name })
+        browser.openFolder(DriveSelection(listingID: listing.id, entryID: entry.id))
+        try eventually(name) { browser.activity == nil }
+    }
+
+    @MainActor
     private func eventually(_ description: String, _ condition: () -> Bool,
                             file: StaticString = #filePath, line: UInt = #line) throws {
         let deadline = Date().addingTimeInterval(5)
@@ -431,6 +554,10 @@ private struct DriveAdapterFixture {
         try Data().write(to: directory.appendingPathComponent("release-\(action)"))
     }
 
+    func replaceRecordsFolder() throws {
+        try Data().write(to: directory.appendingPathComponent("records-replaced"))
+    }
+
     func cleanUp() {
         if let originalAdapter {
             setenv("PAIRFINDER_CLOUD", originalAdapter, 1)
@@ -442,7 +569,7 @@ private struct DriveAdapterFixture {
         } catch {
             XCTFail("Could not stop fixture adapters: \(error)")
         }
-        let commands = ["list", "preview", "download-reviewed", "download-reviewed-in-folder",
+        let commands = ["list", "relay-list", "relay-destination", "preview", "download-reviewed", "download-reviewed-in-folder",
                         "relay-review", "relay-upload", "relay-check"]
         for pid in commands.compactMap(processID) {
             let deadline = Date().addingTimeInterval(15)
@@ -481,15 +608,28 @@ private struct DriveAdapterFixture {
             select(undef, undef, undef, 0.01);
         }
     }
-    if ($command eq "list") {
+    if ($command eq "list" || $command eq "relay-list") {
         record("$command.pid", $$);
         record($command, encode_json(\@ARGV));
         my %reply = (remote => $ARGV[0], folder => $ARGV[1], entries => [
             {id => 'file-fixture', name => 'Report.txt', directory => JSON::PP::false, text => JSON::PP::true,
              sha256 => '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824'}
         ]);
-        $reply{folderID} = 'folder-fixture' if defined $ARGV[2];
+        my $recordsID = -e "$FindBin::Bin/records-replaced" ? 'new-records-id' : 'records-id';
+        if ($ARGV[1] eq '') {
+            push @{$reply{entries}}, {id => $recordsID, name => 'Records', directory => JSON::PP::true, text => JSON::PP::false};
+        } elsif ($ARGV[1] eq 'Records') {
+            push @{$reply{entries}}, {id => 'fy26-id', name => 'FY26', directory => JSON::PP::true, text => JSON::PP::false};
+        }
+        my %folderIDs = ('Records' => $recordsID, 'Records/FY26' => 'fy26-id');
+        my $id = $folderIDs{$ARGV[1]} // 'folder-fixture';
+        $reply{folderID} = $id if $command eq 'list' && defined $ARGV[2];
+        $reply{destinationID} = $id if $command eq 'relay-list' && $ARGV[1] ne '';
         print encode_json(\%reply);
+    } elsif ($command eq "relay-destination") {
+        record("$command.pid", $$);
+        record($command, encode_json(\@ARGV));
+        print encode_json({destinationID => $ARGV[2]});
     } elsif ($command eq "preview" || $command eq "download-reviewed" || $command eq "download-reviewed-in-folder") {
         record("$command.pid", $$);
         record($command, encode_json(\@ARGV));
