@@ -369,6 +369,14 @@ The app and each bundled helper, including the optional Drive helper, need one
 arm64 macOS deployment target at or below the version advertised in the
 bundle's plist. This check reads binary metadata. Runtime support requires
 testing on the advertised macOS version.
+
+The verifier inventories direct Mach-O dynamic library dependencies of the
+extracted app and every bundled helper. It requires canonical absolute install
+names under `/System/Library/` or `/usr/lib/` and records the sorted, deduplicated
+paths in the receipt. The release file inventory excludes bundled frameworks
+and dylibs. Review the link maps for static inputs and test runtime loading
+on the advertised macOS version.
+
 With `--signed-reference`, it also checks the exact inventory, permissions,
 and bytes of all regular bundle files against the retained stapled app,
 including the main executable, helpers and signature files. Both invocations

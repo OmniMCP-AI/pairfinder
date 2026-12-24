@@ -250,5 +250,80 @@ class ReleaseExecutablePayloadTests(unittest.TestCase):
             verifier.verify_executable_payload(self.candidate, self.extracted, [helper])
 
 
+@unittest.skipUnless(sys.platform == "darwin", "macOS is required")
+class ReleaseDynamicDependencyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        clang = subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "--find", "clang"], capture_output=True)
+        if clang.returncode:
+            raise unittest.SkipTest("Xcode clang is required")
+
+    def setUp(self):
+        temporary = TemporaryDirectory(prefix="pairfinder-dependency-test-")
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.app = self.directory / "PairFinder.app"
+        self.main = "Contents/MacOS/PairFinder"
+        self.helper = "Contents/Helpers/pairfinder-list"
+        self.compile(self.app / self.main, "int main(void) { return 0; }")
+
+    def compile(self, output, source, *options):
+        output.parent.mkdir(parents=True, exist_ok=True)
+        fixture = self.directory / "fixture.c"
+        fixture.write_text(source, encoding="utf-8")
+        subprocess.run(
+            ["/usr/bin/xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", str(fixture),
+             *options, "-o", str(output)],
+            check=True,
+        )
+
+    def link_helper(self, install_name, weak=False):
+        library = self.directory / "libPairFinderFixture.dylib"
+        self.compile(library, "int pairfinder_fixture(void) { return 42; }",
+                     "-dynamiclib", "-Xlinker", "-install_name", "-Xlinker", str(install_name))
+        dependency = ("-Xlinker", "-weak_library", "-Xlinker", str(library)) if weak else (str(library),)
+        self.compile(self.app / self.helper,
+                     "extern int pairfinder_fixture(void); int main(void) { return pairfinder_fixture(); }",
+                     *dependency)
+
+    def test_rejects_a_helper_linked_to_an_external_library(self):
+        install_name = self.directory / "libPairFinderFixture.dylib"
+        self.link_helper(install_name)
+
+        with self.assertRaises(ValueError) as failure:
+            verifier.verify_dynamic_dependencies(self.app, [self.helper])
+        self.assertIn(self.helper, str(failure.exception))
+        self.assertIn(str(install_name), str(failure.exception))
+
+    def test_accepts_and_deduplicates_system_install_names_with_a_runpath(self):
+        self.compile(self.app / self.helper,
+                     '#include <CoreFoundation/CoreFoundation.h>\n'
+                     'int main(void) { return (int)CFStringGetLength(CFSTR("PairFinder")); }',
+                     "-framework", "CoreFoundation", "-Xlinker", "-rpath", "-Xlinker", str(self.directory))
+
+        self.assertEqual(
+            verifier.verify_dynamic_dependencies(self.app, [self.helper]),
+            ["/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+             "/usr/lib/libSystem.B.dylib"],
+        )
+
+    def test_rejects_nonliteral_and_noncanonical_weak_dependencies(self):
+        for install_name in ("@rpath/libPairFinderFixture.dylib", "/usr/lib/../local/lib/libraries.dylib"):
+            with self.subTest(install_name=install_name):
+                self.link_helper(install_name, weak=True)
+
+                with self.assertRaises(ValueError) as failure:
+                    verifier.verify_dynamic_dependencies(self.app, [self.helper])
+                self.assertIn(self.helper, str(failure.exception))
+                self.assertIn(install_name, str(failure.exception))
+
+    def test_rejects_an_install_name_with_an_embedded_dependency_row(self):
+        self.link_helper("/usr/lib/fake.dylib (compatibility version 1.0.0, current version 1.0.0)\n"
+                         "\t/usr/lib/alsofake.dylib")
+
+        with self.assertRaisesRegex(ValueError, f"Ambiguous otool dependency inventory for {self.helper}"):
+            verifier.verify_dynamic_dependencies(self.app, [self.helper])
+
+
 if __name__ == "__main__":
     unittest.main()

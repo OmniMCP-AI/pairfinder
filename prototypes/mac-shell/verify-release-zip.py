@@ -261,6 +261,41 @@ def verify_deployment_targets(app, helpers, advertised):
             raise ValueError(f"{name} requires macOS {minimum[0]}, newer than the advertised macOS {advertised}")
 
 
+def verify_dynamic_dependencies(app, helpers):
+    system_roots = ("/System/Library/", "/usr/lib/")
+    dependency_row = re.compile(
+        r"\t(.+) \(compatibility version [0-9]+\.[0-9]+\.[0-9]+, "
+        r"current version [0-9]+\.[0-9]+\.[0-9]+(?:, [a-z -]+)*\)"
+    )
+    dylib_command = re.compile(
+        r"^[ \t]+cmd (?:LC_LOAD_DYLIB|LC_LOAD_WEAK_DYLIB|LC_REEXPORT_DYLIB|"
+        r"LC_LAZY_LOAD_DYLIB|LC_LOAD_UPWARD_DYLIB|LC_PREBOUND_DYLIB)$", re.MULTILINE
+    )
+    dependencies = set()
+    for name in (MAIN, *helpers):
+        executable = str(app / name)
+        report = run_check("/usr/bin/xcrun", "otool", "-L", executable).splitlines()
+        if not report or report[0] != executable + ":":
+            raise ValueError(f"Unexpected otool -L header for {name}")
+        # otool prints install names verbatim, including any embedded line breaks.
+        commands = run_check("/usr/bin/xcrun", "otool", "-l", executable)
+        if len(report) - 1 != len(dylib_command.findall(commands)):
+            raise ValueError(f"Ambiguous otool dependency inventory for {name}")
+        for line in report[1:]:
+            row = dependency_row.fullmatch(line)
+            if row is None:
+                raise ValueError(f"Unexpected otool -L dependency row for {name}: {line!r}")
+            install_name = row[1]
+            if (
+                not install_name.startswith(system_roots)
+                or not re.fullmatch(r"(?:/[A-Za-z0-9_.+-]+)+", install_name)
+                or {".", ".."}.intersection(install_name.split("/"))
+            ):
+                raise ValueError(f"{name} has a non-system dynamic dependency: {install_name!r}")
+            dependencies.add(install_name)
+    return sorted(dependencies)
+
+
 def verify_signatures(app, helpers, team):
     # Apple TN3127's Developer ID Application requirement, restricted to this team.
     developer_id = (
@@ -311,6 +346,7 @@ def audit(archive, candidate, team, signed_reference=None):
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         advertised = info.get("LSMinimumSystemVersion")
         verify_deployment_targets(app, helpers, advertised)
+        dependencies = verify_dynamic_dependencies(app, helpers)
         verify_signatures(app, helpers, team)
         verify_executable_payload(candidate, app, helpers)
         run_check("/usr/bin/xcrun", "stapler", "validate", str(app))
@@ -333,6 +369,9 @@ def audit(archive, candidate, team, signed_reference=None):
             *reference_result,
             f"All {len(helpers) + 1} executables declare arm64 macOS deployment targets "
             f"at or below the bundle's advertised macOS {advertised}.",
+            f"Found {len(dependencies)} unique direct system dynamic dependencies in "
+            f"{len(helpers) + 1} executables.",
+            *(f"  {dependency}" for dependency in dependencies),
             f"Verified strict signatures for Developer ID team {team}, the stapled Apple ticket "
             "and macOS distribution policy.",
         ))
