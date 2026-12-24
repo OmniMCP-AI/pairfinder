@@ -23,17 +23,20 @@ RUST_HELPERS = {
     )
 }
 COMPILER_RT_LICENSE = "Contents/Resources/LLVM-Compiler-RT/LICENSE.TXT"
+RUST_NOTICE_ROOT = "Contents/Resources/Rust-Standard-Library"
+RUST_SOURCE_FILES = {
+    "COPYRIGHT-library.html": "share/doc/rust/COPYRIGHT-library.html",
+    "licenses/Apache-2.0.txt": "share/doc/rust/licenses/Apache-2.0.txt",
+    "licenses/BSD-2-Clause.txt": "share/doc/rust/licenses/BSD-2-Clause.txt",
+    "licenses/LLVM-exception.txt": "share/doc/rust/licenses/LLVM-exception.txt",
+    "licenses/MIT.txt": "share/doc/rust/licenses/MIT.txt",
+    "licenses/Unicode-3.0.txt": "share/doc/rust/licenses/Unicode-3.0.txt",
+    "compiler-builtins/LICENSE.txt": "lib/rustlib/src/rust/library/compiler-builtins/LICENSE.txt",
+    "compiler-builtins/libm/LICENSE.txt": "lib/rustlib/src/rust/library/compiler-builtins/libm/LICENSE.txt",
+}
 BASE_FILES = """
 Contents/Info.plist
 Contents/Resources/PairFinder.icns
-Contents/Resources/Rust-Standard-Library/COPYRIGHT-library.html
-Contents/Resources/Rust-Standard-Library/compiler-builtins/LICENSE.txt
-Contents/Resources/Rust-Standard-Library/compiler-builtins/libm/LICENSE.txt
-Contents/Resources/Rust-Standard-Library/licenses/Apache-2.0.txt
-Contents/Resources/Rust-Standard-Library/licenses/BSD-2-Clause.txt
-Contents/Resources/Rust-Standard-Library/licenses/LLVM-exception.txt
-Contents/Resources/Rust-Standard-Library/licenses/MIT.txt
-Contents/Resources/Rust-Standard-Library/licenses/Unicode-3.0.txt
 """.split()
 GO_NOTICES = "Contents/Resources/Go-Drive-Create"
 MODULE_NOTICE = "modules/example.test/dep@v1.2.3/LICENSE"
@@ -64,6 +67,7 @@ class ReleasePayloadTests(unittest.TestCase):
         directory = Path(temporary.name)
         self.candidate = directory / "candidate/PairFinder.app"
         self.extracted = directory / "extracted/PairFinder.app"
+        self.rust_sysroot = directory / "release toolchain"
         manifest = directory / "LLVM-COMPILER-RT.sha256"
         write_text(manifest,
                    "0" * 64 + "  os_version_check.c\n"
@@ -74,6 +78,10 @@ class ReleasePayloadTests(unittest.TestCase):
         write_text(self.candidate / COMPILER_RT_LICENSE, "LLVM compiler-rt license fixture\n")
         for name in BASE_FILES:
             write_file(self.candidate, name)
+        for name, source in RUST_SOURCE_FILES.items():
+            notice = f"Rust toolchain notice fixture: {name}\n"
+            write_text(self.rust_sysroot / source, notice)
+            write_text(self.candidate / RUST_NOTICE_ROOT / name, notice)
         resources = self.candidate / "Contents/Resources"
         copy2(SCRIPT.parents[2] / "LICENSE", resources)
         copy2(SCRIPT.with_name("CARGO-THIRD-PARTY-NOTICES.txt"), resources)
@@ -133,7 +141,7 @@ esac
         self.copy_to_extracted()
 
         self.assertEqual(
-            verifier.verify_payload(self.candidate, self.extracted),
+            verifier.verify_payload(self.candidate, self.extracted, self.rust_sysroot),
             (sorted(RUST_HELPERS), 11, 13),
         )
 
@@ -142,7 +150,7 @@ esac
         self.copy_to_extracted()
 
         with self.assertRaisesRegex(ValueError, "differs from the release source.*Contents/Resources/LICENSE"):
-            verifier.verify_payload(self.candidate, self.extracted)
+            verifier.verify_payload(self.candidate, self.extracted, self.rust_sysroot)
 
     def test_rejects_cargo_notices_changed_in_both_candidate_and_zip(self):
         notice = "Contents/Resources/CARGO-THIRD-PARTY-NOTICES.txt"
@@ -150,28 +158,69 @@ esac
         self.copy_to_extracted()
 
         with self.assertRaisesRegex(ValueError, "differs from the release source.*CARGO-THIRD-PARTY-NOTICES"):
-            verifier.verify_payload(self.candidate, self.extracted)
+            verifier.verify_payload(self.candidate, self.extracted, self.rust_sysroot)
 
     def test_rejects_the_compiler_rt_license_changed_in_both_candidate_and_zip(self):
         write_text(self.candidate / COMPILER_RT_LICENSE, "Different license text\n")
         self.copy_to_extracted()
 
         with self.assertRaisesRegex(ValueError, "Candidate notice differs from the pinned SHA-256.*LLVM-Compiler-RT"):
-            verifier.verify_payload(self.candidate, self.extracted)
+            verifier.verify_payload(self.candidate, self.extracted, self.rust_sysroot)
 
     def test_rejects_the_compiler_rt_license_changed_only_in_the_zip(self):
         self.copy_to_extracted()
         write_text(self.extracted / COMPILER_RT_LICENSE, "Different license text\n")
 
         with self.assertRaisesRegex(ValueError, "ZIP notice differs from the pinned SHA-256.*LLVM-Compiler-RT"):
-            verifier.verify_payload(self.candidate, self.extracted)
+            verifier.verify_payload(self.candidate, self.extracted, self.rust_sysroot)
+
+    def test_rejects_each_rust_notice_changed_in_both_candidate_and_zip(self):
+        self.copy_to_extracted()
+        for name in RUST_SOURCE_FILES:
+            with self.subTest(name=name):
+                candidate = self.candidate / RUST_NOTICE_ROOT / name
+                packaged = self.extracted / RUST_NOTICE_ROOT / name
+                original = candidate.read_bytes()
+                write_text(candidate, "Different license text\n")
+                write_text(packaged, "Different license text\n")
+                try:
+                    with self.assertRaises(ValueError) as failure:
+                        verifier.verify_payload(self.candidate, self.extracted, self.rust_sysroot)
+                    self.assertIn("differs from the Rust build sysroot", str(failure.exception))
+                    self.assertIn(f"{RUST_NOTICE_ROOT}/{name}", str(failure.exception))
+                finally:
+                    candidate.write_bytes(original)
+                    packaged.write_bytes(original)
+
+    def test_rejects_a_missing_or_empty_compiler_builtins_source_notice(self):
+        self.copy_to_extracted()
+        relative = "lib/rustlib/src/rust/library/compiler-builtins/libm/LICENSE.txt"
+        source = self.rust_sysroot / relative
+        source.unlink()
+        for state in ("missing", "empty"):
+            with self.subTest(state=state):
+                if state == "empty":
+                    source.touch()
+                with self.assertRaises(ValueError) as failure:
+                    verifier.verify_payload(self.candidate, self.extracted, self.rust_sysroot)
+                self.assertIn(str(source), str(failure.exception))
+                self.assertIn("rust-src", str(failure.exception))
+
+    def test_rejects_an_unavailable_build_sysroot(self):
+        self.copy_to_extracted()
+        missing = self.rust_sysroot.with_name("unavailable toolchain")
+
+        with self.assertRaises(ValueError) as failure:
+            verifier.verify_payload(self.candidate, self.extracted, missing)
+        self.assertIn(str(missing), str(failure.exception))
+        self.assertIn("--rust-sysroot", str(failure.exception))
 
     def test_accepts_the_drive_release_inventory_with_module_and_toolchain_notices(self):
         self.add_drive_helper()
         self.copy_to_extracted()
 
         self.assertEqual(
-            verifier.verify_payload(self.candidate, self.extracted),
+            verifier.verify_payload(self.candidate, self.extracted, self.rust_sysroot),
             (sorted(RUST_HELPERS | {"Contents/Helpers/pairfinder-drive-create"}), 18, 20),
         )
 
@@ -181,7 +230,7 @@ esac
         self.copy_to_extracted()
 
         with self.assertRaisesRegex(ValueError, "Missing.*example.test/dep@v1.2.3/LICENSE"):
-            verifier.verify_payload(self.candidate, self.extracted)
+            verifier.verify_payload(self.candidate, self.extracted, self.rust_sysroot)
 
     def test_rejects_a_module_notice_changed_in_both_candidate_and_zip(self):
         self.add_drive_helper()
@@ -189,7 +238,7 @@ esac
         self.copy_to_extracted()
 
         with self.assertRaisesRegex(ValueError, "differs from the regenerated.*example.test/dep@v1.2.3/LICENSE"):
-            verifier.verify_payload(self.candidate, self.extracted)
+            verifier.verify_payload(self.candidate, self.extracted, self.rust_sysroot)
 
     def test_rejects_replacing_an_expected_helper_with_another_well_formed_name(self):
         original = self.candidate / "Contents/Helpers/pairfinder-compare"
@@ -197,14 +246,14 @@ esac
         self.copy_to_extracted()
 
         with self.assertRaisesRegex(ValueError, "pairfinder-compare.*pairfinder-other"):
-            verifier.verify_payload(self.candidate, self.extracted)
+            verifier.verify_payload(self.candidate, self.extracted, self.rust_sysroot)
 
     def test_rejects_unlisted_resource_present_in_both_candidate_and_zip(self):
         write_file(self.candidate, "Contents/Resources/unrelated.txt")
         self.copy_to_extracted()
 
         with self.assertRaisesRegex(ValueError, "Extra.*unrelated.txt"):
-            verifier.verify_payload(self.candidate, self.extracted)
+            verifier.verify_payload(self.candidate, self.extracted, self.rust_sysroot)
 
     def test_rejects_unlisted_file_at_the_root_of_the_go_notices(self):
         self.add_drive_helper()
@@ -212,7 +261,7 @@ esac
         self.copy_to_extracted()
 
         with self.assertRaisesRegex(ValueError, "Extra.*Go-Drive-Create/unrelated.txt"):
-            verifier.verify_payload(self.candidate, self.extracted)
+            verifier.verify_payload(self.candidate, self.extracted, self.rust_sysroot)
 
 
 @unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/codesign").is_file(), "macOS codesign is required")

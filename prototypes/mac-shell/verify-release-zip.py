@@ -40,15 +40,24 @@ SOURCE_NOTICES = {
     "Contents/Resources/LICENSE": SHELL_ROOT.parents[1] / "LICENSE",
     "Contents/Resources/CARGO-THIRD-PARTY-NOTICES.txt": SHELL_ROOT / "CARGO-THIRD-PARTY-NOTICES.txt",
 }
+RUST_NOTICES = {
+    **{RUST + name: "share/doc/rust/" + name for name in (
+        "COPYRIGHT-library.html",
+        "licenses/Apache-2.0.txt",
+        "licenses/BSD-2-Clause.txt",
+        "licenses/LLVM-exception.txt",
+        "licenses/MIT.txt",
+        "licenses/Unicode-3.0.txt",
+    )},
+    **{RUST + name: "lib/rustlib/src/rust/library/" + name for name in (
+        "compiler-builtins/LICENSE.txt",
+        "compiler-builtins/libm/LICENSE.txt",
+    )},
+}
 NOTICES = {
     *SOURCE_NOTICES,
     COMPILER_RT_LICENSE,
-    RUST + "COPYRIGHT-library.html",
-    RUST + "compiler-builtins/LICENSE.txt",
-    RUST + "compiler-builtins/libm/LICENSE.txt",
-    *(RUST + "licenses/" + name + ".txt" for name in (
-        "Apache-2.0", "BSD-2-Clause", "LLVM-exception", "MIT", "Unicode-3.0"
-    )),
+    *RUST_NOTICES,
 }
 
 
@@ -136,7 +145,31 @@ def verify_compiler_rt_notice(candidate, app):
             raise ValueError(f"{label} notice differs from the pinned SHA-256: {COMPILER_RT_LICENSE}")
 
 
-def verify_payload(candidate, app):
+def verify_rust_notices(candidate, app, rust_sysroot):
+    try:
+        available = rust_sysroot.is_dir()
+    except OSError:
+        available = False
+    if not available:
+        raise ValueError(f"Rust build sysroot is unavailable at {rust_sysroot}. "
+                         "Pass the retained release build sysroot with --rust-sysroot.")
+    for name, relative in RUST_NOTICES.items():
+        source = rust_sysroot / relative
+        component = ("standard-library documentation and licenses" if relative.startswith("share/")
+                     else "matching rust-src component")
+        message = f"Expected a readable, nonempty Rust notice at {source}. Check the build toolchain's {component}."
+        try:
+            canonical = source.read_bytes() if source.is_file() else b""
+        except OSError as error:
+            raise ValueError(message) from error
+        if not canonical:
+            raise ValueError(message)
+        for bundle, label in ((candidate, "Candidate"), (app, "ZIP")):
+            if (bundle / name).read_bytes() != canonical:
+                raise ValueError(f"{label} notice differs from the Rust build sysroot: {name}")
+
+
+def verify_payload(candidate, app, rust_sysroot):
     expected = bundle_files(candidate)
     if expected.keys() & SIGNING_FILES:
         raise ValueError("Use the pre-signing release candidate as the reference")
@@ -170,6 +203,7 @@ def verify_payload(candidate, app):
     if {name for name, mode in actual.items() if mode & 0o111} != executables:
         raise ValueError("ZIP executable inventory differs from the release candidate")
     verify_compiler_rt_notice(candidate, app)
+    verify_rust_notices(candidate, app, rust_sysroot)
     for name, mode in sorted(expected.items()):
         if (mode & 0o111) != (actual[name] & 0o111):
             raise ValueError(f"Executable permissions differ for {name}")
@@ -324,7 +358,7 @@ def verify_signatures(app, helpers, team):
         run_check(*verify, "-R", f"={developer_id}", str(app / name))
 
 
-def audit(archive, candidate, team, signed_reference=None):
+def audit(archive, candidate, team, signed_reference=None, *, rust_sysroot):
     with tempfile.TemporaryDirectory(prefix="pairfinder-zip-audit-") as directory:
         staging = Path(directory)
         local_zip = staging / "distribution.zip"
@@ -336,13 +370,16 @@ def audit(archive, candidate, team, signed_reference=None):
         if {path.name for path in extracted.iterdir()} != {APP}:
             raise ValueError(f"The ZIP must contain a single top-level {APP}")
         app = extracted / APP
-        helpers, notice_count, file_count = verify_payload(candidate, app)
+        helpers, notice_count, file_count = verify_payload(candidate, app, rust_sysroot)
         print(f"Payload matched {file_count} files byte for byte, including {notice_count} notice files. "
               f"Executable inventory matched the app and {len(helpers)} helpers.", file=sys.stderr)
         source_result = "Matched the PairFinder license and Cargo notices byte for byte against the release source."
         print(source_result, file=sys.stderr)
         compiler_rt_result = "Matched the compiler-rt license in both apps against the pinned SHA-256."
         print(compiler_rt_result, file=sys.stderr)
+        rust_result = (f"Matched all {len(RUST_NOTICES)} Rust notices in both apps byte for byte "
+                       "against the supplied build sysroot.")
+        print(rust_result, file=sys.stderr)
         drive_result = ()
         if DRIVE in helpers:
             drive_result = (
@@ -379,6 +416,7 @@ def audit(archive, candidate, team, signed_reference=None):
             "byte for byte against the pre-signing candidate.",
             source_result,
             compiler_rt_result,
+            rust_result,
             *drive_result,
             f"Matched the app executable and all {len(helpers)} helpers byte for byte against the "
             "pre-signing candidate after local ad hoc signing and signature removal on private copies.",
@@ -402,6 +440,8 @@ def main():
     parser.add_argument("archive", type=Path, help="Final ditto ZIP containing the stapled app")
     parser.add_argument("candidate", type=Path, help="Retained pre-signing PairFinder.app")
     parser.add_argument("team", help="Expected Apple Developer ID Team ID")
+    parser.add_argument("--rust-sysroot", required=True, type=Path, metavar="PATH",
+                        help="Retained Rust sysroot from the release build with its matching notice sources")
     parser.add_argument("--signed-reference", type=Path, help="Retained stapled PairFinder.app used to create the ZIP")
     args = parser.parse_args()
     if sys.platform != "darwin" or not Path("/usr/bin/syspolicy_check").is_file():
@@ -411,7 +451,7 @@ def main():
     signal.signal(signal.SIGHUP, interrupted)
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        print(audit(args.archive, args.candidate, args.team, args.signed_reference))
+        print(audit(args.archive, args.candidate, args.team, args.signed_reference, rust_sysroot=args.rust_sysroot))
     except (KeyError, OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
         parser.exit(1, f"Release ZIP verification failed: {error}\n")
 

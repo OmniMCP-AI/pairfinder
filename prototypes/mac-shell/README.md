@@ -148,9 +148,9 @@ official Rust compiler component supplies these files. If the selected toolchain
 lacks them, the packager warns and completes the local build.
 
 Before distributing the app, run `rustc --version --verbose` with the same
-compiler Cargo used and record its output. Compare the bundled Rust notices byte
-for byte with the files in the build sysroot's `share/doc/rust/`. Review the notice
-set when the toolchain changes.
+compiler Cargo used and record its output along with the build sysroot path.
+The release ZIP verifier compares the bundled notices against that sysroot.
+Review the notice set when the toolchain changes.
 [Rust copyright notices](https://github.com/rust-lang/rust/blob/main/COPYRIGHT)
 
 The Rust 1.98 Apple Silicon helpers also linked `compiler_builtins`. When the
@@ -162,9 +162,9 @@ if the pair is unavailable.
 
 For distribution, install `rust-src` for the build toolchain before packaging
 with `rustup component add rust-src --toolchain <build-toolchain>`. For toolchains
-without that component, place the same two files from `library/compiler-builtins/`
-at the recorded Rust commit into the bundle before signing. Compare both bundle
-files byte for byte with the matching Rust sources.
+without that component, provide the two files from `library/compiler-builtins/`
+at the recorded Rust commit under the same build sysroot paths. Keep the matching
+source files available for the ZIP audit.
 [Rust 1.98 compiler-builtins license](https://github.com/rust-lang/rust/blob/1.98.0/library/compiler-builtins/LICENSE.txt)
 · [Rust 1.98 libm license](https://github.com/rust-lang/rust/blob/1.98.0/library/compiler-builtins/libm/LICENSE.txt)
 
@@ -296,6 +296,16 @@ curl -fLSs "$upstream/LICENSE.TXT" -o ./target/compiler-rt/LICENSE.TXT
 bash prototypes/mac-shell/build-app.sh --release-candidate ./target/compiler-rt ./target/macos-candidate
 ```
 
+At build time, run the packager's Cargo sysroot query from the release source
+checkout with the same compiler, Cargo configuration, and flags. Record the
+path and keep the sysroot with its notice files available for the ZIP audit.
+
+```sh
+rust_sysroot="$(cargo rustc --quiet --locked --offline --profile release \
+  --bin pairfinder-list -- --print sysroot)"
+printf '%s\n' "$rust_sysroot" > ./target/macos-candidate/rust-sysroot.txt
+```
+
 `--release-candidate` selects the optimized build and checks both input
 digests against `LLVM-COMPILER-RT.sha256` before compiling the runtime for
 macOS 13. The packager publishes
@@ -329,12 +339,15 @@ reference. Use Apple's `ditto` to make the ZIP from the retained signed app.
 
 On macOS 14 or later with Python 3.9 or later and Xcode command-line tools,
 run the verifier from the source checkout used for the release build. Supply
-the ten-character Apple Team ID independently of the archive.
+the ten-character Apple Team ID and the retained Rust build sysroot
+independently of the archive.
 
 ```sh
 ditto -c -k --keepParent "$stapled_app" "$release_zip"
+rust_sysroot="$(cat ./target/macos-candidate/rust-sysroot.txt)"
 python3 prototypes/mac-shell/verify-release-zip.py \
   "$release_zip" ./target/macos-candidate/PairFinder.app "$APPLE_TEAM_ID" \
+  --rust-sysroot "$rust_sysroot" \
   --signed-reference "$stapled_app" > release-audit.txt
 ```
 
@@ -345,8 +358,11 @@ plist and each resource file byte for byte with the pre-signing candidate and
 checks executable paths and permissions. It also checks the PairFinder license
 and Cargo notices in both apps against the checked-in copies. The verifier
 checks the compiler-rt license in both apps against the `LICENSE.TXT` SHA-256
-pin in `LLVM-COMPILER-RT.sha256` using local files. The receipt records both
-source checks.
+pin in `LLVM-COMPILER-RT.sha256` using local files. It compares all eight Rust
+notices in both apps byte for byte with readable, nonempty files in the supplied
+sysroot's `share/doc/rust/` and `lib/rustlib/src/rust/library/compiler-builtins/`.
+The receipt records these source comparisons. Keep the compiler version and
+sysroot path in the release build record to document the toolchain used.
 
 For a candidate built with `--with-drive-create`, use the same Go toolchain on
 `PATH` and make the matching build module cache available to Go. Set
