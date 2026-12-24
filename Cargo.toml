@@ -1,0 +1,53 @@
+[package]
+name = "pairfinder-core"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[features]
+default = ["ssh-browse", "cloud-browse"]
+cloud-browse = ["dep:getrandom", "dep:tokio"]
+experimental-mcp = ["dep:cap-std", "dep:rmcp", "dep:tokio"]
+ssh-browse = ["dep:futures-util", "dep:getrandom", "dep:openssh-sftp-client", "dep:tokio"]
+
+[[bin]]
+name = "pairfinder-mcp"
+required-features = ["experimental-mcp"]
+
+[dependencies]
+cap-std = { version = "4", optional = true }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+similar = "2.7"
+tempfile = "3"
+# The streaming central-directory API is currently under zip::unstable.
+zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(unix)'.dependencies]
+futures-util = { version = "0.3", optional = true, default-features = false }
+getrandom = { version = "0.4", optional = true }
+openssh-sftp-client = { version = "0.15", optional = true, default-features = false }
+percent-encoding = "2"
+pulldown-cmark = { version = "0.13", default-features = false }
+rmcp = { version = "3.16", optional = true, default-features = false, features = ["server", "client", "macros", "transport-io"] }
+roxmltree = { version = "0.21", default-features = false, features = ["std"] }
+rustix = { version = "1", features = ["fs"] }
+tokio = { version = "1", optional = true, features = ["rt-multi-thread", "macros", "io-util", "io-std", "process", "sync", "time", "signal"] }
+
+[[bin]]
+name = "pairfinder-sftp"
+required-features = ["ssh-browse"]
+
+[[bin]]
+name = "pairfinder-cloud"
+required-features = ["cloud-browse"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", features = ["exception"] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFArray", "CFData", "CFError", "CFPropertyList", "CFString"] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "CGPDFPage"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSData"] }
+objc2-pdf-kit = { version = "=0.3.2", default-features = false, features = ["std", "PDFDocument", "PDFPage", "objc2-core-graphics"] }
+objc2-vision = { version = "=0.3.2", default-features = false, features = ["std", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "objc2-core-graphics"] }

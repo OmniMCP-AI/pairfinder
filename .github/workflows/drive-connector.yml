@@ -1,0 +1,58 @@
+name: Drive connector
+
+on:
+  push:
+    paths:
+      - 'connectors/drive-create/**'
+      - '.github/workflows/drive-connector.yml'
+      - 'prototypes/mac-shell/build-app.sh'
+      - 'prototypes/mac-shell/copy-drive-create-notices.sh'
+  pull_request:
+    paths:
+      - 'connectors/drive-create/**'
+      - '.github/workflows/drive-connector.yml'
+      - 'prototypes/mac-shell/build-app.sh'
+      - 'prototypes/mac-shell/copy-drive-create-notices.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  drive-create:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GOTOOLCHAIN: local
+    defaults:
+      run:
+        working-directory: connectors/drive-create
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: connectors/drive-create/go.mod
+          cache-dependency-path: connectors/drive-create/go.sum
+      - name: Check create-only uploads against loopback Drive
+        run: go test -mod=readonly -count=1 -v ./...
+      - name: Build the standalone helper and check macOS notices
+        run: |
+          build_dir="$(mktemp -d)"
+          trap 'find "$build_dir" -depth -delete' EXIT
+          go build -mod=readonly -o "$build_dir/pairfinder-drive-create" .
+
+          export GOWORK=off GOFLAGS='' CGO_ENABLED=0 GOOS=darwin GOARCH=arm64
+          helper="$build_dir/Contents/Helpers/pairfinder-drive-create"
+          notices="$build_dir/Contents/Resources/Go-Drive-Create"
+          go build -mod=readonly -o "$helper" .
+          bash ../../prototypes/mac-shell/copy-drive-create-notices.sh "$helper" "$notices" "$build_dir"
+
+          go_root="$(go env GOROOT)"
+          go_version="$(go env GOVERSION)"
+          grep -Fxq "$go_version" "$notices/BUILD-INFO.txt"
+          grep -q $'^\tdep\t' "$notices/BUILD-INFO.txt"
+          cmp "$go_root/LICENSE" "$notices/toolchain/$go_version/LICENSE"
+          cmp "$go_root/PATENTS" "$notices/toolchain/$go_version/PATENTS"
+          api_module="$(go list -mod=readonly -m -f '{{.Path}}@{{.Version}}' google.golang.org/api)"
+          test -s "$notices/modules/$api_module/internal/third_party/uritemplates/LICENSE"

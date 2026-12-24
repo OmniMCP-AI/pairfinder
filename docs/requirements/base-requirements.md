@@ -1,153 +1,146 @@
-# PairFinder Base Requirements (v0.1)
+# PairFinder requirements v0.2
 
-Status: draft. Requirements marked **pending confirmation** must not enter the development scope.
-Source: voice-recorded idea notes (see [original idea notes](../research/original-idea-notes.md))
-and the December 2026 ecosystem survey (see [ecosystem survey](../research/ecosystem-survey.md)).
+Read the [product specification](../specs/spec-v0.2-mvp.md) for the end-to-end scenario and the
+[roadmap](../ROADMAP.md) for dependencies. P0 is the first macOS release. P1 follows the first
+complete workflow. P2 covers independent extensions and ports. The numbers identify requirements
+across versions. The linked issues contain the test cases.
 
-Every requirement carries an ID. Acceptance criteria are testable statements, not aspirations.
+## 1. User outcomes
 
-## 1. Positioning
-
-**One sentence:** an open-source, AI-native dual-pane file manager, macOS first, Rust core, where
-anyone can add a capability by talking to the AI.
-
-Benchmarked against, feature by feature:
-
-- **xplorer2 / Commander One** — dual-pane shell
-- **Beyond Compare** — folder compare and content diff
-- **Disk Inventory X / OmniDiskSweep** — disk cleanup
-- **Folia / Tandem** — AI agent driven, both closed-source; we take their interaction model and
-  reject their licensing
-
-Differentiators: open source, AI-native with MCP as a first-class interface, zero-barrier plugins,
-cross-platform Rust core.
-
-Competitive note: the "Rust + macOS + dual pane" combination is already partly occupied by
-rustyfiles, so we do not compete on it. See
-[ecosystem survey §3](../research/ecosystem-survey.md#the-gap-we-are-not-filling).
-
-## 2. Target users and core scenarios
-
-| ID | Scenario | Current pain |
+| Scenario | User goal | Primary requirements |
 | --- | --- | --- |
-| S1 | Move, compare and synchronize files between two directories | Finder has no side-by-side compare |
-| S2 | See what a file contains before deciding to open it | Requires launching the owning app |
-| S3 | Disk is full; find large and duplicate files | Requires switching between several tools |
-| S4 | Automate a repeated file operation habit | Requires scripting or buying a rules app |
-| S5 | Ask an AI in natural language to organize files | Existing tools are closed-source or expose no agent interface |
+| S1 | Move files between two locations and check differences before synchronizing. | PF-101, PF-103, PF-301–303, PF-901–903 |
+| S2 | Decide what to open, share or hand off to another app. | PF-201–202, PF-801–805 |
+| S3 | Stay ahead of a full disk and preserve valuable material. | PF-401–407 |
+| S4 | Describe a repeated task and turn it into a reusable capability. | PF-601–606, PF-701–702 |
+| S5 | Explain a folder's purpose, refine a proposal and undo the result. | PF-106, PF-501–508 |
+| S6 | Retrieve knowledge and related versions across authorized sources. | PF-406, PF-508–510 |
+
+## 2. Product principles
+
+1. **Human agency.** Follow precise human instructions under the user's permissions.
+2. **Speed.** Keep routine interaction fast, keyboard-friendly and free of unnecessary dialogs.
+3. **Quiet protection.** Retain history and recovery data with low overhead.
+4. **Proportional safeguards.** Increase review as consequences or agent discretion increase.
+5. **Earned trust.** Only users can increase delegated authority.
+6. **Progressive complexity.** Offer simple defaults and reveal detail on demand.
+7. **Self-extension.** Let users teach new workflows through conversation without a rebuild.
+8. **Reuse.** Evaluate existing open tools and skills before adding custom machinery.
+9. **Extensibility.** Use the same supported extension surfaces for built-in and personal features.
+10. **Local ownership.** Keep files, preferences and workflows under the user's control.
+11. **Sustainable operation.** Charge for optional services while keeping local use free.
+12. **Location transparency.** Keep familiar operations consistent and disclose remote limits.
+13. **Native coexistence.** Honor OS defaults, third-party apps and user conventions.
 
 ## 3. Functional requirements
 
-### 3.1 Dual-pane browsing (P0, skeleton)
+### 3.1 Browsing and recovery
 
-| ID | Requirement | Acceptance criteria |
-| --- | --- | --- |
-| PF-101 | Two side-by-side panes with keyboard focus switching | Independent directories and independent history per pane; Tab and arrow keys switch focus |
-| PF-102 | Tabs hold multiple two-pane layouts | Tabs are named; the previous session is restored on relaunch |
-| PF-103 | Standard operations: copy, move, delete, rename, create | Deletes go to Trash and are recoverable; batch operations show progress and support undo |
-| PF-104 | All operations asynchronous; the UI never freezes | A 100,000-file directory opens in under 1s; an unreachable network share does not block scrolling |
-| PF-105 | Archives browsable as folders | Opening a zip does not extract it; contents are navigable |
+| ID | Priority | Observable outcome | Issue |
+| --- | --- | --- | --- |
+| PF-101 | P0 | Browse two independent locations with separate histories, visible focus, keyboard navigation and usable mounted volumes. | [#7](https://github.com/OmniMCP-AI/pairfinder/issues/7) |
+| PF-102 | P1 | Restore named pane pairs and filters. Search, pin, group and reopen tabs or whole groups. Preserve manual choices during organization. | [#8](https://github.com/OmniMCP-AI/pairfinder/issues/8), [#44](https://github.com/OmniMCP-AI/pairfinder/issues/44) |
+| PF-103 | P0 | Create, copy, move, rename and Safe Delete single or multiple entries with progress, cancel, conflict handling and per-entry results. | [#9](https://github.com/OmniMCP-AI/pairfinder/issues/9), [#40](https://github.com/OmniMCP-AI/pairfinder/issues/40) |
+| PF-104 | P0 | Stream listings, sorting and thumbnails off the UI thread. Switching panes remains responsive during an unavailable share. | [#10](https://github.com/OmniMCP-AI/pairfinder/issues/10) |
+| PF-105 | P1 | Browse ZIP contents, preview or copy one member, and report corruption without bulk extraction. | [#11](https://github.com/OmniMCP-AI/pairfinder/issues/11) |
+| PF-106 | P0 | Journal completed steps. Recover privately, undo a batch or item after restart, preserve later edits and make storage limits visible. No permanent delete. | [#9](https://github.com/OmniMCP-AI/pairfinder/issues/9), [#40](https://github.com/OmniMCP-AI/pairfinder/issues/40) |
 
-### 3.2 Quick preview (P0)
+### 3.2 Quick preview
 
-Source: idea notes, "quick preview of items for speed".
+| ID | Priority | Observable outcome | Issue |
+| --- | --- | --- | --- |
+| PF-201 | P0 | Space previews text, images, PDFs and audio/video metadata. Follow selection, cancel stale work and fall back to metadata. | [#12](https://github.com/OmniMCP-AI/pairfinder/issues/12) |
+| PF-202 | P0 | Collapse preview by shortcut and restore full pane width. Reserve no idle space. | [#12](https://github.com/OmniMCP-AI/pairfinder/issues/12) |
 
-| ID | Requirement | Acceptance criteria |
-| --- | --- | --- |
-| PF-201 | Preview on selection: text, images, PDF, audio and video metadata | Space opens preview; changing the selection refreshes immediately |
-| PF-202 | Preview panel collapses and expands | Shortcut toggles it; the default layout does not reserve space for it |
+### 3.3 Compare, diff and sync
 
-### 3.3 Compare and diff (P0, benchmarked against Beyond Compare)
+| ID | Priority | Observable outcome | Issue |
+| --- | --- | --- | --- |
+| PF-301 | P0 | Mark Unique only after the other side is complete. Compare type and size, then timestamps with tolerance. Support explicit recursion and byte verification. Distinguish unchecked, unreadable, changed and verified equal. | [#13](https://github.com/OmniMCP-AI/pairfinder/issues/13) |
+| PF-302 | P1 | Align two text files side by side. Bound huge lines, mark truncation and handle binary data safely. | [#14](https://github.com/OmniMCP-AI/pairfinder/issues/14) |
+| PF-303 | P1 | Start Sync separately. Select entries, rules and direction, review changes, revalidate, copy and undo. Save reusable pairs. | [#15](https://github.com/OmniMCP-AI/pairfinder/issues/15) |
+| PF-304 | P2 | Explore three-way conflict resolution, image, PDF, Word, spreadsheet and structured comparisons and recurring sync. | [#24](https://github.com/OmniMCP-AI/pairfinder/issues/24), [#54](https://github.com/OmniMCP-AI/pairfinder/issues/54), [#58](https://github.com/OmniMCP-AI/pairfinder/issues/58) |
 
-| ID | Requirement | Acceptance criteria |
-| --- | --- | --- |
-| PF-301 | Pane compare marking Unique / Newer / Older / Differs | Semantics aligned with Arke `compare.rs`; modification-time tolerance is configurable |
-| PF-302 | Side-by-side text content diff | Built on the `similar` crate; oversized files are truncated with a clear notice |
-| PF-303 | Copy and sync wizard between differing files | Compare and Sync are two distinct verbs; no "one-click sync" ambiguity (the xplorer2 lesson) |
-| PF-304 | Three-way merge (**P2, deferred**) | Not in MVP |
+### 3.4 Disk health and curation
 
-### 3.4 Disk cleanup (P1, benchmarked against Disk Inventory X / OmniDiskSweep)
+| ID | Priority | Observable outcome | Issue |
+| --- | --- | --- | --- |
+| PF-401 | P1 | Show progressive subtree sizes and growth by folder with permission gaps, cycle handling and hard-link accounting. | [#16](https://github.com/OmniMCP-AI/pairfinder/issues/16) |
+| PF-402 | P1 | Drill into a usage treemap and return to the previous level without blocking browsing. | [#16](https://github.com/OmniMCP-AI/pairfinder/issues/16) |
+| PF-403 | P1 | Group by size and sampled content, verify full matches and exclude same-file hard links and aliases. Target under 30 seconds for 100,000 files on a documented fixture. | [#17](https://github.com/OmniMCP-AI/pairfinder/issues/17) |
+| PF-404 | P1 | Explain likely value, risk, replaceability and actual reclaimable space. Respect protected paths and personal choices. Suggestions alone never change files. | [#18](https://github.com/OmniMCP-AI/pairfinder/issues/18) |
+| PF-405 | P1 | Archive verified copies with original structure and a searchable offline catalog. Restore selected files or trees. Never retire originals after incomplete verification. | [#31](https://github.com/OmniMCP-AI/pairfinder/issues/31) |
+| PF-406 | P1 | Group related images, video encodings, edits, exports and probable document revisions. Show evidence, uncertainty and reasons to keep multiple versions. | [#32](https://github.com/OmniMCP-AI/pairfinder/issues/32), [#50](https://github.com/OmniMCP-AI/pairfinder/issues/50) |
+| PF-407 | P0 | Sample local free space while running. Warn on a low reserve or sustained decline, use permitted review history, respect snooze and opt-out, and open a read-only cleanup plan. | [#18](https://github.com/OmniMCP-AI/pairfinder/issues/18), [#39](https://github.com/OmniMCP-AI/pairfinder/issues/39), [#43](https://github.com/OmniMCP-AI/pairfinder/issues/43) |
 
-| ID | Requirement | Acceptance criteria |
-| --- | --- | --- |
-| PF-401 | Folder sizes and subtree breakdown | Subdirectory sizes shown continuously without blocking browsing |
-| PF-402 | Treemap disk visualization | Modelled on diskInventory-NG and Spacie; supports drill-down |
-| PF-403 | Duplicate detection by size plus sampled content hash | Under 30s for 100,000 files; hard links and Finder aliases are not false positives |
-| PF-404 | AI deletion advice explaining reason and risk | Suggestion-only; every deletion needs confirmation; system directories untouched by default |
+### 3.5 Agent and folder purpose
 
-### 3.5 AI-native layer (P0, core differentiator)
+| ID | Priority | Observable outcome | Issue |
+| --- | --- | --- | --- |
+| PF-501 | P0 | Offer opt-in, bounded MCP list, search and preview within granted local roots. Expose disk and duplicate tools only when their engines ship. | [#19](https://github.com/OmniMCP-AI/pairfinder/issues/19), [#45](https://github.com/OmniMCP-AI/pairfinder/issues/45) |
+| PF-502 | P0 | Preview discretionary writes, bind approval to the reviewed steps, revalidate, protect prior state, execute and support grouped undo. Decline and timeout leave sources untouched. | [#20](https://github.com/OmniMCP-AI/pairfinder/issues/20) |
+| PF-503 | P0 | Distinguish search, explanation, explicit commands and delegated organization. Search returns results. Organization drafts a plan. | [#21](https://github.com/OmniMCP-AI/pairfinder/issues/21) |
+| PF-504 | P0 | Keep the default interface quiet with an optional suggestion strip and review sheet. Manual work needs no AI credentials. | [#21](https://github.com/OmniMCP-AI/pairfinder/issues/21) |
+| PF-505 | P0 | Set, infer, correct, inherit and forget a folder purpose. Show its scope and exceptions. Persist only confirmed intent. | [#26](https://github.com/OmniMCP-AI/pairfinder/issues/26), [#27](https://github.com/OmniMCP-AI/pairfinder/issues/27) |
+| PF-506 | P0 | Ship Spring Cleaning as a built-in skill. Browse current and proposed trees side by side, refine by conversation and apply selected steps. Distinguish misplaced, missing, uncertain and inaccessible material. | [#20](https://github.com/OmniMCP-AI/pairfinder/issues/20), [#27](https://github.com/OmniMCP-AI/pairfinder/issues/27) |
+| PF-507 | P1 | Learn from confirmed corrections. Provide editable memory, principles and opt-in workflow suggestions with dismissal, reset and no automatic privilege increase. | [#34](https://github.com/OmniMCP-AI/pairfinder/issues/34) |
+| PF-508 | P1 | Use tags and colors for saved, dynamic collections spanning accessible volumes. Avoid links, extra copies and silent membership changes when a drive goes offline. | [#51](https://github.com/OmniMCP-AI/pairfinder/issues/51) |
+| PF-509 | P2 | Generate a separate Obsidian Markdown wiki from approved sources. Support cited questions, Graphify-assisted relationships, incremental refresh and manual edits. | [#33](https://github.com/OmniMCP-AI/pairfinder/issues/33), [#55](https://github.com/OmniMCP-AI/pairfinder/issues/55) |
+| PF-510 | P2 | Connect compatible agent harnesses in both directions. Add approved schedules and events with history, revocation and global pause. | [#37](https://github.com/OmniMCP-AI/pairfinder/issues/37), [#57](https://github.com/OmniMCP-AI/pairfinder/issues/57) |
 
-| ID | Requirement | Acceptance criteria |
-| --- | --- | --- |
-| PF-501 | Embedded MCP server exposing read-only tools: list, search, du, find_duplicates, preview | Any MCP client (Claude, Cursor, and similar) connects and calls them |
-| PF-502 | Write operations follow propose, confirm, execute, undo | The proposal renders as a confirmation sheet; nothing is written before confirmation; Cmd+Z reverts after execution |
-| PF-503 | Natural-language entry for search, organization and large-file explanation | "Find invoices from last month" returns a result list rather than acting on files |
-| PF-504 | Minimal interface: AI appears only as a suggestion strip and a confirmation sheet | No second settings surface; quiet by default |
+### 3.6 Skills and plugins
 
-### 3.6 Zero-barrier plugins (P1, core differentiator)
+| ID | Priority | Observable outcome | Issue |
+| --- | --- | --- | --- |
+| PF-601 | P1 | Load a portable skill folder with SKILL.md, inputs, tool needs and optional menu entries. Report invalid definitions without disrupting other skills. | [#22](https://github.com/OmniMCP-AI/pairfinder/issues/22), [#47](https://github.com/OmniMCP-AI/pairfinder/issues/47) |
+| PF-602 | P1 | Convert a successful workflow or description into a previewable skill. Test on samples, enable explicitly, share without private state and retain simple rollback. | [#22](https://github.com/OmniMCP-AI/pairfinder/issues/22), [#47](https://github.com/OmniMCP-AI/pairfinder/issues/47) |
+| PF-603 | P1 | Check capability, executable, arguments, file scope and permissions for every external operation. Stage writers on copies when needed and reject unsafe steps. | [#23](https://github.com/OmniMCP-AI/pairfinder/issues/23), [#46](https://github.com/OmniMCP-AI/pairfinder/issues/46) |
+| PF-604 | P2 | Expose reviewed extension tools over MCP with explicit grants and the same approval policy as built-ins. | [#56](https://github.com/OmniMCP-AI/pairfinder/issues/56) |
+| PF-605 | P2 | Generate supported interface features from conversation, documentation, screenshots or recordings. Test, preview and remove them without recompilation. | [#35](https://github.com/OmniMCP-AI/pairfinder/issues/35) |
+| PF-606 | P2 | Support reusable menu, toolbar, column, status, preview, view and selection extensions. Explain unsupported requests and offer an exportable feature request. | [#35](https://github.com/OmniMCP-AI/pairfinder/issues/35) |
 
-| ID | Requirement | Acceptance criteria |
-| --- | --- | --- |
-| PF-601 | A plugin is a declarative manifest: menu item, shell command template, parameters | No compilation; placing the file in the plugin directory hot-loads it |
-| PF-602 | Plugins generated from natural language | The user describes the task, AI generates the manifest, the user previews it, one click enables it |
-| PF-603 | Shell execution layer with a restricted allowlist and a confirmation gate | Destructive commands require confirmation; templates are parameterized, never string-concatenated |
-| PF-604 | MCP-tool plugins (**P2, deferred**) | A plugin exposes its own tools to external AI clients |
+### 3.7 Tool selection
 
-### 3.7 Execution layer (P1)
+| ID | Priority | Observable outcome | Issue |
+| --- | --- | --- | --- |
+| PF-701 | P1 | Discover available tools and suitable alternatives without prior MCP registration. Respect per-purpose and global rules. Request installation permission. Reuse Unix tools where appropriate. | [#23](https://github.com/OmniMCP-AI/pairfinder/issues/23) |
+| PF-702 | P1 | Explain the effect before execution. Let users inspect exact arguments, edit and revalidate, or decline. Prefer structured output. | [#23](https://github.com/OmniMCP-AI/pairfinder/issues/23), [#46](https://github.com/OmniMCP-AI/pairfinder/issues/46) |
 
-Source: project owner's request to use a Linux-style shell CLI as the execution layer.
+### 3.8 Native integration
 
-| ID | Requirement | Acceptance criteria |
-| --- | --- | --- |
-| PF-701 | All AI- and plugin-generated operations route through the restricted shell executor | macOS uses zsh by default; Windows uses PowerShell in phase 2 |
-| PF-702 | The exact command is shown before execution | The user can see, edit and refuse it |
+| ID | Priority | Observable outcome | Issue |
+| --- | --- | --- | --- |
+| PF-801 | P0 | Follow default applications. Show compatible Open With, native Share and Services, Reveal in Finder, and read/write native tags and colors. | [#28](https://github.com/OmniMCP-AI/pairfinder/issues/28), [#42](https://github.com/OmniMCP-AI/pairfinder/issues/42) |
+| PF-802 | P0 | Support file clipboard and drag and drop between panes, Finder and compatible apps. Test both directions, modifiers, metadata, collisions and external changes. | [#41](https://github.com/OmniMCP-AI/pairfinder/issues/41) |
+| PF-803 | P1 | Add supported system entry points, optional reversible default-handler integration, third-party handoffs, Send To, CLI, deep links and a contextual terminal. | [#36](https://github.com/OmniMCP-AI/pairfinder/issues/36), [#53](https://github.com/OmniMCP-AI/pairfinder/issues/53) |
+| PF-804 | P1 | Offer Air, Standard, Pro and Max preferences, familiar interaction presets and conversational customization of menus and warnings. Do not change agent grants. | [#52](https://github.com/OmniMCP-AI/pairfinder/issues/52) |
+| PF-805 | P2 | Provide Windows and then Linux shells with native application associations, context menus, transfer conventions and recovery behavior. | [#38](https://github.com/OmniMCP-AI/pairfinder/issues/38), [#59](https://github.com/OmniMCP-AI/pairfinder/issues/59) |
+
+### 3.9 Remote storage
+
+| ID | Priority | Observable outcome | Issue |
+| --- | --- | --- | --- |
+| PF-901 | P0 | Browse a configured SSH host over SFTP without a mount. Copy one regular file in either direction, with progress, collision avoidance and interruption handling. | [#29](https://github.com/OmniMCP-AI/pairfinder/issues/29) |
+| PF-902 | P1 | Support direct SMB/NAS and cloud or corporate shares with multiple accounts. Discover existing connections with permission and transfer on demand. | [#30](https://github.com/OmniMCP-AI/pairfinder/issues/30), [#48](https://github.com/OmniMCP-AI/pairfinder/issues/48) |
+| PF-903 | P1 | Add connectors without rebuilding. Expose account and capability limits. Extend to saved destinations, cross-provider transfers, authorized sharing and remote editing in steps. | [#30](https://github.com/OmniMCP-AI/pairfinder/issues/30), [#48](https://github.com/OmniMCP-AI/pairfinder/issues/48), [#49](https://github.com/OmniMCP-AI/pairfinder/issues/49) |
 
 ## 4. Non-functional requirements
 
-| ID | Requirement | Standard |
+| ID | Acceptance | Issues |
 | --- | --- | --- |
-| NFR-1 | Open-source license | Apache-2.0 or MIT proposed; AGPL rejected to avoid viral obligations. **Pending confirmation** |
-| NFR-2 | Performance | Cold start under 1.5s; 100,000-file directories without UI freezes (PF-104) |
-| NFR-3 | Privacy | File contents never uploaded by default; AI calls configurable to a local model. **Pending confirmation** |
-| NFR-4 | Safety | Deletions go to Trash; AI never deletes automatically; system directory protection list |
-| NFR-5 | Brand compliance | Icon must not imitate Finder (no smiley, no Apple-blue gradient, no magnifier); copy must not imply an Apple product. See [naming and brand](../research/naming-and-brand.md) |
+| NFR-1 | No mandatory account or payment for local use. PairFinder’s own source code uses Apache-2.0. Verify the bundled components and required notices before distribution. | [#2](https://github.com/OmniMCP-AI/pairfinder/issues/2) |
+| NFR-2 | Cold launch under 1.5 s and first scrollable rows under 1 s for 100,000 local entries. Report environment and completion time separately. | [#3](https://github.com/OmniMCP-AI/pairfinder/issues/3), [#10](https://github.com/OmniMCP-AI/pairfinder/issues/10) |
+| NFR-3 | Default to local handling. Explain outbound data, enforce per-folder access, separate MCP grants from model access, and support revocation. | [#4](https://github.com/OmniMCP-AI/pairfinder/issues/4), [#19](https://github.com/OmniMCP-AI/pairfinder/issues/19) |
+| NFR-4 | Preserve human control, use private Safe Delete, require recoverability for agent changes and protect system paths. No purge, format, shred or wipe. | [#20](https://github.com/OmniMCP-AI/pairfinder/issues/20), [#40](https://github.com/OmniMCP-AI/pairfinder/issues/40) |
+| NFR-5 | Use PairFinder as a single name. Retain the v2 dark twin panels and cyan seam. Avoid Finder imagery and any implied Apple affiliation. | [#25](https://github.com/OmniMCP-AI/pairfinder/issues/25) |
+| NFR-6 | Build a portable Rust core with OS integrations in the shell. Test native behavior on macOS first, prioritizing Apple silicon. | [#3](https://github.com/OmniMCP-AI/pairfinder/issues/3), [#6](https://github.com/OmniMCP-AI/pairfinder/issues/6) |
+| NFR-7 | Test public behavior on temporary fixtures with teardown, deterministic model responses and actual desktop handoffs. Record release evidence. | [#5](https://github.com/OmniMCP-AI/pairfinder/issues/5), [#6](https://github.com/OmniMCP-AI/pairfinder/issues/6) |
 
-## 5. Platform scope and route
+## 5. Changes from v0.1
 
-| Phase | Platform | Notes |
-| --- | --- | --- |
-| MVP | macOS, Apple silicon first | Dual panes, preview, compare, AI confirmation gate, Finder integration (Quick Look, tags) |
-| Phase 2 | Windows | Shell namespace, Recycle Bin semantics |
-| Phase 3 | Linux | freedesktop: Trash, UDisks2, FileManager1 D-Bus, MIME; hyprfiles as a reference |
-
-Architecture constraint: the core (listing, compare, diff, disk usage, dedupe, plugin loading, MCP
-server) is a platform-neutral Rust crate. The GUI toolkit (self-rendered versus iced versus Slint)
-**requires a spike**.
-
-## 6. Explicitly out of scope for MVP
-
-Based on the ecosystem survey and the owner's requirement for a very simple interface:
-
-- Scrap-container concept, macro systems, and large option forests for appearance
-- Shred, split and join, deep binary tooling
-- A 1:1 port of the Windows plugin universe (WCX, WDX, WLX)
-- Miller columns as a default alongside dual panes (may return as an option)
-- Three-way merge; built-in local model inference
-
-## 7. Decisions pending the project owner
-
-1. **License (NFR-1):** Apache-2.0 versus MIT versus GPL-3.0
-2. **AI model policy (NFR-3):** external API only, local model allowed, or both
-3. **GUI toolkit:** self-rendered versus iced versus Slint, resolved by a spike
-4. **Priority split:** confirm compare in P0 and plugins in P1
-5. **Naming and domain:** parifinder.com registration and the `pairfinder` GitHub org. Repo skeleton now exists at `OmniMCP-AI/pairfinder`
-
-## 8. Related documents
-
-- [Original idea notes](../research/original-idea-notes.md) — voice notes and the xplorer2 study
-- [Ecosystem survey](../research/ecosystem-survey.md) — competitors, fork decision, cross-platform feasibility
-- [Naming and brand](../research/naming-and-brand.md) — screening, Apple risk, logo
-- [Spec v0.1 (MVP)](../specs/spec-v0.1-mvp.md)
-- Competitor references for behaviour: Arke (compare semantics), rustyfiles (preview and archives),
-  Double Commander (syncdirs), WinMerge and meld (diff interaction), Folia and Tandem (AI
-  confirmation gate), diskInventory-NG and Spacie (treemap)
+All original functional IDs remain traceable. PF-103 now uses private Recovery. PF-301 no longer
+treats uninspected directories as equal. PF-501 separates initial tools from future disk tools.
+PF-503 expands past result lists. PF-601–603 and PF-701–702 separate skills from tools and allow
+native operations without a shell. PF-102, PF-105, PF-302 and PF-303 move to P1 so the first
+release can deliver an entire reviewed cleanup. PF-407 adds preventive monitoring before the
+deeper P1 disk analysis. See the [release fixture](../specs/spec-v0.2-mvp.md#release-fixture).

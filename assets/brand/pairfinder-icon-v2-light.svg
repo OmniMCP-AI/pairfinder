@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+  <title id="title">PairFinder light icon</title>
+  <rect x="48" y="48" width="928" height="928" rx="236" fill="#F0F4F3"/>
+  <g fill="none" stroke="#242A32" stroke-width="34">
+    <rect x="204" y="344" width="256" height="336" rx="36"/>
+    <rect x="564" y="344" width="256" height="336" rx="36"/>
+  </g>
+  <rect x="497" y="290" width="30" height="444" rx="5" fill="#087E83"/>
+</svg>

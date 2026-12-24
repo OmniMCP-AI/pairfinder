@@ -1,0 +1,184 @@
+name: Core
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  windows-portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check portable operations on Windows
+        run: cargo test --locked --no-default-features --lib --test listing --test listing_cli --test create --test zip_cli --test free_space --test space_cli --test compare_unsupported
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build the Windows shell fixture
+        id: windows-shell
+        timeout-minutes: 5
+        run: |
+          cargo build --locked --no-default-features --bin pairfinder-list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build prototypes/windows-shell
+      - name: Check Windows shell listing, copies, and Recovery
+        timeout-minutes: 2
+        run: dotnet run --no-build --project prototypes/windows-shell -- --smoke target/debug/pairfinder-list.exe
+      - name: Check the Windows default Open handoff
+        if: ${{ !cancelled() && steps.windows-shell.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List
+          ./prototypes/windows-shell/CheckShellHandoff.ps1 `
+            -App prototypes/windows-shell/bin/Debug/net8.0-windows/PairFinder.Windows.exe `
+            -Worker target/debug/pairfinder-list.exe
+      - name: Check a Windows Shell context-menu verb
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List
+          ./prototypes/windows-shell/CheckShellHandoff.ps1 -Stage context-verb
+      - name: Check direct Windows launch and Send To file selection
+        if: ${{ !cancelled() && steps.windows-shell.outcome == 'success' }}
+        timeout-minutes: 2
+        run: |
+          ./prototypes/windows-shell/CheckSendTo.ps1 `
+            -App prototypes/windows-shell/bin/Debug/net8.0-windows/PairFinder.Windows.exe `
+            -Worker target/debug/pairfinder-list.exe
+      - name: Check WinForms navigation, transfers, and recovery after relaunch
+        if: ${{ !cancelled() && steps.windows-shell.outcome == 'success' }}
+        timeout-minutes: 2
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List
+          $fixture = Join-Path $env:RUNNER_TEMP "pairfinder-window-$([guid]::NewGuid())"
+          New-Item -ItemType Directory -Path $fixture | Out-Null
+          try {
+            foreach ($stage in 'exercise', 'restore') {
+              dotnet run --no-build --project prototypes/windows-shell -- --window-smoke target/debug/pairfinder-list.exe $fixture $stage
+              if ($LASTEXITCODE -ne 0) { throw "WinForms $stage failed with exit code $LASTEXITCODE" }
+            }
+          } finally {
+            Remove-Item -LiteralPath $fixture -Recurse -Force
+            if (Test-Path -LiteralPath $fixture) { throw "Could not remove fixture $fixture" }
+          }
+  linux-desktop:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install GTK desktop test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends at-spi2-core dbus-daemon desktop-file-utils \
+            gir1.2-atspi-2.0 gir1.2-gtk-4.0 libglib2.0-bin python3-gi xauth xdg-utils xvfb
+      - name: Build the Linux shell helpers
+        run: cargo build --locked --no-default-features --bin pairfinder-list --bin pairfinder-recovery
+      - name: Check folder launches and reversible default selection
+        timeout-minutes: 2
+        run: sh prototypes/linux-shell/check-desktop.sh target/debug
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked
+      - run: cargo test --locked --features experimental-mcp --lib --bin pairfinder-mcp --test mcp --test mcp_protocol --test mcp_stdio
+      - name: Check the Mac shell and native fixtures
+        if: runner.os == 'macOS'
+        run: |
+          set -eu
+          check_dir="$(mktemp -d)"
+          trap 'find "$check_dir" -depth -delete' EXIT
+          target="$(uname -m)-apple-macos13.0"
+          swiftc -target "$target" -emit-module -emit-library -module-name PaneNavigation \
+            prototypes/mac-shell/Sources/PaneNavigation/*.swift \
+            -emit-module-path "$check_dir/PaneNavigation.swiftmodule" -o "$check_dir/libPaneNavigation.dylib"
+          swiftc -target "$target" -typecheck -parse-as-library -I "$check_dir" \
+            prototypes/mac-shell/Sources/MacShellSpike/*.swift
+          TMPDIR="$check_dir" swift test --package-path prototypes/mac-shell --scratch-path "$check_dir/swift" \
+            --filter 'BrowserStartupTests|ComparisonRequestTests|ImageOverlayModelTests|VolumeReconnectTests|PaneSelectionTests|PaneServicesTests|PaneThumbnailTests|ProviderRelaySheetTests|RecoveryFolderChoiceTests|ProtectedConversionRecipeTests|SpringCleaningRequestTests|SMBConnectRequestTests'
+          swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/main.swift -o "$check_dir/worker-check"
+          TMPDIR="$check_dir" "$check_dir/worker-check"
+          swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/Preview/main.swift -o "$check_dir/preview-check"
+          TMPDIR="$check_dir" "$check_dir/preview-check"
+          swiftc -target "$target" prototypes/mac-shell/Sources/MacShellSpike/PurposeStorage.swift \
+            prototypes/mac-shell/PurposeChecks/main.swift -o "$check_dir/purpose-check"
+          TMPDIR="$check_dir" "$check_dir/purpose-check"
+          swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/ImageOverlay/main.swift -o "$check_dir/overlay-check"
+          TMPDIR="$check_dir" "$check_dir/overlay-check"
+          swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/VideoInspection/main.swift -o "$check_dir/video-check"
+          TMPDIR="$check_dir" "$check_dir/video-check"
+          swiftc -target "$target" -parse-as-library -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" \
+            prototypes/mac-shell/Sources/MacShellSpike/{FileActionSheet,FileNameBatchSheet,FileTransferSheet,FinderTransfer,ManualChangeHistorySheet,RecoverySheet}.swift \
+            prototypes/mac-shell/Checks/Finder/main.swift -o "$check_dir/finder-check"
+          TMPDIR="$check_dir" "$check_dir/finder-check"
+          swiftc -target "$target" -parse-as-library -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/FinderTags/main.swift -o "$check_dir/tags-check"
+          TMPDIR="$check_dir" "$check_dir/tags-check"
+          swiftc -target "$target" -parse-as-library -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/Workspaces/main.swift -o "$check_dir/workspaces-check"
+          TMPDIR="$check_dir" "$check_dir/workspaces-check" "$PWD/target/debug/pairfinder-list"
+          swiftc -target "$target" -parse-as-library \
+            prototypes/mac-shell/Sources/MacShellSpike/DesktopFolderOpen.swift \
+            prototypes/mac-shell/Sources/MacShellSpike/OpenWithSheet.swift \
+            prototypes/mac-shell/Checks/DesktopFolders/main.swift -o "$check_dir/desktop-folder-check"
+          TMPDIR="$check_dir" "$check_dir/desktop-folder-check"
+          layout_bundle="$check_dir/LayoutCheck.app/Contents"
+          mkdir -p "$layout_bundle/MacOS" "$check_dir/layout-home"
+          /usr/libexec/PlistBuddy -c 'Add :CFBundleIdentifier string ai.omnimcp.pairfinder.layout-check' "$layout_bundle/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string LayoutCheck' "$layout_bundle/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Add :CFBundlePackageType string APPL' "$layout_bundle/Info.plist"
+          swiftc -target "$target" -parse-as-library \
+            prototypes/mac-shell/Sources/MacShellSpike/BrowserLayoutAnchor.swift \
+            prototypes/mac-shell/Checks/BrowserLayout/main.swift -o "$layout_bundle/MacOS/LayoutCheck"
+          CFFIXED_USER_HOME="$check_dir/layout-home" "$layout_bundle/MacOS/LayoutCheck" save
+          CFFIXED_USER_HOME="$check_dir/layout-home" "$layout_bundle/MacOS/LayoutCheck" restore
+          swiftc -target "$target" -parse-as-library \
+            prototypes/mac-shell/Sources/MacShellSpike/{ContextualTerminal,DesktopFolderOpen,SendToDestination}.swift \
+            prototypes/mac-shell/Checks/ContextualCommands/main.swift -o "$check_dir/contextual-commands-check"
+          TMPDIR="$check_dir" "$check_dir/contextual-commands-check"
+          swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Sources/MacShellSpike/LocalSpaceVolume.swift \
+            prototypes/mac-shell/Checks/SMB/main.swift -o "$check_dir/smb-check"
+          TMPDIR="$check_dir" "$check_dir/smb-check"
+          swiftc -target "$target" prototypes/mac-shell/Sources/MacShellSpike/TextMergeDraft.swift \
+            prototypes/mac-shell/Checks/TextMerge/main.swift -o "$check_dir/text-merge-check"
+          TMPDIR="$check_dir" "$check_dir/text-merge-check" "$PWD/target/debug/pairfinder-diff"
+          swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" \
+            prototypes/mac-shell/Sources/MacShellSpike/{SpringCleaningSkill,CleaningDraft,CleaningPlanSheet,CleaningPreviewSource}.swift \
+            prototypes/mac-shell/Checks/SpringCleaningSkill/main.swift -o "$check_dir/skill-check"
+          TMPDIR="$check_dir" "$check_dir/skill-check" "$PWD/target/debug/pairfinder-cleaning" \
+            "$PWD/tests/fixtures/spring-cleaning-skill"
+          swiftc -target "$target" prototypes/mac-shell/Sources/MacShellSpike/SpringCleaningPreferences.swift \
+            prototypes/mac-shell/Checks/SpringCleaningPreferences/main.swift -o "$check_dir/grouping-preferences-check"
+          TMPDIR="$check_dir" "$check_dir/grouping-preferences-check"
+          swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Sources/MacShellSpike/BrowserPreferences.swift \
+            prototypes/mac-shell/Checks/BrowserPreferences/main.swift -o "$check_dir/browser-preferences-check"
+          TMPDIR="$check_dir" "$check_dir/browser-preferences-check"
+          swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" \
+            prototypes/mac-shell/Sources/MacShellSpike/{CleaningDraft,CleaningPlanSheet,CleaningPreviewSource}.swift \
+            prototypes/mac-shell/Checks/SpringCleaningPreview/main.swift -o "$check_dir/cleaning-preview-check"
+          TMPDIR="$check_dir" "$check_dir/cleaning-preview-check" "$PWD/target/debug/pairfinder-cleaning"
+          swiftc -target "$target" -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/FolderQuestion/main.swift -o "$check_dir/question-check"
+          TMPDIR="$check_dir" "$check_dir/question-check"
+          swiftc -target "$target" -parse-as-library -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" prototypes/mac-shell/Checks/LocalQuestionModel/main.swift -o "$check_dir/local-model-check"
+          TMPDIR="$check_dir" "$check_dir/local-model-check"
+          swiftc -target "$target" -parse-as-library -I "$check_dir" -L "$check_dir" -lPaneNavigation \
+            -Xlinker -rpath -Xlinker "$check_dir" \
+            prototypes/mac-shell/Sources/MacShellSpike/{WikiSavedSourceScope,ScheduledWikiReview}.swift \
+            prototypes/mac-shell/Checks/WikiSavedRefresh/main.swift -o "$check_dir/wiki-refresh-check"
+          TMPDIR="$check_dir" "$check_dir/wiki-refresh-check" "$PWD/target/debug/pairfinder-wiki" "$check_dir"

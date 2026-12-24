@@ -1,115 +1,45 @@
 # PairFinder
 
-**An open-source, AI-native dual-pane file manager for macOS, built on a Rust core.**
+**A dual-pane file manager you can teach.** PairFinder is a macOS-first project with a portable Rust core.
+The pre-alpha macOS shell includes dual panes and tabs, native preview, folder and text comparison,
+Recovery, disk usage and duplicate scans, SSH browsing and transfers, and native SMB connections.
 
-PairFinder puts two file panes side by side, adds instant preview, folder compare and a
-deliberate sync wizard, disk-usage and duplicate analysis, and lets any MCP client —
-or you, in plain language — work with your files. New capabilities do not require a
-developer: describe a repeated file task in words and PairFinder generates a plugin
-(a menu item plus a parameterized command template) that you preview and enable in one click.
+> Keep signed contracts and editable originals together. Group deliveries by client.
+> Show me old drafts before moving anything.
 
-> **Status:** pre-alpha. Requirements, MVP spec and issue map are published; implementation has not
-> started. Four product decisions listed in [docs/ROADMAP.md](docs/ROADMAP.md) block the first code.
-> Work is tracked in [issues](https://github.com/OmniMCP-AI/pairfinder/issues).
+The local **Spring Cleaning** preview can propose a client handoff layout from folder purpose,
+filenames, and metadata. A configured local model can route a natural-language request into that preview.
+Build the shell from the [macOS prototype guide](prototypes/mac-shell/README.md).
+The [Windows prototype guide](prototypes/windows-shell/README.md) covers the early local browser and Explorer handoff.
+The [Linux prototype guide](prototypes/linux-shell/README.md) covers the GTK browser, desktop handoffs and Recovery.
+The [experimental MCP guide](docs/mcp-experimental.md) covers the opt-in developer host.
 
-## Why
+## First release goals
 
-File work on macOS currently means juggling several tools that do not talk to each other:
+- Browse local disks and mounted shares with keyboard controls, Space preview and read-only folder comparison.
+- Work alongside Finder using default apps, Open With, tags, Share, clipboard and drag and drop.
+- Send files to and from a configured SSH host. Offer optional read-only MCP access to selected local folders.
+- Use private Safe Delete and recovery history. Keep manual operations fast and review agent-selected changes.
+- Track local free-space trends while the app runs. Suggest a folder to review before space runs low.
+  Monitoring never changes files.
 
-- Finder has no dual pane, so you cannot compare or synchronize two directories side by side.
-- Checking what a file contains means launching the app that owns it.
-- Reclaiming disk space means opening a separate cleanup utility to find large or duplicate files.
-- Automating a repeated file habit means writing scripts or buying a rules app.
-- Asking an AI to organize files means closed-source, paid software with no agent interface.
+Manual use works offline. A user-configured model enables additional language features. No PairFinder account is required.
+The prototype also includes file version reviews, cold storage, cloud browsing, personal skills,
+and a source-linked wiki. See the roadmap for their remaining acceptance checks.
 
-PairFinder is one open-source tool that covers all of it, with AI as a first-class citizen
-rather than a bolt-on feature.
+## Project guide
 
-## What it does
-
-| Area | Capability |
-| --- | --- |
-| Dual-pane browsing | Two independent panes with own history, named tabs holding two-pane layouts, keyboard-first focus switching |
-| File operations | Batch copy / move / rename / delete with progress and undo; every delete goes to Trash |
-| Quick preview | Space to preview text, images, PDF and media metadata without launching apps; panel toggles away |
-| Compare and diff | Pane compare marking Unique / Newer / Older / Differs, configurable modification-time tolerance, side-by-side text diff with truncation guards |
-| Sync wizard | Explicit, separate from compare: pick differing files, pick direction, confirm, execute |
-| Disk insight | Continuous subfolder sizes while browsing, drill-down treemap, duplicate detection by size plus sampled content hash |
-| AI layer | Embedded MCP server (read-only tools open; write tools gated), natural-language bar, AI appears only as a suggestion strip and a confirmation sheet |
-| Plugins | Declarative manifest files in a folder, hot-reloaded, no compile step; generated from a plain-language description |
-| Execution layer | One restricted shell executor: allowlisted, parameterized command templates, always shown before running |
-
-Performance targets: cold start under 1.5s, a 100,000-file directory opens in under 1s with a
-responsive UI, and no file operation runs on the UI thread.
-
-## How it behaves
-
-- **Suggestion-only AI.** AI proposes, you approve. A write action appears as a proposal sheet;
-  nothing touches disk before you confirm, and an approved action is undoable with Cmd+Z.
-- **Nothing destructive is automatic.** Deletions always go to Trash, system directories are on a
-  protection list, and AI never deletes on its own.
-- **Local by default.** File contents stay on your machine; only explicit AI calls leave it, and a
-  local model is a configuration option.
-- **Quiet by default.** AI stays invisible until it has something worth saying. No second settings
-  surface, no nagging.
-- **Compare is not sync.** They are two separate verbs. "Synchronize" never means "mark as
-  synchronized" — a naming trap we deliberately avoid.
-
-## Architecture
-
-```
-pairfinder core (platform-neutral Rust crate)
-  listing · compare · diff · disk usage · dedupe
-  plugin manifest parsing · MCP server · shell proposal
-        |
-        v
-  macOS shell (pane UI, Quick Look, Trash, Finder integration)
-        |
-   Phase 2: Windows   Phase 3: Linux (freedesktop)
-```
-
-The core holds all behaviour and is the single test seam: everything is verified through its
-public API against temporary filesystem fixtures. UI has no unit tests, only a manual smoke
-check before release.
-
-## Roadmap
-
-| Phase | Platform | Scope |
-| --- | --- | --- |
-| MVP | macOS (Apple silicon first) | Dual panes, preview, compare and sync wizard, AI confirmation gate, plugins, MCP server |
-| Phase 2 | Windows | Shell namespace, Recycle Bin semantics, PowerShell execution |
-| Phase 3 | Linux | freedesktop: Trash, UDisks2, FileManager1 D-Bus, MIME |
-
-## Documentation
-
-- [Base requirements](docs/requirements/base-requirements.md) — numbered requirements with acceptance criteria and open decisions
-- [Spec v0.1 (MVP)](docs/specs/spec-v0.1-mvp.md) — problem, solution, user stories, implementation and testing decisions
-- [Ecosystem survey](docs/research/ecosystem-survey.md) — competitive landscape, fork-versus-rewrite decision, cross-platform feasibility
-- [Naming and brand](docs/research/naming-and-brand.md) — name screening, Apple trademark risk assessment, logo direction
-- [Original idea notes](docs/research/original-idea-notes.md) — source of the product idea and the xplorer2 feature study
-
-## Contributing
-
-Start with [docs/ROADMAP.md](docs/ROADMAP.md) to see what is unblocked, then the spec. The core/UI split is deliberate: behaviour changes belong in
-the core crate so they become testable and portable to other platforms.
-
-Open decisions that block implementation are tracked as issues labelled `question` and
-`ready-for-human`: the [license](https://github.com/OmniMCP-AI/pairfinder/issues/2), the
-[GUI toolkit](https://github.com/OmniMCP-AI/pairfinder/issues/3), the
-[AI model policy](https://github.com/OmniMCP-AI/pairfinder/issues/4), and
-[confirmation of the test seam and priority split](https://github.com/OmniMCP-AI/pairfinder/issues/5).
-Issues labelled `ready-for-agent` have a goal, boundaries and acceptance criteria clear enough to
-implement.
+- [Product specification v0.2](docs/specs/spec-v0.2-mvp.md)
+- [Requirements and acceptance criteria](docs/requirements/base-requirements.md)
+- [Roadmap and issue dependencies](docs/ROADMAP.md)
+- [GitHub release tracker](https://github.com/OmniMCP-AI/pairfinder/issues/1)
+- [Research and design history](docs/README.md)
 
 ## License
 
-Apache-2.0 is proposed, chosen to avoid the copyleft obligations that make an AGPL base hard to
-build a permissive product on. **License is pending final confirmation by the project owner** and
-is not yet declared in this repository. See
-[docs/research/ecosystem-survey.md](docs/research/ecosystem-survey.md#fork-versus-rewrite).
+PairFinder’s own source code is licensed under the [Apache License, Version 2.0](LICENSE),
+which permits commercial use under its terms. Third-party components retain their own
+licenses. The release review for bundled components and artwork is tracked in
+[issue 2](https://github.com/OmniMCP-AI/pairfinder/issues/2).
 
-## Trademarks
-
-macOS and Finder are trademarks of Apple Inc. PairFinder is an independent open-source project and
-is not affiliated with, endorsed by, or sponsored by Apple. Icon and copy deliberately avoid any
-Finder look-alike; see [docs/research/naming-and-brand.md](docs/research/naming-and-brand.md).
+PairFinder is an independent project with no affiliation with Apple.

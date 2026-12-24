@@ -1,6 +1,9 @@
 # PairFinder Spec v0.1 — macOS Dual-Pane AI-Native File Manager (MVP)
 
-Status: draft. Consolidated from the product conversation, the
+**Archived.** [Version 0.2](spec-v0.2-mvp.md) supersedes this draft, including its Trash,
+MCP access, comparison, automation and release assumptions.
+
+Consolidated from the product conversation, the
 [base requirements](../requirements/base-requirements.md) and the
 [ecosystem survey](../research/ecosystem-survey.md).
 
