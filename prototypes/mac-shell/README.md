@@ -82,6 +82,14 @@ candidate in the Left pane filename filter. Space committed the candidate and
 only the matching file remained listed. The check preserved the input source
 and fixture files.
 
+On 2026-12-24, 47 selected native Swift tests passed at `ca51e65` on an
+Apple M4 Mac mini running macOS 27.3.1. The AppKit tests verified accessible row
+names and item kinds after a reorder and exercised the show-menu accessibility
+action for selected and unselected rows. A stale selection was rejected before
+menu presentation. The AppKit checks ran in-process. Spoken navigation and
+the VoiceOver keyboard path still need the live screen-reader check.
+[Pane accessibility tests](Tests/MacShellSpikeTests/PaneServicesTests.swift)
+
 In a later packaged test with disposable files in both panes, Tab and Command-L
 focused the Right pane and its location field. Sending Apple's Command-F5
 shortcut through the authorized macOS keyboard interface left VoiceOver off.
@@ -1888,8 +1896,10 @@ remain blocked, the newest preview waits while pane navigation remains usable. Q
 Look support depends on macOS and installed preview providers. Quick Look is
 created only while preview is open and may perform its own provider work.
 
-The shell choice remains provisional pending VoiceOver and the large-directory
-performance targets in issue #3. Ordinary rows arrive in filesystem order while
+SwiftUI and AppKit remain the provisional choice pending live VoiceOver
+verification in issue #3. The local foreground benchmark met both
+[large-directory timing targets](#local-foreground-acceptance).
+Ordinary rows arrive in filesystem order while
 listing continues. Rows for symbolic links arrive after their targets are
 checked, so a slow target does not hold back ordinary rows. A background sort
 orders the rows by filename once the listing finishes. If you scroll while rows
