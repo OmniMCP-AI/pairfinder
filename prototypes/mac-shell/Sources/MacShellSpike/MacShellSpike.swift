@@ -458,7 +458,8 @@ final class PaneModel: ObservableObject {
 @MainActor
 struct MacShellSpike: App {
     @NSApplicationDelegateAdaptor(DesktopFolderOpen.self) private var desktop
-    @StateObject private var space = SpaceModel()
+    // Keep the monitor for the app lifetime. The views that display its status observe it.
+    @State private var space = SpaceModel()
     @StateObject private var scheduledReviews = ScheduledReviewsModel()
     @StateObject private var browserPreferences = BrowserPreferences()
 
@@ -467,8 +468,7 @@ struct MacShellSpike: App {
         // DesktopFolderOpen handles the request. SwiftUI opens the initial
         // browser on macOS 15 and 26. On macOS 27, opting in opens a duplicate.
         WindowGroup("PairFinder", id: "browser", for: DesktopFolderRequest.self) { $request in
-            BrowserScene(desktop: desktop, request: request)
-                .environmentObject(space)
+            BrowserScene(desktop: desktop, request: request, space: space)
                 .environmentObject(browserPreferences)
                 .frame(minWidth: 700, minHeight: 400)
         }
@@ -553,10 +553,12 @@ private struct BrowserScene: View {
     @State private var launchFolder: Data?
     let desktop: DesktopFolderOpen
     let request: DesktopFolderRequest?
+    let space: SpaceModel
 
     @ViewBuilder
     var body: some View {
-        let view = ShellView(request: request, launchFolder: launchFolder, connectDesktop: connectDesktop)
+        let view = ShellView(request: request, launchFolder: launchFolder, space: space,
+                             connectDesktop: connectDesktop)
         if Self.desktopFolderEvents.isEmpty {
             view
         } else {
@@ -593,6 +595,46 @@ private struct DesktopComparisonScene: View {
     }
 }
 
+private struct BrowserSpaceWarning: View {
+    @ObservedObject var space: SpaceModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        if let warning = space.warningMessage {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Label(warning, systemImage: "exclamationmark.circle")
+                        .font(.callout)
+                        .lineLimit(2)
+                    Spacer()
+                    Button("Review Free Space") {
+                        space.selectWarningVolume()
+                        openWindow(id: "free-space")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                Divider()
+            }
+            .background(.bar)
+        }
+    }
+}
+
+private struct BrowserWindowToolbar: View {
+    @ObservedObject var space: SpaceModel
+    @Environment(\.openWindow) private var openWindow
+    let items: [BrowserToolbar.Item]
+    let onWindow: (NSWindow?) -> Void
+
+    var body: some View {
+        let freeSpace = BrowserToolbar.Item(title: "Free Space",
+                                           symbol: space.warning ? "exclamationmark.circle" : "internaldrive",
+                                           help: space.message, action: { openWindow(id: "free-space") })
+        BrowserToolbar(items: [freeSpace] + items, onWindow: onWindow)
+    }
+}
+
 @MainActor
 func startBrowserTabSession(left: PaneModel, right: PaneModel,
                             saved: (left: Data?, right: Data?, activePane: PreviewPaneFocus.Pane),
@@ -613,10 +655,10 @@ func startBrowserTabSession(left: PaneModel, right: PaneModel,
 
 private struct ShellView: View {
     let launchFolder: Data?
+    private let space: SpaceModel
     private let connectDesktop: () -> Data?
     private let restoresBrowserLayout: Bool
     @Environment(\.openWindow) private var openWindow
-    @EnvironmentObject private var space: SpaceModel
     @EnvironmentObject private var browserPreferences: BrowserPreferences
     private typealias Pane = PreviewPaneFocus.Pane
     private struct SkillInspection: Identifiable {
@@ -681,8 +723,10 @@ private struct ShellView: View {
     @State private var workspaceToOpen: NamedWorkspace?
     @State private var paneFocusRequest = 0
 
-    init(request: DesktopFolderRequest?, launchFolder: Data?, connectDesktop: @escaping () -> Data?) {
+    init(request: DesktopFolderRequest?, launchFolder: Data?, space: SpaceModel,
+         connectDesktop: @escaping () -> Data?) {
         self.launchFolder = launchFolder
+        self.space = space
         self.connectDesktop = connectDesktop
         restoresBrowserLayout = request == nil
         let home = Data(NSHomeDirectory().utf8)
@@ -725,24 +769,7 @@ private struct ShellView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if let warning = space.warningMessage {
-                VStack(spacing: 0) {
-                    HStack(spacing: 10) {
-                        Label(warning, systemImage: "exclamationmark.circle")
-                            .font(.callout)
-                            .lineLimit(2)
-                        Spacer()
-                        Button("Review Free Space") {
-                            space.selectWarningVolume()
-                            openWindow(id: "free-space")
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    Divider()
-                }
-                .background(.bar)
-            }
+            BrowserSpaceWarning(space: space)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             let fields = SelectionFieldKind.allCases.compactMap { kind -> (SelectionFieldKind, String)? in
@@ -763,7 +790,7 @@ private struct ShellView: View {
                 .background(.bar)
             }
         }
-        .background(BrowserToolbar(items: toolbarItems, onWindow: { window = $0 }))
+        .background(BrowserWindowToolbar(space: space, items: toolbarItems, onWindow: { window = $0 }))
         .sheet(item: $skillInspection) { inspection in
             SkillReviewSheet(review: inspection.review, replacing: inspection.replacing) { sample in
                 var library = reviewedSkills
@@ -1075,8 +1102,6 @@ private struct ShellView: View {
 
     private var toolbarItems: [BrowserToolbar.Item] {
         [
-            .init(title: "Free Space", symbol: space.warning ? "exclamationmark.circle" : "internaldrive",
-                  help: space.message, action: { openWindow(id: "free-space") }),
             .init(title: "Disk Usage", symbol: "chart.pie", help: "Scan disk usage in the active pane’s folder",
                   action: { openWindow(value: DiskUsageRequest(root: activeModel.navigation.rawPath)) }),
             .init(title: "Workspaces", action: { workspacesOpen = true }),
