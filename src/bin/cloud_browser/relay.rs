@@ -193,11 +193,12 @@ impl Bridge {
         self.check_copy_name(remote, id, &name).await?;
 
         // Only one adapter on this Mac can confirm a given review at a time.
+        let root = relay_stage_root().map_err(|_| LOCAL_STAGE)?;
         let stage = tempfile::Builder::new()
             .prefix(&format!(".pairfinder-relay-{nonce}"))
             .rand_bytes(0)
             .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir()
+            .tempdir_in(root)
             .map_err(|error| match error.kind() {
                 io::ErrorKind::AlreadyExists => STAGE_EXISTS,
                 _ => LOCAL_STAGE,
@@ -425,6 +426,45 @@ impl Bridge {
         command.args(args);
         Ok(command)
     }
+}
+
+#[cfg(target_os = "macos")]
+fn relay_stage_root() -> io::Result<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+
+    // macOS assigns a temporary directory per user independently of TMPDIR.
+    let mut buffer = [0u8; libc::PATH_MAX as usize];
+    // confstr writes up to the supplied capacity and reports the size including the NUL.
+    let length = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    let path = buffer
+        .get(..length)
+        .and_then(|bytes| CStr::from_bytes_with_nul(bytes).ok())
+        .map(|path| PathBuf::from(OsStr::from_bytes(path.to_bytes())))
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| io::Error::other("Invalid macOS user temporary directory"))?;
+    let directory = open(
+        &path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY,
+        Mode::empty(),
+    )?;
+    if rustix::fs::fstatfs(&directory)?.f_flags & libc::MNT_LOCAL as u32 == 0 {
+        return Err(io::Error::other(
+            "The macOS user temporary directory is not local",
+        ));
+    }
+    Ok(path)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn relay_stage_root() -> io::Result<PathBuf> {
+    Ok(tempfile::env::temp_dir())
 }
 
 fn isolate_relay_environment(command: &mut Command) {

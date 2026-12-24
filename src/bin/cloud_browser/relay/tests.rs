@@ -2,14 +2,14 @@ use super::*;
 use std::ffi::OsString;
 use tokio::signal::unix::{signal, SignalKind};
 
-const NONCE: &str = "0123456789abcdef0123456789abcdef";
-const NAME: &str = "PairFinder-0123456789abcdef0123456789abcdef-report.txt";
 const IDENTITY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const DIGEST: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
 struct Fixture {
     directory: tempfile::TempDir,
     source: String,
+    nonce: String,
+    copy_name: String,
     bridge: Bridge,
 }
 
@@ -17,6 +17,10 @@ impl Fixture {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("report.txt");
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).unwrap();
+        let nonce = format!("{:032x}", u128::from_be_bytes(random));
+        let copy_name = format!("PairFinder-{nonce}-report.txt");
         fs::write(&source, b"hello").unwrap();
         let rclone = directory.path().join("rclone");
         let source_worker = directory.path().join("source");
@@ -60,16 +64,16 @@ rc:--loopback)
     printf '{{"config":"%s/rclone.conf"}}' "$PWD"
     ;;
 backend:query)
-    [ "$3" = 'Team Work:' ] && [ "$4" = "'reports-id' in parents and trashed = false and name = '{NAME}'" ] || exit 4
+    [ "$3" = 'Team Work:' ] && [ "$4" = "'reports-id' in parents and trashed = false and name = '{copy_name}'" ] || exit 4
     case "$mode" in
     revoked) exit 1 ;;
     incomplete-search) printf '%s\n' 'ERROR : search result INCOMPLETE' >&2 ;;
     collision)
-        printf '%s' '[{{"id":"existing-id","name":"{NAME}","mimeType":"text/plain","parents":["reports-id"]}}]'
+        printf '%s' '[{{"id":"existing-id","name":"{copy_name}","mimeType":"text/plain","parents":["reports-id"]}}]'
         exit 0
         ;;
     native-document)
-        printf '%s' '[{{"id":"document-id","name":"{NAME}","mimeType":"application/vnd.google-apps.document","parents":["reports-id"]}}]'
+        printf '%s' '[{{"id":"document-id","name":"{copy_name}","mimeType":"application/vnd.google-apps.document","parents":["reports-id"]}}]'
         exit 0
         ;;
     esac
@@ -86,12 +90,12 @@ backend:query)
     wrong-parent) parent=other-folder ;;
     replacement) object_id=replacement-id; marker= ;;
     esac
-    row=$(printf '{{"id":"%s","name":"{NAME}","mimeType":"text/plain","parents":["%s"],"size":"5","sha256Checksum":"%s","properties":{{"pairfinder-relay-id":"%s"}}}}' "$object_id" "$parent" "$digest" "$marker")
+    row=$(printf '{{"id":"%s","name":"{copy_name}","mimeType":"text/plain","parents":["%s"],"size":"5","sha256Checksum":"%s","properties":{{"pairfinder-relay-id":"%s"}}}}' "$object_id" "$parent" "$digest" "$marker")
     if [ "$mode" = incomplete-verification ]; then
         printf '%s\n' 'ERROR : search result INCOMPLETE' >&2
     fi
     if [ -f concurrent-entry ]; then
-        printf '[%s,{{"id":"concurrent-id","name":"{NAME}","mimeType":"text/plain","parents":["reports-id"]}}]' "$row"
+        printf '[%s,{{"id":"concurrent-id","name":"{copy_name}","mimeType":"text/plain","parents":["reports-id"]}}]' "$row"
     else
         printf '[%s]' "$row"
     fi
@@ -126,19 +130,22 @@ esac
         Self {
             directory,
             source: source.to_str().unwrap().to_owned(),
+            nonce,
+            copy_name,
             bridge,
         }
     }
 
     fn install_create_only_helper(&mut self) {
         let helper = self.directory.path().join("create-only");
+        let copy_name = &self.copy_name;
         fs::write(
             &helper,
             format!(
                 r#"#!/bin/sh
 set -eu
 cd -- "$(dirname -- "$0")"
-[ "$#" = 6 ] && [ "$1" = "$PWD/rclone.conf" ] && [ "$2" = 'Team Work' ] && [ "$3" = reports-id ] && [ "$4" = '{NAME}' ]
+[ "$#" = 6 ] && [ "$1" = "$PWD/rclone.conf" ] && [ "$2" = 'Team Work' ] && [ "$3" = reports-id ] && [ "$4" = '{copy_name}' ]
 printf '%s' "$5" > upload-marker
 printf '%s' "$6" > staged-path
 mode=$(cat mode)
@@ -153,7 +160,7 @@ interrupted) exit 1 ;;
 esac
 /bin/cp "$6" uploaded
 if [ "$mode" = committed-before-disconnect ]; then
-    printf '%s\n' '{NAME}' >> upload-attempts
+    printf '%s\n' '{copy_name}' >> upload-attempts
     exit 1
 fi
 "#
@@ -177,7 +184,7 @@ fi
             "Reports",
             "reports-id",
             &self.source,
-            NONCE,
+            &self.nonce,
         ]
         .into_iter()
         .map(OsString::from)
@@ -196,7 +203,7 @@ async fn assert_blocked_destination_leaves_source_untouched(fixture: &mut Fixtur
     let review = fixture.arguments("relay-review");
     assert_eq!(
         fixture.bridge.request(&review).await.unwrap()["copyName"],
-        NAME
+        fixture.copy_name
     );
     let source_contact = format!("{}.contacted", fixture.source);
     fs::remove_file(&source_contact).unwrap();
@@ -243,7 +250,18 @@ async fn assert_upload_uses_reviewed_folder(fixture: &mut Fixture) {
         fs::read_to_string(existing).unwrap(),
         "contents outside the reviewed folder"
     );
-    assert_eq!(result.unwrap(), json!({"uploaded": NAME}));
+    assert_eq!(result.unwrap(), json!({"uploaded": fixture.copy_name}));
+    #[cfg(target_os = "macos")]
+    {
+        let expected_root = env::var_os("PAIRFINDER_TEST_DARWIN_TEMP_DIR").unwrap();
+        let staged = fs::read_to_string(fixture.directory.path().join("staged-path")).unwrap();
+        let stage = Path::new(&staged).parent().unwrap();
+        assert_eq!(
+            stage.parent().unwrap().canonicalize().unwrap(),
+            PathBuf::from(expected_root)
+        );
+        assert!(!stage.exists());
+    }
 }
 
 async fn assert_interrupted_copy_name_can_be_checked_without_the_source(fixture: &mut Fixture) {
@@ -255,7 +273,7 @@ async fn assert_interrupted_copy_name_can_be_checked_without_the_source(fixture:
     );
     assert_eq!(
         fs::read_to_string(fixture.directory.path().join("upload-attempts")).unwrap(),
-        format!("{NAME}\n")
+        format!("{}\n", fixture.copy_name)
     );
 
     // The NAS can still be offline when the user checks Drive.
@@ -263,7 +281,7 @@ async fn assert_interrupted_copy_name_can_be_checked_without_the_source(fixture:
     let check = fixture.arguments("relay-check");
     assert_eq!(
         fixture.bridge.request(&check).await.unwrap(),
-        json!({"copyName": NAME, "copyMatches": 1})
+        json!({"copyName": fixture.copy_name, "copyMatches": 1})
     );
     assert_eq!(
         fs::read(fixture.directory.path().join("uploaded")).unwrap(),
@@ -273,7 +291,7 @@ async fn assert_interrupted_copy_name_can_be_checked_without_the_source(fixture:
     fs::write(fixture.directory.path().join("concurrent-entry"), b"race").unwrap();
     assert_eq!(
         fixture.bridge.request(&check).await.unwrap(),
-        json!({"copyName": NAME, "copyMatches": 2})
+        json!({"copyName": fixture.copy_name, "copyMatches": 2})
     );
 
     for (mode, error) in [
@@ -288,7 +306,7 @@ async fn assert_interrupted_copy_name_can_be_checked_without_the_source(fixture:
     fixture.prepare("");
     assert_eq!(
         fixture.bridge.request(&check).await.unwrap(),
-        json!({"copyName": NAME, "copyMatches": 0})
+        json!({"copyName": fixture.copy_name, "copyMatches": 0})
     );
     assert!(!fixture.directory.path().join("uploaded").exists());
     fs::write(&fixture.source, b"hello").unwrap();
@@ -321,7 +339,7 @@ async fn assert_relay_write_requires_a_create_scope(fixture: &mut Fixture) {
         assert_eq!(listing["entries"][0]["id"], "reports-id");
         assert_eq!(
             fixture.bridge.request(&check).await.unwrap(),
-            json!({"copyName": NAME, "copyMatches": 0})
+            json!({"copyName": fixture.copy_name, "copyMatches": 0})
         );
         assert!(!Path::new(&source_contact).exists());
         assert!(!fixture.directory.path().join("staged-path").exists());
@@ -354,6 +372,35 @@ async fn assert_relay_write_requires_a_create_scope(fixture: &mut Fixture) {
 
 #[tokio::test]
 async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
+    #[cfg(target_os = "macos")]
+    if env::var_os("PAIRFINDER_TEST_DARWIN_TEMP_DIR").is_none() {
+        // Exercise a real inherited TMPDIR without changing the test runner's environment.
+        let inherited_temp = tempfile::tempdir_in("/private/tmp").unwrap();
+        let output = std::process::Command::new("/usr/bin/getconf")
+            .arg("DARWIN_USER_TEMP_DIR")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let system_temp = Path::new(std::str::from_utf8(&output.stdout).unwrap().trim_end())
+            .canonicalize()
+            .unwrap();
+        let output = std::process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cloud_browser::relay::tests::verifies_a_reviewed_relay_and_reports_uncertain_outcomes",
+            ])
+            .env("TMPDIR", inherited_temp.path())
+            .env("PAIRFINDER_TEST_DARWIN_TEMP_DIR", system_temp)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("running 1 test"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     // Cancellation sends a process-wide signal. Run the relay cases together
     // so it cannot interrupt another fixture's command.
     let mut fixture = Fixture::new();
@@ -367,7 +414,7 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     let review = fixture.arguments("relay-review");
     assert_eq!(
         fixture.bridge.request(&review).await.unwrap(),
-        json!({"copyName":NAME,"size":5,"maxUpload":536870912,"sourceIdentity":IDENTITY,"createOnly":true})
+        json!({"copyName":fixture.copy_name,"size":5,"maxUpload":536870912,"sourceIdentity":IDENTITY,"createOnly":true})
     );
     assert!(!fixture.directory.path().join("uploaded").exists());
 
@@ -397,7 +444,7 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     fixture.prepare("");
     assert_eq!(
         fixture.bridge.request(&upload).await.unwrap(),
-        json!({"uploaded": NAME})
+        json!({"uploaded": fixture.copy_name})
     );
     assert_eq!(
         fs::read(fixture.directory.path().join("uploaded")).unwrap(),
@@ -484,7 +531,7 @@ async fn assert_cancellation(fixture: &mut Fixture) {
     fixture.prepare("");
     assert_eq!(
         fixture.bridge.request(&upload).await.unwrap(),
-        json!({"uploaded": NAME})
+        json!({"uploaded": fixture.copy_name})
     );
 }
 
@@ -494,9 +541,9 @@ async fn assert_missing_helper_stops_before_staging(fixture: &mut Fixture) {
     let upload = fixture.upload_arguments();
     // With the stage already reserved, a staging attempt would report STAGE_EXISTS.
     let reserved = tempfile::Builder::new()
-        .prefix(&format!(".pairfinder-relay-{NONCE}"))
+        .prefix(&format!(".pairfinder-relay-{}", fixture.nonce))
         .rand_bytes(0)
-        .tempdir()
+        .tempdir_in(relay_stage_root().unwrap())
         .unwrap();
     for args in [&review, &upload] {
         assert_eq!(

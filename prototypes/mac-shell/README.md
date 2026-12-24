@@ -1410,10 +1410,11 @@ destinations.
 Select one regular file on the SMB share and choose the saved Drive folder under
 **Send To**. Review the source, rclone account, destination, exact copy name and
 relay costs, then choose **Copy to Google Drive**. PairFinder keeps the original
-and uses a private local temporary directory to stage up to 512 MiB. Staging
-and upload can run for up to five minutes each. Folder checks cover up to 16
-levels, with a limit of 5,000 entries and 2 MiB of metadata per listing. The
-upload uses network data and applicable Drive storage and upload quotas.
+and stages up to 512 MiB in a private folder inside the macOS per-user temporary
+directory. Staging and upload can run for up to five minutes each. Folder
+checks cover up to 16 levels, with a limit of 5,000 entries and 2 MiB of metadata
+per listing. The upload uses network data and applicable Drive storage and
+upload quotas.
 For a source share opened from PairFinder, a disconnect expires the relay
 review even if the same share returns. Reconnect and open a new review before
 copying. PairFinder checks the cached source mount before starting the review
