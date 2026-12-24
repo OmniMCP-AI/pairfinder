@@ -42,6 +42,22 @@ the native context menu selected that file in Finder. **Open With…** listed a
 compatible handler, and Escape closed the review without opening the file or
 changing its default handler.
 
+In a separate live check, **Open** launched the default TextEdit app for a
+disposable text file. **Open With…** opened a disposable Markdown file in
+TextEdit while VS Code remained its system default. A file with no compatible
+app showed the empty-candidate message. Both open commands reported a stale
+path after an external rename and preserved the renamed file. The native
+Services menu delivered both selected file URLs to a disposable receiving app
+and preserved the original file bytes. [Issue #28](https://github.com/OmniMCP-AI/pairfinder/issues/28) · [PR verification](https://github.com/OmniMCP-AI/pairfinder/pull/60#verification)
+
+**Open With…** rechecks the file identity captured when listing compatible
+apps. A replacement file or a link retargeted to a different file requires a
+fresh selection. Ordinary edits to the selected file remain eligible. The pane
+menu disables **Open** and **Open With…** for items listed as unsupported.
+Both commands check that the current path resolves to a regular file before a
+macOS app handoff. A Swift fixture replaces a regular file with a named pipe
+and verifies that checks for both the original path and a symlink to it fail.
+
 On the same Mac, a separate packaged build opened the native **Share…** picker
 for a disposable text file and displayed AirDrop, Messages, and Notes. Escape
 dismissed the picker without choosing a destination. The file contents,
@@ -2270,14 +2286,5 @@ The preview-worker tests separately cover stalled lookups and stale results.
 - Repeat the live model handoff with other locally configured models. Stale
   input, interrupted apply, and undo that preserves later edits are covered
   by the deterministic adapter fixtures.
-- Test an alternate app handoff, an item with no compatible app, and Services
-  with installed apps before making the provisional shell choice final. The
-  native fixture opened a test file in the existing default TextEdit app and
-  cancelled an **Open With** review without changing the system default.
-  Both **Open** and **Open With** reported the stale location after an external
-  rename and preserved the renamed file. **Open With** also rechecks the file
-  identity captured when listing compatible apps. A replacement or a link
-  pointing at a different file needs a fresh selection. Ordinary edits to the
-  selected file remain eligible.
 
 The release evidence is tracked in [issue #5](https://github.com/OmniMCP-AI/pairfinder/issues/5).

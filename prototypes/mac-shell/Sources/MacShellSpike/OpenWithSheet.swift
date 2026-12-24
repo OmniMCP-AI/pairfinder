@@ -25,7 +25,9 @@ enum DesktopFileOpen {
                 }
             }
         }
-        guard info.st_mode & S_IFMT != S_IFDIR else { throw Unavailable.folder }
+        let kind = info.st_mode & S_IFMT
+        guard kind != S_IFDIR else { throw Unavailable.folder }
+        guard kind == S_IFREG else { throw Unavailable.unsupported }
         let identity = Identity(device: info.st_dev, inode: info.st_ino,
                                 birthSeconds: info.st_birthtimespec.tv_sec,
                                 birthNanoseconds: info.st_birthtimespec.tv_nsec)
@@ -37,11 +39,12 @@ enum DesktopFileOpen {
     }
 
     enum Unavailable: LocalizedError {
-        case folder, replaced, denied, missing
+        case folder, unsupported, replaced, denied, missing
 
         var errorDescription: String? {
             switch self {
             case .folder: return "This item is now a folder. Refresh the pane before opening it."
+            case .unsupported: return "Opening in a macOS app requires a regular file. Refresh the pane if the item has changed."
             case .replaced: return "A different file is now at this path. Close Open With and select the file again."
             case .denied: return "This file is no longer readable. Refresh the pane to check its location."
             case .missing: return "This file is no longer at this path. Refresh the pane to find it."

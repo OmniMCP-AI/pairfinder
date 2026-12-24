@@ -1508,10 +1508,10 @@ private struct ShellView: View {
         let receivingPane = pane == .left ? right : left
         let destination = receivingPane.navigation.rawPath
         if selected.count == 1 {
-            menu.addAction("Open") { model.activate(item) }
+            menu.addAction("Open", enabled: item.supportsFileHandoff) { model.activate(item) }
             if item.isZIP { menu.addAction("Browse ZIP Contents…") { zipItem = item } }
             if !item.directory {
-                menu.addAction("Open With…") { openWithItem = item }
+                menu.addAction("Open With…", enabled: item.supportsFileHandoff) { openWithItem = item }
                 if String(data: item.path, encoding: .utf8) != nil {
                     if LocalVideoInspector.supports(filename: item.name) {
                         menu.addAction("Inspect Video Details…") { videoItem = item }
