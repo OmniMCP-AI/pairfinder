@@ -55,7 +55,7 @@ final class PaneModel: ObservableObject {
     @Published private(set) var tabState: PaneTabs
     @Published private(set) var items: [Item] = []
     @Published private var filteredItems: [Item] = []
-    @Published var selection: Set<String> = []
+    @Published var selection: Set<Item.ID> = []
     @Published var error: String?
     @Published private(set) var listingError: String?
     @Published private(set) var stalledNetworkFolder: URL?

@@ -18,7 +18,7 @@ final class PaneThumbnailTests: XCTestCase {
         let unsupportedPath = Data(folder.path.utf8) + Data([47, 255]) + Data(".png".utf8)
         var decoder = ListingDecoder()
         let unsupported = try XCTUnwrap(decoder.consume(Data([102]) + unsupportedPath + Data([0])).first)
-        XCTAssertEqual(unsupported.id, unsupportedPath.base64EncodedString())
+        XCTAssertEqual(unsupported.id, unsupportedPath)
         XCTAssertEqual(unsupported.name, "[non-UTF-8 name: ff2e706e67]")
 
         let host = NSHostingController(rootView: pane([red], order: 0).frame(width: 320, height: 80))

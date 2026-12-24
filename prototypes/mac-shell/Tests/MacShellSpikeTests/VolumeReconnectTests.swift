@@ -203,7 +203,7 @@ final class VolumeReconnectTests: XCTestCase {
         mounts[alpha.path] = replacement
         pane.volumeDidMount(alpha)
         pane.open("/Volumes")
-        pane.activate(ListingRow(id: alpha.path, path: Data(alpha.path.utf8), kind: .directory,
+        pane.activate(ListingRow(path: Data(alpha.path.utf8), kind: .directory,
                                  name: "Alpha", rawName: Data("Alpha".utf8)))
         XCTAssertNil(pane.smbShare)
         XCTAssertNil(try pane.fileOperationEndpoint().approval)
@@ -304,7 +304,7 @@ final class VolumeReconnectTests: XCTestCase {
         XCTAssertNotNil(pane.listingError)
 
         pane.open("/Volumes")
-        pane.activate(ListingRow(id: share.path, path: Data(share.path.utf8), kind: .directory,
+        pane.activate(ListingRow(path: Data(share.path.utf8), kind: .directory,
                                  name: "Team", rawName: Data("Team".utf8)))
         XCTAssertEqual(pane.navigation.path, share.path)
         XCTAssertNil(pane.listingError)

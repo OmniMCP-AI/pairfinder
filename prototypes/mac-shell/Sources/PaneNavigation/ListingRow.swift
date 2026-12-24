@@ -8,11 +8,11 @@ public struct ListingRow: Identifiable, Hashable, Sendable {
         case unsupported = 117 // u
     }
 
-    public let id: String
     public let path: Data
     let kind: Kind
     public let name: String
     public let rawName: Data
+    public var id: Data { path }
     public var directory: Bool { kind == .directory }
     public var supportsFileHandoff: Bool { kind != .unsupported }
 }
@@ -45,8 +45,7 @@ struct ListingDecoder {
                 let nameBytes = nameStart == pathStart ? path : Data(bytes[nameStart..<end])
                 let name = String(data: nameBytes, encoding: .utf8)
                     ?? "[non-UTF-8 name: \(nameBytes.map { String(format: "%02x", $0) }.joined())]"
-                rows.append(ListingRow(id: path.base64EncodedString(), path: path, kind: kind,
-                                       name: name, rawName: nameBytes))
+                rows.append(ListingRow(path: path, kind: kind, name: name, rawName: nameBytes))
             }
             return rows
         }

@@ -11,8 +11,7 @@ final class PaneServicesTests: XCTestCase {
         let sorted = (0..<40).map { number in
             let name = String(format: "File %02d.txt", number)
             let path = Data("/fixtures/\(name)".utf8)
-            return ListingRow(id: path.base64EncodedString(), path: path, kind: .file,
-                              name: name, rawName: Data(name.utf8))
+            return ListingRow(path: path, kind: .file, name: name, rawName: Data(name.utf8))
         }
         let firstBatch = Array(sorted[0..<3]) + [sorted[24]] + Array(sorted[3..<15])
         let streamed = firstBatch + Array(sorted[15..<24]) + Array(sorted[25...])
@@ -69,12 +68,12 @@ final class PaneServicesTests: XCTestCase {
         _ = NSApplication.shared
         let items: [(String, ListingRow.Kind)] = [("Projects", .directory), ("README", .file), ("Pipe", .unsupported)]
         let rows = items.map { name, kind in
-            ListingRow(id: name, path: Data("/fixtures/\(name)".utf8), kind: kind,
+            ListingRow(path: Data("/fixtures/\(name)".utf8), kind: kind,
                        name: name, rawName: Data(name.utf8))
         }
         var menuSelections: [[String]] = []
         func pane(_ rows: [ListingRow], order: Int) -> PaneTable {
-            PaneTable(label: "File pane", rows: rows, order: order, selection: ["README"],
+            PaneTable(label: "File pane", rows: rows, order: order, selection: [Data("/fixtures/README".utf8)],
                       rowHeight: 20, wantsFocus: false,
                       onFocus: {}, onSelect: { _ in }, onOpen: { _ in },
                       onDrop: { _, _ in false }, buildMenu: { items, menu, _ in
@@ -113,7 +112,7 @@ final class PaneServicesTests: XCTestCase {
         _ = NSApplication.shared
         let names = ["First.txt", "Second.txt", "Third.txt"]
         let rows = names.map { name in
-            ListingRow(id: name, path: Data("/fixtures/\(name)".utf8), kind: .file,
+            ListingRow(path: Data("/fixtures/\(name)".utf8), kind: .file,
                        name: name, rawName: Data(name.utf8))
         }
         var menuSelections: [[String]] = []
@@ -148,7 +147,7 @@ final class PaneServicesTests: XCTestCase {
     func testAccessibleFileMenuDeclinesASelectionThatHasChangedBeforePresentation() async throws {
         _ = NSApplication.shared
         let rows = ["First.txt", "Second.txt", "Third.txt"].map { name in
-            ListingRow(id: name, path: Data("/fixtures/\(name)".utf8), kind: .file,
+            ListingRow(path: Data("/fixtures/\(name)".utf8), kind: .file,
                        name: name, rawName: Data(name.utf8))
         }
         let pane = PaneTable(label: "File pane", rows: rows, order: 0, selection: [],
@@ -197,7 +196,7 @@ final class PaneServicesTests: XCTestCase {
             (URL(fileURLWithPath: "/Selection/Named pipe"), .unsupported)
         ]
         let rows = items.map { url, kind in
-            ListingRow(id: url.path, path: Data(url.path.utf8), kind: kind,
+            ListingRow(path: Data(url.path.utf8), kind: kind,
                        name: url.lastPathComponent, rawName: Data(url.lastPathComponent.utf8))
         }
         let pane = PaneTable(label: "File pane", rows: rows, order: 0, selection: [],

@@ -4,7 +4,7 @@ import SwiftUI
 
 struct FinderTagSelection: Identifiable {
     struct Target: Identifiable, Sendable {
-        let id: String
+        let id: ListingRow.ID
         let name: String
         let file: URL
     }
@@ -35,7 +35,7 @@ struct FinderTagSheet: View {
         let target: FinderTagSelection.Target
         var inspection: FinderTags.Inspection?
         var error: Error?
-        var id: String { target.id }
+        var id: FinderTagSelection.Target.ID { target.id }
 
         func reloading() -> Self {
             var row = self
