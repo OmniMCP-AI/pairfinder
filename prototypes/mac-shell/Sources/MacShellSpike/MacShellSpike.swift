@@ -55,7 +55,10 @@ final class PaneModel: ObservableObject {
     @Published private(set) var tabState: PaneTabs
     @Published private(set) var items: [Item] = []
     @Published private var filteredItems: [Item] = []
-    @Published var selection: Set<Item.ID> = []
+    @Published var selection: Set<Item.ID> = [] {
+        didSet { singleSelectedRow = nil }
+    }
+    private var singleSelectedRow: Item?
     @Published var error: String?
     @Published private(set) var listingError: String?
     @Published private(set) var stalledNetworkFolder: URL?
@@ -92,6 +95,9 @@ final class PaneModel: ObservableObject {
     var filteringItems: Bool { !filterQuery.isEmpty && filterScannedRows < items.count }
     var selectedItem: Item? {
         guard !selection.isEmpty else { return nil }
+        if selection.count == 1, let singleSelectedRow, selection.first == singleSelectedRow.id {
+            return singleSelectedRow
+        }
         return items.first { selection.contains($0.id) }
     }
     var selectedFile: Item? {
@@ -99,7 +105,17 @@ final class PaneModel: ObservableObject {
         return item
     }
     var selectedItems: [Item] {
-        selection.isEmpty ? [] : items.filter { selection.contains($0.id) }
+        if selection.count == 1 { return selectedItem.map { [$0] } ?? [] }
+        return selection.isEmpty ? [] : items.filter { selection.contains($0.id) }
+    }
+
+    @discardableResult
+    func select(_ rows: [Item], generation: Int, filenameFilter: String) -> Bool {
+        guard generation == self.generation, filenameFilter == self.filenameFilter else { return false }
+        // The native table already has the row. Appending or sorting the listing leaves it valid.
+        selection = Set(rows.map(\.id))
+        singleSelectedRow = rows.count == 1 ? rows.first : nil
+        return true
     }
     private var activeSMBMount: SMBMount? {
         MountedVolumePath.deepest(containing: navigation.rawPath, in: smbMounts.keys).flatMap { smbMounts[$0] }
@@ -282,6 +298,7 @@ final class PaneModel: ObservableObject {
 
     private func cancelListingUpdates() {
         generation += 1
+        singleSelectedRow = nil
         sorting?.cancel()
         invalidateFilter()
         listingWatchdog?.cancel()
@@ -739,6 +756,9 @@ private struct ShellView: View {
         let model = activeModel
         let selected = model.selection
         guard !selected.isEmpty else { return SelectionStatusInput(items: [], count: 0) }
+        if selected.count == 1, limit != 0 {
+            return SelectionStatusInput(items: model.selectedItems, count: selected.count)
+        }
         let items = model.items.lazy.filter { selected.contains($0.id) }.prefix(limit ?? selected.count)
         return SelectionStatusInput(items: Array(items), count: selected.count)
     }
@@ -1370,6 +1390,8 @@ private struct ShellView: View {
     private func pane(_ title: String, model: PaneModel, pane: Pane) -> some View {
         let isFocused = (filterFocus ?? pathFocus ?? focus) == pane
         let visibleItems = model.visibleItems
+        let listingGeneration = model.generation
+        let filenameFilter = model.filenameFilter
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("\(title)\(isFocused ? " — Active" : "")").font(.headline)
@@ -1441,9 +1463,9 @@ private struct ShellView: View {
                 focusRequest: paneFocusRequest,
                 showsThumbnails: model.smbShare == nil,
                 onFocus: { focusPane(pane) },
-                onSelect: { model.selection = $0 },
+                onSelect: { model.select($0, generation: listingGeneration, filenameFilter: filenameFilter) },
                 onOpen: { item in
-                    model.selection = [item.id]
+                    guard model.select([item], generation: listingGeneration, filenameFilter: filenameFilter) else { return }
                     model.activate(item)
                 },
                 onDrop: { urls, mode in

@@ -17,7 +17,7 @@ struct PaneTable: NSViewRepresentable {
     var focusRequest = 0
     var showsThumbnails = true
     let onFocus: () -> Void
-    let onSelect: (Set<Item.ID>) -> Void
+    let onSelect: ([Item]) -> Void
     let onOpen: (Item) -> Void
     let onDrop: ([URL], FinderTransfer.DropMode) -> Bool
     let buildMenu: ([Item], NSMenu, @escaping ([URL]) -> Void) -> Void
@@ -222,7 +222,7 @@ struct PaneTable: NSViewRepresentable {
 
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard !updatingSelection, let table = notification.object as? NSTableView else { return }
-            view.onSelect(selectedIDs(in: table))
+            view.onSelect(selectedItems(in: table))
         }
 
         @objc func openClickedRow(_ table: NSTableView) {
