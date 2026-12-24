@@ -330,8 +330,8 @@ reference. Use Apple's `ditto` to make the ZIP from the retained signed app.
 · [Apple's notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow/)
 
 On macOS 14 or later with Python 3.9 or later and Xcode command-line tools,
-verify the locally produced final ZIP. Supply the ten-character Apple Team
-ID independently of the archive.
+run the verifier from the source checkout used for the release build. Supply
+the ten-character Apple Team ID independently of the archive.
 
 ```sh
 ditto -c -k --keepParent "$stapled_app" "$release_zip"
@@ -344,14 +344,16 @@ The verifier extracts a private copy of the ZIP and requires the 18 named
 helpers from the default Cargo build, the app executable, and the fixed set of
 candidate files for the plist, icon and notices. The verifier compares the
 plist and each resource file byte for byte with the pre-signing candidate and
-checks executable paths and permissions.
+checks executable paths and permissions. It also checks the PairFinder license
+and Cargo notices in both apps against the checked-in copies and records the
+source comparison in the receipt.
 
-For a candidate built with `--with-drive-create`, run the verifier from the
-release source checkout with the same Go toolchain on `PATH` and the matching
-build module cache available to Go. Set `GOMODCACHE` if the build used a
-non-default cache. The verifier uses the retained pre-signing Drive executable
-and the connector source to regenerate `BUILD-INFO.txt` and all Go module and
-toolchain notices in a temporary directory. This check uses only cached inputs.
+For a candidate built with `--with-drive-create`, use the same Go toolchain on
+`PATH` and make the matching build module cache available to Go. Set
+`GOMODCACHE` if the build used a non-default cache. The verifier uses the
+retained pre-signing Drive executable and the connector source to regenerate
+`BUILD-INFO.txt` and all Go module and toolchain notices in a temporary
+directory. This check uses only cached inputs.
 It requires the candidate to match the full regenerated file list and bytes,
 and records that comparison separately in the receipt. The default bundle
 requires no Go installation.

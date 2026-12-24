@@ -33,9 +33,13 @@ RUST_HELPERS = {
 GO = "Contents/Resources/Go-Drive-Create/"
 SIGNING_FILES = {"Contents/_CodeSignature/CodeResources", "Contents/CodeResources"}
 RUST = "Contents/Resources/Rust-Standard-Library/"
+SHELL_ROOT = Path(__file__).resolve().parent
+SOURCE_NOTICES = {
+    "Contents/Resources/LICENSE": SHELL_ROOT.parents[1] / "LICENSE",
+    "Contents/Resources/CARGO-THIRD-PARTY-NOTICES.txt": SHELL_ROOT / "CARGO-THIRD-PARTY-NOTICES.txt",
+}
 NOTICES = {
-    "Contents/Resources/LICENSE",
-    "Contents/Resources/CARGO-THIRD-PARTY-NOTICES.txt",
+    *SOURCE_NOTICES,
     "Contents/Resources/LLVM-Compiler-RT/LICENSE.TXT",
     RUST + "COPYRIGHT-library.html",
     RUST + "compiler-builtins/LICENSE.txt",
@@ -156,7 +160,12 @@ def verify_payload(candidate, app):
     for name, mode in sorted(expected.items()):
         if (mode & 0o111) != (actual[name] & 0o111):
             raise ValueError(f"Executable permissions differ for {name}")
-        if name not in executables and (candidate / name).read_bytes() != (app / name).read_bytes():
+        if name in SOURCE_NOTICES:
+            canonical = SOURCE_NOTICES[name].read_bytes()
+            for bundle, label in ((candidate, "Candidate"), (app, "ZIP")):
+                if (bundle / name).read_bytes() != canonical:
+                    raise ValueError(f"{label} notice differs from the release source: {name}")
+        elif name not in executables and (candidate / name).read_bytes() != (app / name).read_bytes():
             raise ValueError(f"File differs from the release candidate: {name}")
     return sorted(helpers), len(notices), len(expected) - len(executables)
 
@@ -282,6 +291,8 @@ def audit(archive, candidate, team, signed_reference=None):
         helpers, notice_count, file_count = verify_payload(candidate, app)
         print(f"Payload matched {file_count} files byte for byte, including {notice_count} notice files. "
               f"Executable inventory matched the app and {len(helpers)} helpers.", file=sys.stderr)
+        source_result = "Matched the PairFinder license and Cargo notices byte for byte against the release source."
+        print(source_result, file=sys.stderr)
         drive_result = ()
         if DRIVE in helpers:
             drive_result = (
@@ -315,6 +326,7 @@ def audit(archive, candidate, team, signed_reference=None):
             f"{BUNDLE_ID} {info['CFBundleShortVersionString']} (build {info['CFBundleVersion']})",
             f"Matched {notice_count} notice files and {file_count - notice_count} other resources "
             "byte for byte against the pre-signing candidate.",
+            source_result,
             *drive_result,
             f"Matched the app executable and all {len(helpers)} helpers byte for byte against the "
             "pre-signing candidate after local ad hoc signing and signature removal on private copies.",

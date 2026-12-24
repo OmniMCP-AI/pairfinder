@@ -25,8 +25,6 @@ RUST_HELPERS = {
 BASE_FILES = """
 Contents/Info.plist
 Contents/Resources/PairFinder.icns
-Contents/Resources/LICENSE
-Contents/Resources/CARGO-THIRD-PARTY-NOTICES.txt
 Contents/Resources/LLVM-Compiler-RT/LICENSE.TXT
 Contents/Resources/Rust-Standard-Library/COPYRIGHT-library.html
 Contents/Resources/Rust-Standard-Library/compiler-builtins/LICENSE.txt
@@ -68,6 +66,9 @@ class ReleasePayloadTests(unittest.TestCase):
         self.extracted = directory / "extracted/PairFinder.app"
         for name in BASE_FILES:
             write_file(self.candidate, name)
+        resources = self.candidate / "Contents/Resources"
+        copy2(SCRIPT.parents[2] / "LICENSE", resources)
+        copy2(SCRIPT.with_name("CARGO-THIRD-PARTY-NOTICES.txt"), resources)
         for name in RUST_HELPERS | {"Contents/MacOS/PairFinder"}:
             write_file(self.candidate, name, 0o755)
 
@@ -127,6 +128,21 @@ esac
             verifier.verify_payload(self.candidate, self.extracted),
             (sorted(RUST_HELPERS), 11, 13),
         )
+
+    def test_rejects_the_pairfinder_license_changed_in_both_candidate_and_zip(self):
+        write_text(self.candidate / "Contents/Resources/LICENSE", "Different license text\n")
+        self.copy_to_extracted()
+
+        with self.assertRaisesRegex(ValueError, "differs from the release source.*Contents/Resources/LICENSE"):
+            verifier.verify_payload(self.candidate, self.extracted)
+
+    def test_rejects_cargo_notices_changed_in_both_candidate_and_zip(self):
+        notice = "Contents/Resources/CARGO-THIRD-PARTY-NOTICES.txt"
+        write_text(self.candidate / notice, "Different Cargo notices\n")
+        self.copy_to_extracted()
+
+        with self.assertRaisesRegex(ValueError, "differs from the release source.*CARGO-THIRD-PARTY-NOTICES"):
+            verifier.verify_payload(self.candidate, self.extracted)
 
     def test_accepts_the_drive_release_inventory_with_module_and_toolchain_notices(self):
         self.add_drive_helper()
