@@ -5,12 +5,16 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	rcloneDrive "github.com/rclone/rclone/backend/drive"
 	"github.com/rclone/rclone/fs"
@@ -169,20 +173,69 @@ func (session *driveSession) service(ctx context.Context, tokens oauth2.TokenSou
 	return drive.NewService(ctx, option.WithHTTPClient(client))
 }
 
-func (session *driveSession) accountIdentity(ctx context.Context, token *oauth2.Token) (string, error) {
+type driveAccount struct {
+	Identity string `json:"accountIdentity"`
+	Label    string `json:"accountLabel,omitempty"`
+}
+
+func (session *driveSession) account(ctx context.Context, token *oauth2.Token, includeLabel bool) (driveAccount, error) {
 	if token == nil || token.AccessToken == "" {
-		return "", errors.New("Drive authorization unavailable")
+		return driveAccount{}, errors.New("Drive authorization unavailable")
 	}
-	service, err := session.service(ctx, oauth2.StaticTokenSource(token))
+	client := oauth2.NewClient(oauthutil.Context(ctx, session.client), oauth2.StaticTokenSource(token))
+	service, err := drive.NewService(ctx, option.WithHTTPClient(client))
 	if err != nil {
-		return "", err
+		return driveAccount{}, err
 	}
-	about, err := service.About.Get().Fields("user(permissionId)").Context(ctx).Do()
-	if err != nil || about == nil || about.User == nil || about.User.PermissionId == "" {
-		return "", errors.New("Drive account identity unavailable")
+	fields := "user(permissionId)"
+	if includeLabel {
+		fields = "user(permissionId,displayName,emailAddress)"
 	}
-	digest := sha256.Sum256([]byte(about.User.PermissionId))
-	return hex.EncodeToString(digest[:]), nil
+	query := url.Values{"fields": {fields}, "alt": {"json"}, "prettyPrint": {"false"}}
+	endpoint := googleapi.ResolveRelative(service.BasePath, "about") + "?" + query.Encode()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return driveAccount{}, errors.New("Drive account request unavailable")
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return driveAccount{}, errors.New("Drive account request failed")
+	}
+	defer response.Body.Close()
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return driveAccount{}, errors.New("Drive account request failed")
+	}
+	// Decode optional display fields independently to keep fingerprint checks usable.
+	var about struct {
+		User struct {
+			PermissionID string          `json:"permissionId"`
+			DisplayName  json.RawMessage `json:"displayName"`
+			EmailAddress json.RawMessage `json:"emailAddress"`
+		} `json:"user"`
+	}
+	const maxAboutBytes = 64 * 1024
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxAboutBytes+1))
+	if err != nil || len(body) > maxAboutBytes || json.Unmarshal(body, &about) != nil || about.User.PermissionID == "" {
+		return driveAccount{}, errors.New("Drive account identity unavailable")
+	}
+	digest := sha256.Sum256([]byte(about.User.PermissionID))
+	account := driveAccount{Identity: hex.EncodeToString(digest[:])}
+	if includeLabel {
+		account.Label = cleanAccountLabel(about.User.EmailAddress)
+		if account.Label == "" {
+			account.Label = cleanAccountLabel(about.User.DisplayName)
+		}
+	}
+	return account, nil
+}
+
+func cleanAccountLabel(raw json.RawMessage) string {
+	var label string
+	if json.Unmarshal(raw, &label) != nil || len(label) > 254 || strings.ContainsRune(label, '\uFFFD') ||
+		strings.IndexFunc(label, func(character rune) bool { return !unicode.IsGraphic(character) }) >= 0 {
+		return ""
+	}
+	return strings.TrimSpace(label)
 }
 
 type tokenRequest func() (*oauth2.Token, error)
@@ -200,11 +253,11 @@ func (session *driveSession) verifiedTokens(ctx context.Context, expected string
 		if verified != nil && token != nil && token.AccessToken == verified.AccessToken && token.Type() == verified.Type() {
 			return token, nil
 		}
-		identity, err := session.accountIdentity(ctx, token)
+		account, err := session.account(ctx, token, false)
 		if err != nil {
 			return nil, err
 		}
-		if identity != expected {
+		if account.Identity != expected {
 			return nil, errAccountChanged
 		}
 		verified = token

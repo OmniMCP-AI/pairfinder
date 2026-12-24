@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +32,7 @@ func main() {
 	// PairFinder receives a fixed diagnostic instead of rclone configuration or HTTP details.
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx := context.Background()
+	describeRequested := len(os.Args) == 4 && os.Args[1] == "--describe-account"
 	if fs.GlobalOptionsInit() == nil {
 		fs.GetConfig(ctx).AskPassword = false
 		switch {
@@ -38,6 +40,12 @@ func main() {
 			if identity, err := identify(ctx, os.Args[2], os.Args[3]); err == nil {
 				fmt.Println(identity)
 				return
+			}
+		case describeRequested:
+			if account, err := describeAccount(ctx, os.Args[2], os.Args[3]); err == nil {
+				if json.NewEncoder(os.Stdout).Encode(account) == nil {
+					return
+				}
 			}
 		case len(os.Args) == 8:
 			err := upload(ctx, os.Args[1], os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7])
@@ -51,20 +59,33 @@ func main() {
 		}
 	}
 	fmt.Fprintln(os.Stderr, "The Google Drive request could not be confirmed.")
+	if describeRequested {
+		// Legacy helpers exit 1 with no output for an unknown flag.
+		os.Exit(2)
+	}
 	os.Exit(1)
 }
 
 func identify(ctx context.Context, configPath, remote string) (string, error) {
+	account, err := inspectConfiguredAccount(ctx, configPath, remote, false)
+	return account.Identity, err
+}
+
+func describeAccount(ctx context.Context, configPath, remote string) (driveAccount, error) {
+	return inspectConfiguredAccount(ctx, configPath, remote, true)
+}
+
+func inspectConfiguredAccount(ctx context.Context, configPath, remote string, includeLabel bool) (driveAccount, error) {
 	session, err := openDriveSession(ctx, configPath, remote)
 	if err != nil {
-		return "", err
+		return driveAccount{}, err
 	}
 	defer session.close()
 	token, err := session.tokens.Token()
 	if err != nil {
-		return "", err
+		return driveAccount{}, err
 	}
-	return session.accountIdentity(ctx, token)
+	return session.account(ctx, token, includeLabel)
 }
 
 func upload(ctx context.Context, configPath, remote, folderID, name, marker, payload, expectedAccount string) error {

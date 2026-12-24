@@ -4,6 +4,7 @@ use super::{
 };
 use rustix::fs::{access, open, Access, Mode, OFlags};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -77,6 +78,13 @@ struct DriveFile {
 #[derive(Deserialize)]
 struct RclonePaths {
     config: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewedAccount {
+    account_identity: String,
+    account_label: Option<Box<RawValue>>,
 }
 
 // A saved Drive path is resolved to a plain object ID one component at a time. A
@@ -167,29 +175,65 @@ impl Bridge {
         self.relay_destination(remote, folder, Some(id)).await?;
         self.check_copy_name(remote, id, &name).await?;
         let config = self.relay_config_path().await?;
-        let mut command = Command::new(helper);
-        command.arg("--identify").arg(config).arg(remote);
-        isolate_relay_environment(&mut command);
-        bytes.clear();
-        // The helper returns one lowercase SHA-256 digest followed by a newline.
-        self.read_command(command, None, 65, &mut bytes, Duration::from_secs(30))
-            .await
-            .map_err(|error| {
-                if error == CANCELLED {
-                    error
-                } else {
-                    ACCOUNT_UNVERIFIED
-                }
-            })?;
-        let account_identity = std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(|line| line.strip_suffix('\n'))
-            .filter(|identity| valid_account_identity(identity))
-            .ok_or(ACCOUNT_UNVERIFIED)?;
+        let (account_identity, account_label) =
+            self.relay_account(&helper, &config, remote).await?;
         Ok(json!({
-            "copyName": name, "sourceIdentity": info.identity, "accountIdentity": account_identity,
+            "copyName": name, "sourceIdentity": info.identity,
+            "accountIdentity": account_identity, "accountLabel": account_label,
             "size": info.size, "maxUpload": MAX_UPLOAD, "createOnly": true,
         }))
+    }
+
+    async fn relay_account(
+        &mut self,
+        helper: &Path,
+        config: &Path,
+        remote: &str,
+    ) -> Result<(String, Option<String>), &'static str> {
+        let mut bytes = Vec::new();
+        let mut command = Command::new(helper);
+        command.arg("--describe-account").arg(config).arg(remote);
+        isolate_relay_environment(&mut command);
+        let (length, status) = self
+            .run_command(
+                command,
+                None,
+                2048,
+                &mut bytes,
+                Duration::from_secs(30),
+                None,
+            )
+            .await
+            .map_err(account_review_error)?;
+        if !status.success() {
+            // A legacy helper rejects the new flag before authenticating. Current
+            // helpers use a different exit code for a failed account description.
+            if length != 0 || status.code() != Some(1) {
+                return Err(ACCOUNT_UNVERIFIED);
+            }
+            let mut command = Command::new(helper);
+            command.arg("--identify").arg(config).arg(remote);
+            isolate_relay_environment(&mut command);
+            self.read_command(command, None, 65, &mut bytes, Duration::from_secs(30))
+                .await
+                .map_err(account_review_error)?;
+            let identity = std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|line| line.strip_suffix('\n'))
+                .filter(|identity| valid_account_identity(identity))
+                .ok_or(ACCOUNT_UNVERIFIED)?;
+            return Ok((identity.to_owned(), None));
+        }
+        let account: ReviewedAccount =
+            serde_json::from_slice(&bytes).map_err(|_| ACCOUNT_UNVERIFIED)?;
+        if !valid_account_identity(&account.account_identity) {
+            return Err(ACCOUNT_UNVERIFIED);
+        }
+        let label = account
+            .account_label
+            .and_then(|label| serde_json::from_str::<String>(label.get()).ok())
+            .filter(|label| valid_account_label(label));
+        Ok((account.account_identity, label))
     }
 
     pub(super) async fn relay_check(
@@ -532,6 +576,27 @@ fn valid_account_identity(identity: &str) -> bool {
         && identity
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn valid_account_label(label: &str) -> bool {
+    !label.trim().is_empty()
+        && label.len() <= 254
+        && !label.contains(|character: char| {
+            character.is_control()
+                || matches!(
+                    character,
+                    '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}' | '\u{fffd}'
+                )
+        })
+}
+
+fn account_review_error(error: &'static str) -> &'static str {
+    if error == CANCELLED {
+        CANCELLED
+    } else {
+        ACCOUNT_UNVERIFIED
+    }
 }
 
 fn copy_name(source: &str, nonce: &str) -> Result<String, &'static str> {

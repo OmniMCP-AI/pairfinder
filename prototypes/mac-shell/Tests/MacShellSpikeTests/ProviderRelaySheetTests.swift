@@ -41,7 +41,7 @@ final class ProviderRelaySheetTests: XCTestCase {
 
     @MainActor
     func testHostedReviewRequiresApprovalAndLooksUpTheExactNameAfterCancellation() throws {
-        let fixture = try DriveAdapterFixture()
+        let fixture = try DriveAdapterFixture(accountLabelJSON: #""first@example.invalid""#)
         defer { fixture.cleanUp() }
         var mounted = true
         let (pane, trackedRequest) = try trackedSource { mounted ? $0 : nil }
@@ -156,6 +156,54 @@ final class ProviderRelaySheetTests: XCTestCase {
             XCTAssertEqual(buttons(in: host).count, 1, "A review without a valid account fingerprint should offer only Close")
             XCTAssertNil(fixture.arguments("relay-upload"))
         }
+    }
+
+    @MainActor
+    func testReviewAdapterKeepsTheAccountLabelSeparateFromTheFingerprint() throws {
+        let firstIdentity = DriveAdapterFixture.accountIdentity
+        let secondIdentity = String(firstIdentity.reversed())
+        let scenarios: [(String?, String, String?)] = [
+            (#""first@example.invalid""#, firstIdentity, "first@example.invalid"),
+            (#""second@example.invalid""#, secondIdentity, "second@example.invalid"),
+            (nil, secondIdentity, nil),
+            (#""Spoof\u202Eaccount""#, firstIdentity, nil),
+            ("true", firstIdentity, nil)
+        ]
+        for (labelJSON, identity, expected) in scenarios {
+            let fixture = try DriveAdapterFixture(accountIdentity: identity, accountLabelJSON: labelJSON)
+            defer { fixture.cleanUp() }
+            let browser = CloudBrowser()
+            defer { browser.cancel() }
+            var reviewed: CloudReply?
+
+            browser.run(["relay-review"] + request.arguments, activity: "Checking…") { reviewed = $0 }
+            try eventually("account review reply") { browser.activity == nil }
+            let reply = try XCTUnwrap(reviewed)
+            XCTAssertEqual(reply.accountIdentity, identity)
+            XCTAssertEqual(reply.accountLabel?.text, expected)
+            XCTAssertNil(fixture.arguments("relay-upload"))
+        }
+    }
+
+    @MainActor
+    func testHostedReviewDisplaysTheAccountLabelBeforeOfferingApproval() throws {
+        func reviewHeight(labelJSON: String?) throws -> CGFloat {
+            let fixture = try DriveAdapterFixture(accountLabelJSON: labelJSON)
+            defer { fixture.cleanUp() }
+            let window = hostReview()
+            defer { window.close() }
+            let host = try XCTUnwrap(window.contentView)
+
+            try eventually("review controls") { self.buttons(in: host).count == 2 }
+            XCTAssertNil(fixture.arguments("relay-upload"))
+            XCTAssertFalse(window.isVisible)
+            return host.fittingSize.height
+        }
+
+        let unavailableHeight = try reviewHeight(labelJSON: nil)
+        let longLabel = String(repeating: "Fixture Account Holder ", count: 10)
+        XCTAssertGreaterThan(try reviewHeight(labelJSON: "\"\(longLabel)\""), unavailableHeight,
+                             "The hosted sheet should lay out the verified label instead of the one-line fallback")
     }
 
     @MainActor
@@ -303,7 +351,8 @@ private struct DriveAdapterFixture {
     private let directory: URL
     private let originalAdapter = ProcessInfo.processInfo.environment["PAIRFINDER_CLOUD"]
 
-    init(createOnly: Bool = true, accountIdentity: String? = Self.accountIdentity, pauseReview: Bool = false) throws {
+    init(createOnly: Bool = true, accountIdentity: String? = Self.accountIdentity, pauseReview: Bool = false,
+         accountLabelJSON: String? = nil) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         do {
@@ -314,6 +363,9 @@ private struct DriveAdapterFixture {
             if pauseReview { try Data().write(to: directory.appendingPathComponent("pause-review")) }
             if let accountIdentity {
                 try Data(accountIdentity.utf8).write(to: directory.appendingPathComponent("account-identity"))
+            }
+            if let accountLabelJSON {
+                try Data(accountLabelJSON.utf8).write(to: directory.appendingPathComponent("account-label"))
             }
             setenv("PAIRFINDER_CLOUD", adapter.path, 1)
         } catch {
@@ -372,7 +424,7 @@ private struct DriveAdapterFixture {
     use strict;
     use warnings;
     use FindBin;
-    use JSON::PP qw(encode_json);
+    use JSON::PP qw(decode_json encode_json);
     my $command = shift;
     sub record {
         my ($name, $contents) = @_;
@@ -407,6 +459,10 @@ private struct DriveAdapterFixture {
         if (open(my $identity, "<", "$FindBin::Bin/account-identity")) {
             $reply{accountIdentity} = <$identity>;
             close($identity) or die $!;
+        }
+        if (open(my $label, "<", "$FindBin::Bin/account-label")) {
+            $reply{accountLabel} = decode_json(<$label>);
+            close($label) or die $!;
         }
         print encode_json(\%reply);
     } elsif ($command eq "relay-upload") {

@@ -1413,9 +1413,13 @@ The remote root, folder shortcuts and ambiguous folder names are unavailable as
 destinations.
 
 Select one regular file on the SMB share and choose the saved Drive folder under
-**Send To**. Review the source, rclone account, destination, exact copy name and
-relay costs, then choose **Copy to Google Drive**. PairFinder keeps the original
-and stages up to 512 MiB in a private folder inside the macOS per-user temporary
+**Send To**. Review the source, verified Google Drive account, rclone remote,
+destination, exact copy name and relay costs, then choose **Copy to Google Drive**.
+The review shows the account email or, when available, the display name returned
+by Drive. If Drive provides neither, the review shows **Verified account details
+unavailable**. PairFinder keeps that account label in memory for the review.
+PairFinder keeps the original and stages up to 512 MiB in a private folder inside
+the macOS per-user temporary
 directory. Staging and upload can run for up to five minutes each. Folder
 checks cover up to 16 levels, with a limit of 5,000 entries and 2 MiB of metadata
 per listing. The upload uses network data and applicable Drive storage and
@@ -1470,7 +1474,9 @@ PAIRFINDER_DRIVE_CREATE=/absolute/path/pairfinder-drive-create \
   /absolute/path/PairFinder.app/Contents/MacOS/PairFinder
 ```
 
-Use a create-only helper that supports account verification and reopen reviews
+The helper’s `--describe-account` mode reads the fingerprint and optional account
+label from one Drive request. Older helpers with `--identify` can still verify
+the account and show **Verified account details unavailable**. Reopen reviews
 made with an older adapter. CLI callers must take `sourceIdentity`, `size` and
 `accountIdentity` from a `relay-review` response with `createOnly: true` and pass
 them to

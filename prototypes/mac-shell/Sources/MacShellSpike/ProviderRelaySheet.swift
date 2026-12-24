@@ -37,6 +37,7 @@ struct ProviderRelaySheet: View {
         let name: String
         let sourceIdentity: String
         let accountIdentity: String
+        let accountLabel: String?
         let size: UInt64
         let maximum: UInt64
     }
@@ -45,7 +46,16 @@ struct ProviderRelaySheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Review SMB Copy to Google Drive").font(.headline)
             LabeledContent("Source") { Text(verbatim: request.source).textSelection(.enabled) }
-            LabeledContent("rclone account") { Text(verbatim: request.destination.remote).textSelection(.enabled) }
+            LabeledContent("rclone remote") { Text(verbatim: request.destination.remote).textSelection(.enabled) }
+            if let approval, step == .review {
+                LabeledContent("Google Drive account") {
+                    if let label = approval.accountLabel {
+                        Text(verbatim: label).textSelection(.enabled)
+                    } else {
+                        Text("Verified account details unavailable")
+                    }
+                }
+            }
             LabeledContent("Destination folder") {
                 Text(verbatim: request.destination.folder).textSelection(.enabled)
             }
@@ -114,7 +124,7 @@ struct ProviderRelaySheet: View {
                 return
             }
             approval = Approval(name: name, sourceIdentity: identity, accountIdentity: accountIdentity,
-                                size: size, maximum: maximum)
+                                accountLabel: reply.accountLabel?.text, size: size, maximum: maximum)
         }
     }
 

@@ -470,6 +470,57 @@ func TestIdentifyUsesConfiguredServiceAccountAndApplicationCredentials(t *testin
 	}
 }
 
+func TestDescribeAccountUsesTheSameAboutResponseForTheLabelAndFingerprint(t *testing.T) {
+	const secondIdentity = "b57ab666ddc791b1f001382167cecec735134ddf0bf6660b9ec1347531e7fc47"
+	for _, scenario := range []struct {
+		name     string
+		user     string
+		identity string
+		label    string
+	}{
+		{"first account", `{"permissionId":"fixture-account-id-a","displayName":"Shared Name","emailAddress":"first@example.invalid"}`, fixtureIdentity, "first@example.invalid"},
+		{"same display name", `{"permissionId":"fixture-account-id-b","displayName":"Shared Name","emailAddress":"second@example.invalid"}`, secondIdentity, "second@example.invalid"},
+		{"display name only", `{"permissionId":"fixture-account-id-a","displayName":"  小林 アキ  "}`, fixtureIdentity, "小林 アキ"},
+		{"invalid email field", `{"permissionId":"fixture-account-id-a","displayName":"Shared Name","emailAddress":false}`, fixtureIdentity, "Shared Name"},
+		{"missing label", `{"permissionId":"fixture-account-id-b"}`, secondIdentity, ""},
+		{"malformed labels", `{"permissionId":"fixture-account-id-b","displayName":"Injected\u202e name","emailAddress":"sample@example.invalid\nOther account"}`, secondIdentity, ""},
+		{"oversized label", `{"permissionId":"fixture-account-id-a","displayName":"` + strings.Repeat("A", 255) + `"}`, fixtureIdentity, ""},
+		{"missing identity", `{"emailAddress":"first@example.invalid"}`, "", ""},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var requests int
+			ctx := localDriveContext(t, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				requests++
+				if r.Method != http.MethodGet || r.URL.Path != "/drive/v3/about" ||
+					r.URL.Query().Get("fields") != "user(permissionId,displayName,emailAddress)" ||
+					r.Header.Get("Authorization") != "Bearer fixture-review" {
+					t.Error("unexpected authenticated review request")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"user":%s}`, scenario.user)
+			})
+			configuration := filepath.Join(t.TempDir(), "rclone.conf")
+			if err := writeFixtureDriveConfig(configuration, "fixture-review", "", time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			account, err := describeAccount(ctx, configuration, "Work")
+			if (err == nil) != (scenario.identity != "") || account.Identity != scenario.identity || account.Label != scenario.label {
+				t.Fatalf("describeAccount returned %#v, %v; want fingerprint %q and label %q", account, err, scenario.identity, scenario.label)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if requests != 1 {
+				t.Errorf("received %d About requests, want one", requests)
+			}
+		})
+	}
+}
+
 func TestReviewedUploadUsesRemoteProxyAndVerifiedTLS(t *testing.T) {
 	proxy, ca := localDriveEndpoint(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

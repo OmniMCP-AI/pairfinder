@@ -153,13 +153,30 @@ account={ACCOUNT_IDENTITY}
 if [ "$mode" = changed-account ]; then account={OTHER_ACCOUNT_IDENTITY}; fi
 if [ "$1" = --identify ]; then
     [ "$#" = 3 ] && [ "$2" = "$PWD/rclone.conf" ] && [ "$3" = 'Team Work' ] || exit 1
-    case "$mode" in
-    missing-account-identity) exit 0 ;;
-    malformed-account-identity) printf '%064d\n' 0 | tr 0 A; exit 0 ;;
-    unterminated-account-identity) printf '%s' "$account"; exit 0 ;;
-    oversized-account-identity) printf '%s\n\n' "$account"; exit 0 ;;
-    esac
+    printf '%s\n' "$1" >> account-calls
+    if [ "$mode" = legacy-invalid-account ]; then printf 'invalid\n'; exit 0; fi
     printf '%s\n' "$account"
+    exit 0
+fi
+if [ "$1" = --describe-account ]; then
+    [ "$#" = 3 ] && [ "$2" = "$PWD/rclone.conf" ] && [ "$3" = 'Team Work' ] || exit 1
+    printf '%s\n' "$1" >> account-calls
+    case "$mode" in
+    legacy-account|legacy-invalid-account) exit 1 ;;
+    new-account-request-failed) exit 2 ;;
+    partial-account-response) printf 'invalid\n'; exit 1 ;;
+    missing-account-identity) printf '{{"accountLabel":"fixture@example.invalid"}}\n'; exit 0 ;;
+    malformed-account-identity) printf '{{"accountIdentity":"%064d"}}\n' 0 | tr 0 A; exit 0 ;;
+    unterminated-account-identity) printf '{{"accountIdentity":"%s"' "$account"; exit 0 ;;
+    oversized-account-identity) printf '%02049d\n' 0; exit 0 ;;
+    missing-account-label) printf '{{"accountIdentity":"%s"}}\n' "$account"; exit 0 ;;
+    malformed-account-label) printf '{{"accountIdentity":"%s","accountLabel":true}}\n' "$account"; exit 0 ;;
+    multiline-account-label) printf '{{"accountIdentity":"%s","accountLabel":"Bad\\nLabel"}}\n' "$account"; exit 0 ;;
+    bidi-account-label) printf '{{"accountIdentity":"%s","accountLabel":"Bad\\u202eLabel"}}\n' "$account"; exit 0 ;;
+    esac
+    label=first@example.invalid
+    if [ "$mode" = changed-account ]; then label=second@example.invalid; fi
+    printf '{{"accountIdentity":"%s","accountLabel":"%s"}}\n' "$account" "$label"
     exit 0
 fi
 [ "$#" = 7 ] && [ "$1" = "$PWD/rclone.conf" ] && [ "$2" = 'Team Work' ] && [ "$3" = reports-id ] && [ "$4" = '{copy_name}' ] || exit 1
@@ -192,6 +209,7 @@ fi
     fn prepare(&self, mode: &str) {
         let _ = fs::remove_file(self.directory.path().join("uploaded"));
         let _ = fs::remove_file(self.directory.path().join("concurrent-entry"));
+        let _ = fs::remove_file(self.directory.path().join("account-calls"));
         fs::write(self.directory.path().join("mode"), mode).unwrap();
     }
 
@@ -438,7 +456,7 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     let review = fixture.arguments("relay-review");
     assert_eq!(
         fixture.bridge.request(&review).await.unwrap(),
-        json!({"copyName":fixture.copy_name,"size":5,"maxUpload":536870912,"sourceIdentity":IDENTITY,"createOnly":true,"accountIdentity":ACCOUNT_IDENTITY})
+        json!({"copyName":fixture.copy_name,"size":5,"maxUpload":536870912,"sourceIdentity":IDENTITY,"createOnly":true,"accountIdentity":ACCOUNT_IDENTITY,"accountLabel":"first@example.invalid"})
     );
     assert!(!fixture.directory.path().join("uploaded").exists());
 
@@ -517,24 +535,67 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
 async fn assert_review_binds_the_account_before_upload(fixture: &mut Fixture) {
     let review = fixture.arguments("relay-review");
     let approved_account = fixture.directory.path().join("approved-account");
+    let calls = fixture.directory.path().join("account-calls");
     let uploaded = fixture.directory.path().join("uploaded");
     fixture.prepare("");
     let reply = fixture.bridge.request(&review).await.unwrap();
     assert_eq!(reply["accountIdentity"], ACCOUNT_IDENTITY);
+    assert_eq!(reply["accountLabel"], "first@example.invalid");
+    assert_eq!(fs::read_to_string(&calls).unwrap(), "--describe-account\n");
     assert!(!approved_account.exists());
     assert!(!uploaded.exists());
+
+    fixture.prepare("changed-account");
+    let other = fixture.bridge.request(&review).await.unwrap();
+    assert_eq!(other["accountIdentity"], OTHER_ACCOUNT_IDENTITY);
+    assert_eq!(other["accountLabel"], "second@example.invalid");
+
+    for mode in [
+        "missing-account-label",
+        "malformed-account-label",
+        "multiline-account-label",
+        "bidi-account-label",
+    ] {
+        fixture.prepare(mode);
+        let unlabeled = fixture.bridge.request(&review).await.unwrap();
+        assert_eq!(unlabeled["accountIdentity"], ACCOUNT_IDENTITY, "{mode}");
+        assert!(unlabeled["accountLabel"].is_null(), "{mode}");
+        assert_eq!(fs::read_to_string(&calls).unwrap(), "--describe-account\n");
+    }
+
+    fixture.prepare("legacy-account");
+    let legacy = fixture.bridge.request(&review).await.unwrap();
+    assert_eq!(legacy["accountIdentity"], ACCOUNT_IDENTITY);
+    assert!(legacy["accountLabel"].is_null());
+    assert_eq!(
+        fs::read_to_string(&calls).unwrap(),
+        "--describe-account\n--identify\n"
+    );
 
     for mode in [
         "missing-account-identity",
         "malformed-account-identity",
         "unterminated-account-identity",
         "oversized-account-identity",
+        "partial-account-response",
+        "new-account-request-failed",
+        "legacy-invalid-account",
     ] {
         fixture.prepare(mode);
         let error = fixture.bridge.request(&review).await.unwrap_err();
         assert!(
             error.contains("couldn’t verify the Google Drive account"),
             "{mode}: {error}"
+        );
+        let expected_calls = if mode == "legacy-invalid-account" {
+            "--describe-account\n--identify\n"
+        } else {
+            "--describe-account\n"
+        };
+        assert_eq!(
+            fs::read_to_string(&calls).unwrap(),
+            expected_calls,
+            "{mode}"
         );
     }
 

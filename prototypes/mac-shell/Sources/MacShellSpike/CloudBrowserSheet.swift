@@ -63,12 +63,35 @@ struct CloudReply: Decodable {
     let copyName: String?
     let sourceIdentity: String?
     let accountIdentity: String?
+    let accountLabel: ReviewedDriveAccountLabel?
     let size: UInt64?
     let maxUpload: UInt64?
     let createOnly: Bool?
     let uploaded: String?
     let copyMatches: Int?
     let error: String?
+}
+
+struct ReviewedDriveAccountLabel: Decodable {
+    let text: String?
+
+    init(from decoder: Decoder) {
+        guard let container = try? decoder.singleValueContainer(),
+              let label = try? container.decode(String.self), label.utf8.count <= 254,
+              label.unicodeScalars.allSatisfy({ scalar in
+                  switch scalar.properties.generalCategory {
+                  case .control, .format, .lineSeparator, .paragraphSeparator, .unassigned, .surrogate, .privateUse:
+                      return false
+                  default:
+                      return scalar != "\u{FFFD}"
+                  }
+              }) else {
+            text = nil
+            return
+        }
+        let trimmed = label.trimmingCharacters(in: .whitespaces)
+        text = trimmed.isEmpty ? nil : trimmed
+    }
 }
 
 @MainActor
