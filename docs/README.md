@@ -38,6 +38,15 @@ Mac mini running macOS 27.3.1 with Swift 6.4 and Rust 1.98.0.
 | `cargo test --offline --locked --features experimental-mcp` | 362 passed, 4 ignored |
 | `python3 -B -m unittest discover -s tests -p test_verify_release_zip.py` | 20 passed |
 
+The four opt-in Rust tests also passed in a separate run at `1959e3b`.
+Three exercised a separate disposable APFS volume with
+`PAIRFINDER_ARCHIVE_TEST_VOLUME` set. They checked retirement and Recovery
+restore, cancellation during reverification, and preservation of originals
+when an archive or its evidence became unavailable or changed. The fourth
+kept a valid selection open through the real five-minute approval deadline.
+The worker exited without moving a source file or writing a journal.
+The APFS image was detached and the fixture directory removed.
+
 The [release tracker](https://github.com/OmniMCP-AI/pairfinder/issues/1)
 records the remaining live and distribution checks.
 
