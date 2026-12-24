@@ -18,12 +18,16 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::for_name("report.txt", "report.txt")
+    }
+
+    fn for_name(source_name: &str, copy_leaf: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let source = directory.path().join("report.txt");
+        let source = directory.path().join(source_name);
         let mut random = [0; 16];
         getrandom::fill(&mut random).unwrap();
         let nonce = format!("{:032x}", u128::from_be_bytes(random));
-        let copy_name = format!("PairFinder-{nonce}-report.txt");
+        let copy_name = format!("PairFinder-{nonce}-{copy_leaf}");
         fs::write(&source, b"hello").unwrap();
         let rclone = directory.path().join("rclone");
         let source_worker = directory.path().join("source");
@@ -331,6 +335,54 @@ async fn assert_upload_uses_reviewed_folder(fixture: &mut Fixture) {
     }
 }
 
+async fn assert_long_name_is_reviewed_uploaded_and_checked() {
+    let source_name = format!("résumé-{}📁.archive.jpeg", "月報".repeat(36));
+    let copy_leaf = format!("résumé-{}月.jpeg", "月報".repeat(32));
+    let mut fixture = Fixture::for_name(&source_name, &copy_leaf);
+    fixture.install_create_only_helper();
+    fixture.prepare("");
+
+    let review = fixture.arguments("relay-review");
+    let reviewed = fixture.bridge.request(&review).await.unwrap();
+    assert_eq!(reviewed["copyName"], fixture.copy_name);
+
+    let upload = fixture.upload_arguments();
+    assert_eq!(
+        fixture.bridge.request(&upload).await.unwrap(),
+        json!({"uploaded": reviewed["copyName"]})
+    );
+
+    let check = fixture.check_arguments();
+    assert_eq!(
+        fixture.bridge.request(&check).await.unwrap(),
+        json!({"copyName": reviewed["copyName"], "copyMatches": 1})
+    );
+    assert_eq!(fs::read(&fixture.source).unwrap(), b"hello");
+    assert_eq!(
+        fs::read(fixture.directory.path().join("uploaded")).unwrap(),
+        b"hello"
+    );
+}
+
+async fn assert_copy_name_boundaries() {
+    let exact = format!("{}.txt", "a".repeat(207));
+    let hidden = format!(".{}", "a".repeat(210));
+    let extensionless = "a".repeat(208);
+    for (source_name, copy_leaf) in [
+        (exact.clone(), exact),
+        (format!("{hidden}rest"), hidden),
+        (format!("{extensionless}📁"), extensionless),
+        (format!("月報.{}", "a".repeat(208)), "月報".to_owned()),
+    ] {
+        let mut fixture = Fixture::for_name(&source_name, &copy_leaf);
+        fixture.install_create_only_helper();
+        fixture.prepare("");
+        let review = fixture.arguments("relay-review");
+        let reviewed = fixture.bridge.request(&review).await.unwrap();
+        assert_eq!(reviewed["copyName"], fixture.copy_name);
+    }
+}
+
 async fn assert_interrupted_copy_name_can_be_checked_without_the_source(fixture: &mut Fixture) {
     fixture.prepare("committed-before-disconnect");
     let upload = fixture.upload_arguments();
@@ -525,6 +577,8 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     assert_blocked_destination_leaves_source_untouched(&mut fixture).await;
     assert_relay_write_requires_a_create_scope(&mut fixture).await;
     assert_upload_uses_reviewed_folder(&mut fixture).await;
+    assert_long_name_is_reviewed_uploaded_and_checked().await;
+    assert_copy_name_boundaries().await;
     assert_interrupted_copy_name_can_be_checked_without_the_source(&mut fixture).await;
     fixture.prepare("");
     let review = fixture.arguments("relay-review");

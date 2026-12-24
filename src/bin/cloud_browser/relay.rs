@@ -1,6 +1,6 @@
 use super::{
     listed_entries, valid_hash, valid_leaf, Bridge, DriveRow, VerifiedWriter, CANCELLED,
-    MAX_ENTRIES,
+    MAX_ENTRIES, MAX_LEAF_BYTES,
 };
 use rustix::fs::{access, open, Access, Mode, OFlags};
 use serde::{Deserialize, Serialize};
@@ -662,9 +662,25 @@ fn copy_name(source: &str, nonce: &str) -> Result<String, &'static str> {
     {
         return Err(SOURCE);
     }
-    let name = format!("PairFinder-{nonce}-{leaf}");
-    if !valid_leaf(&name) {
-        return Err("This filename is too long for a uniquely named Drive copy.");
+    let mut name = format!("PairFinder-{nonce}-");
+    let available = MAX_LEAF_BYTES - name.len();
+    if leaf.len() <= available {
+        name.push_str(leaf);
+        return Ok(name);
+    }
+
+    let (stem, extension) = leaf
+        .rfind('.')
+        .map(|dot| leaf.split_at(dot))
+        .filter(|(stem, extension)| !stem.trim_matches('.').is_empty() && extension.len() > 1)
+        .unwrap_or((leaf, ""));
+    let end = stem.floor_char_boundary(available.saturating_sub(extension.len()));
+    if stem[..end].trim_matches('.').is_empty() {
+        // Drop the extension if it leaves no room for a usable stem.
+        name.push_str(&stem[..stem.floor_char_boundary(available)]);
+    } else {
+        name.push_str(&stem[..end]);
+        name.push_str(extension);
     }
     Ok(name)
 }

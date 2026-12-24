@@ -25,6 +25,7 @@ const MAX_PREVIEW_SAMPLE: usize = 32 * 1024;
 const MAX_PREVIEW_FILE: u64 = 8 * 1024 * 1024;
 const MAX_DOWNLOAD: u64 = 512 * 1024 * 1024;
 const MAX_ENTRIES: usize = 5_000;
+const MAX_LEAF_BYTES: usize = 255;
 const ACCESS: &str =
     "Google Drive is unavailable. Check your connection and this account’s access in rclone.";
 const INVALID_RESPONSE: &str = "rclone returned unreadable Google Drive metadata.";
@@ -1060,7 +1061,7 @@ fn simple_uppercase(character: char) -> char {
 
 fn valid_leaf(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= 255
+        && name.len() <= MAX_LEAF_BYTES
         && name != "."
         && name != ".."
         && !name.contains(['/', '\\'])

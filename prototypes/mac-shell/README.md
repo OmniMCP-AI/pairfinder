@@ -1473,9 +1473,13 @@ copying. PairFinder checks the cached source mount before starting the review
 and again before launching the upload.
 
 Each review uses a new copy name containing a random identifier. PairFinder
-checks the folder and exact name in Drive before reading the SMB file and again
-before uploading. The name check includes Google Docs and shortcuts. An observed
-collision or a reported folder or search error stops the transfer.
+shortens long filenames at UTF-8 character boundaries to fit the 255-byte copy
+name limit. It keeps the final extension when there is room for the extension
+and part of the stem.
+
+PairFinder checks the folder and exact name in Drive before reading the SMB file
+and again before uploading. The name check includes Google Docs and shortcuts.
+An observed collision or a reported folder or search error stops the transfer.
 The upload looks for live files inside the reviewed folder ID, even if the
 rclone remote is configured to show shared, starred, or trashed files. Only one
 upload for a review can run on this Mac at a time. The review binds the copy to
