@@ -27,6 +27,20 @@ history, browser copies and restart Recovery. The Windows desktop checklist and
 the recorded Ubuntu Xfce results are in the [Windows guide](../prototypes/windows-shell/README.md)
 and [Linux guide](../prototypes/linux-shell/README.md).
 
+## Local integration checks
+
+The P0–P2 draft at `edc031b` passed the following checks on an Apple M4
+Mac mini running macOS 27.3.1 with Swift 6.4 and Rust 1.98.0.
+
+| Command | Result |
+| --- | --- |
+| `swift test --package-path prototypes/mac-shell` | 59 passed |
+| `cargo test --offline --locked --features experimental-mcp` | 362 passed, 4 ignored |
+| `python3 -B -m unittest discover -s tests -p test_verify_release_zip.py` | 20 passed |
+
+The [release tracker](https://github.com/OmniMCP-AI/pairfinder/issues/1)
+records the remaining live and distribution checks.
+
 ## Distribution inventory
 
 The project owner approved [Apache-2.0](../LICENSE) for PairFinder's own source code.
