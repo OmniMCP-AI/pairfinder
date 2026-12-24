@@ -34,6 +34,8 @@ const FOLDER_CHANGED: &str =
 const SOURCE_CHANGED: &str =
     "The selected file changed or is unavailable. Refresh the folder and select it again.";
 const TEXT_ONLY: &str = "Preview is available for UTF-8 text files.";
+const PREVIEW_TOO_LARGE: &str =
+    "Preview can verify text files up to 8 MiB. Use Download to open a larger file.";
 const METADATA_ONLY: &str = "This Google Drive remote has metadata-only access. To preview or download files, configure and reconnect it in rclone with the drive.readonly scope.";
 const DESTINATION: &str = "The selected local folder is unavailable or protected.";
 const DOWNLOAD_FOLDER_CHANGED: &str =
@@ -340,7 +342,12 @@ impl Bridge {
             (Some("preview"), [name, id, sha256, expected @ ..]) if expected.len() <= 1 => {
                 let selection = selection(remote, folder, expected.first(), name, id, sha256)?;
                 self.check_content_scope(remote).await?;
-                self.preview(&selection).await
+                match self.preview(&selection).await {
+                    Err(error @ (TEXT_ONLY | PREVIEW_TOO_LARGE)) => {
+                        Ok(json!({"error": error, "previewUnavailable": true}))
+                    }
+                    result => result,
+                }
             }
             (Some("download"), [name, id, sha256, destination, protected @ ..]) => {
                 let selection = selection(remote, folder, None, name, id, sha256)?;
@@ -604,9 +611,7 @@ impl Bridge {
         }
         let size = entry.size.ok_or(SOURCE_CHANGED)?;
         if size > MAX_PREVIEW_FILE {
-            return Err(
-                "Preview can verify text files up to 8 MiB. Use Download to open a larger file.",
-            );
+            return Err(PREVIEW_TOO_LARGE);
         }
         let mut bytes = Vec::new();
         self.contents(selection, size, &mut bytes, Duration::from_secs(30))
@@ -614,6 +619,8 @@ impl Bridge {
         if bytes.len() as u64 != size || checksum(&bytes) != selection.sha256 {
             return Err(SOURCE_CHANGED);
         }
+        // Verify the source again before returning either the preview or a file-level refusal.
+        self.reviewed_entry(selection).await?;
         let text = std::str::from_utf8(&bytes).map_err(|_| TEXT_ONLY)?;
         if bytes.contains(&0) {
             return Err(TEXT_ONLY);
@@ -622,7 +629,6 @@ impl Bridge {
         while !text.is_char_boundary(end) {
             end -= 1;
         }
-        self.reviewed_entry(selection).await?;
         Ok(json!({"preview": &text[..end], "truncated": end < text.len()}))
     }
 

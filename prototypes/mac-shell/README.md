@@ -1408,7 +1408,8 @@ listing prompts you to check the account and refresh.
 the selected revision in memory. If Drive reports `application/octet-stream` or
 omits the MIME type, PairFinder recognizes common text extensions such as `.txt`,
 `.md`, and `.csv`. Preview supports files up to 8 MiB and rejects files with NUL
-bytes. **Download…** lets you review the selected file and local destination
+bytes. If a verified file cannot be previewed, it stays selected in the current
+folder. **Download…** lets you review the selected file and local destination
 before copying a single file up to 512 MiB. Both check the source identity, byte
 count, and SHA-256 from Google Drive. When you open a folder from a listing, both
 actions also verify that the path still points to the selected Drive folder

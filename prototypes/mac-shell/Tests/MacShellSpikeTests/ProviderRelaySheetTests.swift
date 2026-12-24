@@ -188,6 +188,76 @@ final class ProviderRelaySheetTests: XCTestCase {
     }
 
     @MainActor
+    func testUnavailablePreviewKeepsTheDriveSelectionAndParent() throws {
+        let fixture = try DriveAdapterFixture()
+        defer { fixture.cleanUp() }
+        let browser = CloudBrowser()
+        defer { browser.cancel() }
+        browser.browse(remote: "fixture-account", folder: "", relay: false)
+        try eventually("account root") { browser.activity == nil }
+        try openFolder("Records", in: browser)
+        try openFolder("FY26", in: browser)
+        let listing = try XCTUnwrap(browser.listing)
+        let selection = DriveSelection(listingID: listing.id, entryID: "file-fixture")
+
+        browser.openPreview(selection)
+        try eventually("previous preview") { browser.activity == nil }
+        XCTAssertEqual(browser.preview?.reply.preview, "hello")
+
+        try fixture.reply(to: "preview", with: #"{"error":"File cannot be previewed.","previewUnavailable":true}"#)
+        browser.openPreview(selection)
+        try eventually("file-level preview refusal") { browser.activity == nil }
+        XCTAssertEqual(browser.message, "File cannot be previewed.")
+        XCTAssertNil(browser.preview)
+        XCTAssertEqual(browser.listing?.id, listing.id)
+        let selectedEntry = try XCTUnwrap(browser.listing?.entry(for: selection))
+        XCTAssertEqual(selectedEntry.name, "Report.txt")
+        XCTAssertTrue(selectedEntry.canDownload)
+        XCTAssertTrue(browser.canGoUp)
+
+        var published = false
+        let destination = try XCTUnwrap(DriveDownloadFolder(fixture.destination))
+        browser.download(selection, to: destination, protected: []) { published = true }
+        try eventually("download from retained selection") { browser.activity == nil }
+        XCTAssertTrue(published)
+
+        browser.goUp(from: listing)
+        try eventually("reviewed parent") { browser.activity == nil }
+        XCTAssertEqual(browser.listing?.folder, "Records")
+        XCTAssertEqual(browser.listing?.folderID, "records-id")
+    }
+
+    @MainActor
+    func testDriveInvalidatesTheListingForAStalePreviewOrDownloadError() throws {
+        let fixture = try DriveAdapterFixture()
+        defer { fixture.cleanUp() }
+        let browser = CloudBrowser()
+        defer { browser.cancel() }
+        let destination = try XCTUnwrap(DriveDownloadFolder(fixture.destination))
+        try fixture.reply(to: "preview", with: #"{"error":"The selected file changed."}"#)
+        try fixture.reply(to: "download-reviewed-in-folder", with: #"{"error":"Access changed.","previewUnavailable":true}"#)
+
+        for (operation, message) in [("preview", "The selected file changed."), ("download", "Access changed.")] {
+            browser.browse(remote: "fixture-account", folder: "", relay: false)
+            try eventually("account root") { browser.activity == nil }
+            try openFolder("Records", in: browser)
+            let listing = try XCTUnwrap(browser.listing)
+            let selection = DriveSelection(listingID: listing.id, entryID: "file-fixture")
+
+            if operation == "preview" {
+                browser.openPreview(selection)
+            } else {
+                browser.download(selection, to: destination, protected: []) { XCTFail("An error cannot publish a download") }
+            }
+            try eventually("\(operation) error") { browser.activity == nil }
+            XCTAssertEqual(browser.message, message)
+            XCTAssertNil(browser.listing)
+            XCTAssertNil(browser.preview)
+            XCTAssertFalse(browser.canGoUp)
+        }
+    }
+
+    @MainActor
     func testHostedReviewRequiresApprovalAndLooksUpTheExactNameAfterCancellation() throws {
         let fixture = try DriveAdapterFixture(accountLabelJSON: #""first@example.invalid""#)
         defer { fixture.cleanUp() }
@@ -554,6 +624,10 @@ private struct DriveAdapterFixture {
         try Data().write(to: directory.appendingPathComponent("release-\(action)"))
     }
 
+    func reply(to command: String, with json: String) throws {
+        try Data(json.utf8).write(to: directory.appendingPathComponent("\(command)-reply"))
+    }
+
     func replaceRecordsFolder() throws {
         try Data().write(to: directory.appendingPathComponent("records-replaced"))
     }
@@ -612,7 +686,7 @@ private struct DriveAdapterFixture {
         record("$command.pid", $$);
         record($command, encode_json(\@ARGV));
         my %reply = (remote => $ARGV[0], folder => $ARGV[1], entries => [
-            {id => 'file-fixture', name => 'Report.txt', directory => JSON::PP::false, text => JSON::PP::true,
+            {id => 'file-fixture', name => 'Report.txt', directory => JSON::PP::false, text => JSON::PP::true, size => 5,
              sha256 => '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824'}
         ]);
         my $recordsID = -e "$FindBin::Bin/records-replaced" ? 'new-records-id' : 'records-id';
@@ -633,7 +707,10 @@ private struct DriveAdapterFixture {
     } elsif ($command eq "preview" || $command eq "download-reviewed" || $command eq "download-reviewed-in-folder") {
         record("$command.pid", $$);
         record($command, encode_json(\@ARGV));
-        if ($command eq "preview") { print '{"preview":"hello","truncated":false}'; }
+        if (open(my $reply, "<", "$FindBin::Bin/$command-reply")) {
+            print <$reply>;
+            close($reply) or die $!;
+        } elsif ($command eq "preview") { print '{"preview":"hello","truncated":false}'; }
         else { print encode_json({downloaded => "$ARGV[5]/Report.txt"}); }
     } elsif ($command eq "relay-review") {
         my $legacy = -e "$FindBin::Bin/legacy-review";

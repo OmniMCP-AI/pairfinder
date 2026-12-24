@@ -716,6 +716,7 @@ fn direct_transfers_recheck_metadata_scope_before_reading_or_staging() {
         let error = reply["error"].as_str().unwrap_or_default();
         assert!(error.contains("metadata-only"), "{}: {reply}", args[0]);
         assert!(error.contains("drive.readonly"), "{}: {reply}", args[0]);
+        assert!(reply.get("previewUnavailable").is_none());
         assert!(!marker.exists());
         assert_eq!(directory.metadata().unwrap().modified().unwrap(), unchanged);
         assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
@@ -969,6 +970,7 @@ fn transfer_access_failure_with_matching_bytes_exposes_no_content() {
     );
     assert!(preview.get("preview").is_none());
     assert!(preview["error"].as_str().unwrap().contains("access"));
+    assert!(preview.get("previewUnavailable").is_none());
     assert!(output.stderr.is_empty());
     assert!(!String::from_utf8_lossy(&output.stdout).contains("private credential"));
 
@@ -1036,6 +1038,7 @@ fn cloud_text_preview_uses_the_drive_mime_type_and_known_suffixes() {
         } else {
             assert!(preview.get("preview").is_none(), "{name}: {preview}");
             assert!(preview["error"].as_str().unwrap().contains("UTF-8"));
+            assert_eq!(preview["previewUnavailable"], true, "{name}: {preview}");
             assert!(!transfer_marker.exists(), "Read {name} ({mime_type})");
         }
     }
@@ -1045,32 +1048,52 @@ fn cloud_text_preview_uses_the_drive_mime_type_and_known_suffixes() {
 fn cloud_preview_rejects_non_text_outside_the_visible_sample() {
     let fixture = Fixture::new();
     let source = fixture.0.path().join("source");
+    let transfer_marker = fixture.0.path().join("read-started");
     let mut body = vec![b'a'; 32 * 1024 + 1];
     for (description, byte) in [("NUL", 0), ("invalid UTF-8", 0xff)] {
         *body.last_mut().unwrap() = byte;
         fs::write(&source, &body).unwrap();
         let hash = format!("{:x}", Sha256::digest(&body));
-        let output = fixture
-            .command(
-                &[
-                    "preview",
-                    "Team Work",
-                    "Reports",
-                    "Status.txt",
-                    "team",
-                    &hash,
-                    "reports-id",
-                ],
-                "",
-            )
-            .env("MOCK_SIZE", body.len().to_string())
-            .env("MOCK_HASH", &hash)
-            .env("MOCK_BODY", &source)
-            .output()
-            .unwrap();
-        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let preview = |mode| {
+            let output = fixture
+                .command(
+                    &[
+                        "preview",
+                        "Team Work",
+                        "Reports",
+                        "Status.txt",
+                        "team",
+                        &hash,
+                        "reports-id",
+                    ],
+                    mode,
+                )
+                .env("MOCK_SIZE", body.len().to_string())
+                .env("MOCK_HASH", &hash)
+                .env("MOCK_BODY", &source)
+                .env("MOCK_TRANSFER_MARKER", &transfer_marker)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+
+        let moved = preview("rebound-during-transfer");
+        assert!(transfer_marker.exists());
+        assert_eq!(
+            moved,
+            json!({"error": "The selected Google Drive folder changed or is unavailable. Browse its parent and select it again."}),
+            "{description}"
+        );
+
+        let result = preview("");
         assert!(result.get("preview").is_none(), "Accepted {description}");
         assert!(result["error"].as_str().unwrap().contains("UTF-8"));
+        assert_eq!(
+            result["previewUnavailable"], true,
+            "{description}: {result}"
+        );
+        fs::remove_file(&transfer_marker).unwrap();
     }
 }
 
@@ -1110,11 +1133,13 @@ fn cloud_preview_returns_only_a_verified_sample_of_the_reviewed_revision() {
     let changed = preview(original.len());
     assert!(changed.get("preview").is_none());
     assert!(changed["error"].as_str().unwrap().contains("changed"));
+    assert!(changed.get("previewUnavailable").is_none());
 
     fs::write(&source, format!("{original}extra")).unwrap();
     let grew = preview(original.len());
     assert!(grew.get("preview").is_none());
     assert!(grew["error"].as_str().unwrap().contains("size limit"));
+    assert!(grew.get("previewUnavailable").is_none());
 
     fs::write(&source, &original).unwrap();
     let reviewed = preview(original.len());
@@ -1124,6 +1149,7 @@ fn cloud_preview_returns_only_a_verified_sample_of_the_reviewed_revision() {
     fs::remove_file(&transfer_marker).unwrap();
     let too_large = preview(8 * 1024 * 1024 + 1);
     assert!(too_large["error"].as_str().unwrap().contains("8 MiB"));
+    assert_eq!(too_large["previewUnavailable"], true);
     assert!(
         !transfer_marker.exists(),
         "an oversized preview started a download"

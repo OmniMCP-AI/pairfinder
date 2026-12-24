@@ -59,6 +59,7 @@ struct CloudReply: Decodable {
     let location: String?
     let metadataOnly: Bool?
     let preview: String?
+    let previewUnavailable: Bool?
     let truncated: Bool?
     let downloaded: String?
     let folderID: String?
@@ -278,7 +279,9 @@ final class CloudBrowser: ObservableObject {
                     return
                 }
                 if let error = reply.error {
-                    self.listing = nil
+                    if arguments.first != "preview" || reply.previewUnavailable != true {
+                        self.listing = nil
+                    }
                     self.preview = nil
                     self.message = error
                 } else {
