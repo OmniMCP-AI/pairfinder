@@ -71,9 +71,14 @@ struct ListingProbe {
 
     @MainActor
     private static func run() async throws {
-        let arguments = Array(CommandLine.arguments.dropFirst())
+        var arguments = Array(CommandLine.arguments.dropFirst())
+        let background = arguments.first == "--background"
+        if background { arguments.removeFirst() }
         guard arguments.count == 4, let trials = Int(arguments[3]), trials > 0 else {
-            throw ProbeFailure("Usage: listing-probe APP FIXTURE EMPTY_HOME_ROOT TRIALS")
+            throw ProbeFailure("Usage: listing-probe [--background] APP FIXTURE EMPTY_HOME_ROOT TRIALS")
+        }
+        if background {
+            fputs("Native listing background diagnostic. Foreground acceptance requires the default mode.\n", stderr)
         }
         guard AXIsProcessTrusted() else { throw ProbeFailure("The probe needs an Accessibility-authorized terminal.") }
         let app = URL(fileURLWithPath: arguments[0]).resolvingSymlinksInPath()
@@ -90,7 +95,7 @@ struct ListingProbe {
             let home = homeRoot.appendingPathComponent("trial-\(index)", isDirectory: true)
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
             let timing = try await measure(index, app: app, fixture: fixture, home: home, workspace: workspace,
-                                           originalFocus: originalFocus)
+                                           originalFocus: originalFocus, background: background)
             if timing.windowTime >= launchTarget {
                 launchMisses.append(String(format: "trial %d (%.9f s)", index, timing.windowTime))
             }
@@ -113,7 +118,7 @@ struct ListingProbe {
 
     @MainActor
     private static func measure(_ index: Int, app: URL, fixture: URL, home: URL, workspace: NSWorkspace,
-                                originalFocus: NSRunningApplication?) async throws
+                                originalFocus: NSRunningApplication?, background: Bool) async throws
         -> (windowTime: Double, scrollTime: Double) {
         func owns(_ candidate: NSRunningApplication) -> Bool {
             candidate.bundleURL?.resolvingSymlinksInPath().path == app.path
@@ -121,10 +126,15 @@ struct ListingProbe {
         func running() -> NSRunningApplication? {
             workspace.runningApplications.first(where: owns)
         }
+        func checkBackgroundFocus() throws {
+            if background, let focused = workspace.frontmostApplication, owns(focused) {
+                throw ProbeFailure("Background diagnostic trial \(index): the probe app became foreground.")
+            }
+        }
         guard running() == nil else { throw ProbeFailure("The probe bundle already has a running process.") }
         let config = NSWorkspace.OpenConfiguration()
-        // Use the same foreground folder-open request as an interactive launch.
-        config.activates = true
+        // The default uses the same foreground folder-open request as an interactive launch.
+        config.activates = !background
         config.addsToRecentItems = false
         config.createsNewApplicationInstance = true
         config.allowsRunningApplicationSubstitution = false
@@ -171,6 +181,7 @@ struct ListingProbe {
         var windowTime: Double?
         var allTime: Double?
         while seconds() < 15 {
+            try checkBackgroundFocus()
             if case .failure(let error) = launch { throw error }
             if case .success(let launched) = launch, let measuredApp,
                launched.processIdentifier != measuredApp.processIdentifier {
@@ -230,6 +241,7 @@ struct ListingProbe {
                             }
                         } else {
                             let target = min(1, position + 0.35)
+                            try checkBackgroundFocus()
                             if target > position,
                                AXUIElementSetAttributeValue(scrollBar, "AXValue" as CFString,
                                                             NSNumber(value: target)) == .success {
@@ -264,6 +276,7 @@ struct ListingProbe {
               showsFixture(field, fixture: fixture) == true else {
             throw ProbeFailure("Trial \(index) did not finish in the measured browser at the exact fixture.")
         }
+        try checkBackgroundFocus()
         print(String(format: "%d,%.6f,%.6f,%.6f,%.6f,%@,%@,%@", index, windowTime, firstTime, scrollTime,
                      allTime, firstName, scrollBeforeName, scrollName))
         fflush(stdout)

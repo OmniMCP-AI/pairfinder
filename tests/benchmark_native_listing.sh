@@ -1,6 +1,16 @@
 #!/bin/bash
 set -euo pipefail
 
+probe_args=()
+if [[ ${1:-} == --background ]]; then
+    probe_args+=("$1")
+    shift
+fi
+if [[ $# -gt 1 || ${1:-} == --* ]]; then
+    printf 'Usage: %s [--background] [TRIALS]\n' "$0" >&2
+    exit 1
+fi
+
 repo="$(cd "$(dirname "$0")/.." && pwd -P)"
 scratch="$(mktemp -d /private/tmp/pairfinder-native-listing.XXXXXX)"
 app="$scratch/PairFinder.app"
@@ -102,7 +112,8 @@ for index in range(100_000):
     (folder / f"entry-{index:05d}.txt").touch(exist_ok=False)
 PY
 swiftc -O -parse-as-library "$repo/prototypes/mac-shell/Checks/ListingPerformance/main.swift" -o "$scratch/listing-probe"
-"$scratch/listing-probe" "$app" "$scratch/fixture" "$scratch/homes" "${1:-7}" &
+probe_args+=("$app" "$scratch/fixture" "$scratch/homes" "${1:-7}")
+"$scratch/listing-probe" "${probe_args[@]}" &
 probe_pid=$!
 status=0
 wait "$probe_pid" || status=$?

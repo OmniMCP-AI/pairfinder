@@ -2079,6 +2079,12 @@ for all 100,000 rows in the same browser. A trial reports timings only when
 that browser is the sole window and still shows the fixture. These are
 Accessibility observations with a 5 ms polling interval.
 
+Run `bash tests/benchmark_native_listing.sh --background` for a background
+diagnostic. An optional trial count follows the flag. This mode requests a
+non-activating folder open, scrolls through the fixture's Accessibility
+scrollbar and fails the trial if it detects the fixture app in the foreground.
+It uses the same CSV format. Use the default mode for foreground acceptance.
+
 After all trials complete, the benchmark exits with status 2 if any trial
 reaches or exceeds 1.5 seconds to the accessible window or 1 second to
 confirmed scroll. It keeps every CSV row on stdout and reports the missed
