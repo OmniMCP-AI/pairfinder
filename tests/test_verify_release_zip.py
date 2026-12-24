@@ -1,6 +1,8 @@
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-from shutil import copytree
+from shutil import copy2, copytree
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -107,6 +109,63 @@ class ReleasePayloadTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "Extra.*Go-Drive-Create/unrelated.txt"):
             verifier.verify_payload(self.candidate, self.extracted)
+
+
+@unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/codesign").is_file(), "macOS codesign is required")
+class ReleaseExecutablePayloadTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        clang = subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "--find", "clang"], capture_output=True)
+        if clang.returncode:
+            raise unittest.SkipTest("Xcode clang is required")
+
+    def setUp(self):
+        temporary = TemporaryDirectory(prefix="pairfinder-executable-test-")
+        self.addCleanup(temporary.cleanup)
+        directory = Path(temporary.name)
+        self.candidate = directory / "candidate/PairFinder.app"
+        self.extracted = directory / "extracted/PairFinder.app"
+        self.main = "Contents/MacOS/PairFinder"
+        original = self.candidate / self.main
+        archived = self.extracted / self.main
+        self.compile_executable(original, 0)
+        archived.parent.mkdir(parents=True)
+        copy2(original, archived)
+        self.sign_executable(original, "test.pairfinder.candidate")
+        self.sign_executable(archived, "test.pairfinder.release")
+
+    def compile_executable(self, path, exit_status):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "clang", "-x", "c", "-", "-o", str(path)],
+                       input=f"int main(void) {{ return {exit_status}; }}\n", check=True, text=True)
+
+    def sign_executable(self, path, identifier):
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--identifier", identifier, str(path)],
+                       check=True, capture_output=True)
+
+    def test_accepts_equal_code_with_different_signatures_and_preserves_both_files(self):
+        original = self.candidate / self.main
+        archived = self.extracted / self.main
+        candidate_bytes = original.read_bytes()
+        archive_bytes = archived.read_bytes()
+        self.assertNotEqual(candidate_bytes, archive_bytes)
+
+        verifier.verify_executable_payload(self.candidate, self.extracted, [])
+
+        self.assertEqual(original.read_bytes(), candidate_bytes)
+        self.assertEqual(archived.read_bytes(), archive_bytes)
+
+    def test_rejects_a_signed_helper_with_different_code(self):
+        helper = "Contents/Helpers/pairfinder-list"
+        original = self.candidate / helper
+        archived = self.extracted / helper
+        self.compile_executable(original, 0)
+        self.compile_executable(archived, 1)
+        self.sign_executable(original, "test.pairfinder.list")
+        self.sign_executable(archived, "test.pairfinder.list")
+
+        with self.assertRaisesRegex(ValueError, "Executable differs.*Contents/Helpers/pairfinder-list"):
+            verifier.verify_executable_payload(self.candidate, self.extracted, [helper])
 
 
 if __name__ == "__main__":

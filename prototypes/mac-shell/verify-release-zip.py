@@ -2,6 +2,7 @@
 """Audit a locally produced PairFinder distribution ZIP on macOS 14 or later."""
 
 import argparse
+import filecmp
 import hashlib
 import os
 from pathlib import Path
@@ -175,6 +176,25 @@ def run_check(*command):
     return result.stdout
 
 
+def verify_executable_payload(candidate, app, helpers):
+    # Apple signing aligns the Go linker's __LINKEDIT segment. Apply the same
+    # signing settings to both copies before removing their signatures.
+    sign = ("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none",
+            "--identifier", BUNDLE_ID + ".audit.normalized", "--options", "runtime")
+    for name in (MAIN, *helpers):
+        with tempfile.TemporaryDirectory(prefix="pairfinder-executable-audit-") as directory:
+            staging = Path(directory)
+            basename = Path(name).name
+            original = staging / f"candidate-{basename}"
+            archived = staging / f"extracted-{basename}"
+            for bundle, copy in ((candidate, original), (app, archived)):
+                shutil.copyfile(bundle / name, copy)
+                run_check(*sign, str(copy))
+                run_check("/usr/bin/codesign", "--remove-signature", str(copy))
+            if not filecmp.cmp(original, archived, shallow=False):
+                raise ValueError(f"Executable differs from the pre-signing candidate: {name}")
+
+
 def version_parts(value, label):
     if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{0,4}(?:\.[0-9]{1,3}){0,2}", value):
         raise ValueError(f"Invalid macOS version for {label}: {value!r}")
@@ -247,6 +267,7 @@ def audit(archive, candidate, team, signed_reference=None):
         advertised = info.get("LSMinimumSystemVersion")
         verify_deployment_targets(app, helpers, advertised)
         verify_signatures(app, helpers, team)
+        verify_executable_payload(candidate, app, helpers)
         run_check("/usr/bin/xcrun", "stapler", "validate", str(app))
         run_check("/usr/bin/syspolicy_check", "distribution", str(app))
 
@@ -259,7 +280,9 @@ def audit(archive, candidate, team, signed_reference=None):
             f"SHA-256 {sha256.hexdigest()}",
             f"{BUNDLE_ID} {info['CFBundleShortVersionString']} (build {info['CFBundleVersion']})",
             f"Matched {notice_count} notice files and {file_count - notice_count} other resources "
-            f"byte for byte against the pre-signing candidate, with all {len(helpers)} helpers present.",
+            "byte for byte against the pre-signing candidate.",
+            f"Matched the app executable and all {len(helpers)} helpers byte for byte against the "
+            "pre-signing candidate after local ad hoc signing and signature removal on private copies.",
             *reference_result,
             f"All {len(helpers) + 1} executables declare arm64 macOS deployment targets "
             f"at or below the bundle's advertised macOS {advertised}.",

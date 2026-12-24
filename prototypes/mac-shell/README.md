@@ -329,7 +329,13 @@ helpers from the default Cargo build, the app executable, and the fixed set of
 candidate files for the plist, icon and notices. The optional Drive helper adds
 its build info and its module and toolchain notice trees. The verifier compares
 the plist and each resource file byte for byte with the pre-signing candidate
-and checks executable paths and permissions.
+and checks executable paths and permissions. After verifying the extracted
+app's Developer ID signatures, the verifier applies the same local ad hoc
+signing settings to private copies of each executable and then removes the
+temporary signatures. This gives both copies the same Apple signing adjustments,
+including alignment of the Go helper's linker metadata. Ad hoc signing uses
+`codesign --sign -` without a certificate or timestamp. The receipt records
+that each pair matched byte for byte after this step.
 The app and each bundled helper, including the optional Drive helper, need one
 arm64 macOS deployment target at or below the version advertised in the
 bundle's plist. This check reads binary metadata. Runtime support requires
@@ -337,10 +343,10 @@ testing on the advertised macOS version.
 With `--signed-reference`, it also checks the exact inventory, permissions,
 and bytes of all regular bundle files against the retained stapled app,
 including the main executable, helpers and signature files. Both invocations
-verify the Developer ID signatures, stapled ticket and macOS distribution
-policy. On success the receipt identifies the archive by SHA-256 and records
-the app version, Team ID and checks. Attach it to issue 2 alongside the
-component and license review for that release.
+verify the stapled ticket and macOS distribution policy. On success the
+receipt identifies the archive by SHA-256 and records the app version, Team ID
+and checks. Attach it to issue 2 alongside the component and license review for
+that release.
 [PairFinder distribution terms](https://github.com/OmniMCP-AI/pairfinder/issues/2)
 
 With PairFinder installed in Applications, select one or two folders in
