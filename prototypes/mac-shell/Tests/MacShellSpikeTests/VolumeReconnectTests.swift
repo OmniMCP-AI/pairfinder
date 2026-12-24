@@ -391,6 +391,52 @@ final class VolumeReconnectTests: XCTestCase {
     }
 
     @MainActor
+    func testSamePaneListsLocalFolderWhileCancelledShareIsStillBlocked() async throws {
+        let files = FileManager.default
+        let fixture = files.temporaryDirectory.appendingPathComponent("pairfinder-stalled-listing-\(UUID().uuidString)")
+        try files.createDirectory(at: fixture, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: fixture) }
+
+        let share = fixture.appendingPathComponent("Team Share").path
+        let local = Data(fixture.appendingPathComponent("Local-").path.utf8) + Data([0xff])
+        let adapter = fixture.appendingPathComponent("pairfinder-list")
+        try """
+        #!/bin/sh
+        printf 'f%s/Local.txt\\0' "$1"
+        """.write(to: adapter, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: adapter.path)
+
+        // The gate keeps the worker occupied after the pane cancels the listing.
+        let shareEntered = expectation(description: "the share reached the launch gate")
+        let releaseShare = DispatchSemaphore(value: 0)
+        let shareReleased = DispatchSemaphore(value: 0)
+        let source = CachedMounts.Source(fileSystem: Data("smbfs".utf8), name: Data("//nas.test/Team".utf8))
+        let pane = PaneModel(path: local, listingExecutable: adapter.path, startsListing: false,
+                             mountSource: { $0 == share ? source : nil },
+                             beforeListingLaunch: { path in
+            guard path == Data(share.utf8) else { return }
+            shareEntered.fulfill()
+            XCTAssertEqual(releaseShare.wait(timeout: .now() + 15), .success)
+            shareReleased.signal()
+            throw CancellationError()
+        })
+        defer {
+            pane.stop()
+            releaseShare.signal()
+            XCTAssertEqual(shareReleased.wait(timeout: .now() + 2), .success)
+        }
+
+        pane.openSMBMount(share, address: try XCTUnwrap(SMBShareAddress("smb://nas.test/Team")))
+        await fulfillment(of: [shareEntered], timeout: 5)
+        pane.retry()
+        pane.open(rawPath: local)
+
+        try await waitUntil("the local listing has finished while the share remains blocked") { !pane.loading }
+        XCTAssertEqual(pane.items.map(\.path), [local + Data("/Local.txt".utf8)])
+        XCTAssertNil(pane.listingError)
+    }
+
+    @MainActor
     func testStalledRemountListingPreservesPartialRowsAndCanBeRetried() async throws {
         let files = FileManager.default
         let fixture = files.temporaryDirectory.appendingPathComponent("pairfinder-volume-\(UUID().uuidString)")

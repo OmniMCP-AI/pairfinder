@@ -28,8 +28,12 @@ enum CachedMounts {
     }
 
     static func isNetworkFolder(_ folder: URL) -> Bool {
-        guard let path = MountedVolumePath.comparablePath(folder.path) else { return false }
-        guard let flags = flags(containing: path) else { return false }
+        isNetworkPath(Data(folder.path.utf8))
+    }
+
+    static func isNetworkPath(_ path: Data) -> Bool {
+        guard let comparable = MountedVolumePath.comparablePath(path),
+              let flags = flags(containing: comparable) else { return false }
         return flags & UInt32(MNT_LOCAL) == 0
     }
 
@@ -61,9 +65,8 @@ enum CachedMounts {
 
     private static func root(of mount: statfs) -> Data? {
         withUnsafeBytes(of: mount.f_mntonname) { bytes in
-            guard let end = bytes.firstIndex(of: 0),
-                  let name = String(bytes: bytes.prefix(end), encoding: .utf8) else { return nil }
-            return MountedVolumePath.comparablePath(name)
+            guard let end = bytes.firstIndex(of: 0) else { return nil }
+            return MountedVolumePath.comparablePath(Data(bytes.prefix(end)))
         }
     }
 }

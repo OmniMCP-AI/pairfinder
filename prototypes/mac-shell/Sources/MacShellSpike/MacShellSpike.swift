@@ -73,11 +73,15 @@ final class PaneModel: ObservableObject {
     private var filtering: Task<Void, Never>?
     private var filterRevision = 0
     private var filterScannedRows = 0
-    private let worker = ListingWorker()
+    // A cancelled network helper can remain blocked in the kernel. Keep local listings on a separate worker.
+    private let localListingWorker = ListingWorker()
+    private lazy var networkListingWorker = ListingWorker()
+    private var activeListingWorker: ListingWorker?
     private let listingExecutable: String
     private let listingIdleTimeout: TimeInterval
     private let listingPublishDelay: DispatchTimeInterval
     private let mountSource: (String) -> CachedMounts.Source?
+    private let beforeListingLaunch: ((Data) throws -> Void)?
     private var listingIdleDeadline = DispatchTime.now()
     private var listingWatchdog: DispatchWorkItem?
     private var unmountedVolumes: [MountedVolumePath: String] = [:]
@@ -143,11 +147,13 @@ final class PaneModel: ObservableObject {
     init(path: Data, listingExecutable: String = AdapterLocator.executable("pairfinder-list", override: "PAIRFINDER_LIST"),
          listingIdleTimeout: TimeInterval = 10, startsListing: Bool = true,
          listingPublishDelay: DispatchTimeInterval = .milliseconds(150),
-         mountSource: @escaping (String) -> CachedMounts.Source? = CachedMounts.source(at:)) {
+         mountSource: @escaping (String) -> CachedMounts.Source? = CachedMounts.source(at:),
+         beforeListingLaunch: ((Data) throws -> Void)? = nil) {
         self.listingExecutable = listingExecutable
         self.listingIdleTimeout = listingIdleTimeout
         self.listingPublishDelay = listingPublishDelay
         self.mountSource = mountSource
+        self.beforeListingLaunch = beforeListingLaunch
         tabState = PaneTabs(navigation: PaneNavigation(rawPath: path))
         if startsListing { reload() }
     }
@@ -286,7 +292,7 @@ final class PaneModel: ObservableObject {
 
     func stop() {
         cancelListingUpdates()
-        worker.cancel()
+        activeListingWorker?.cancel()
     }
 
     private func resetListing() {
@@ -314,24 +320,33 @@ final class PaneModel: ObservableObject {
 
     func reload() {
         resetListing()
-        if let saved = activeSMBMount?.saved, saved.fingerprint != nil,
+        let saved = activeSMBMount?.saved
+        if let saved, saved.fingerprint != nil,
            unmountedVolumes[saved.volume] == nil, !matchesCachedSource(saved) {
             smbMounts[saved.volume]?.approval?.invalidate()
             smbMounts[saved.volume]?.approval = nil
             unmountedVolumes[saved.volume] = unverifiedSMBMessage(saved)
         }
         if let unmounted = unmountedVolumes.first(where: { $0.key.contains(navigation.rawPath) }) {
-            worker.cancel()
+            activeListingWorker?.cancel()
             waiting = false
             loading = false
             listingError = unmounted.value
             return
         }
+        let path = navigation.rawPath
+        let worker = saved != nil || CachedMounts.isNetworkPath(path) ? networkListingWorker : localListingWorker
+        if activeListingWorker !== worker {
+            activeListingWorker?.cancel()
+            activeListingWorker = worker
+        }
         let request = generation
         loading = true
         listingIdleDeadline = .now() + listingIdleTimeout
         watchListingProgress(request: request)
-        waiting = worker.submitListing(executable: listingExecutable, rawPath: navigation.rawPath, onStart: { [weak self] in
+        let beforeLaunch = beforeListingLaunch.map { launch in { try launch(path) } }
+        waiting = worker.submitListing(executable: listingExecutable, rawPath: path, beforeLaunch: beforeLaunch,
+                                       onStart: { [weak self] in
             guard let self, self.generation == request else { return }
             self.waiting = false
             self.listingIdleDeadline = .now() + self.listingIdleTimeout
@@ -352,7 +367,7 @@ final class PaneModel: ObservableObject {
             if DispatchTime.now() < self.listingIdleDeadline {
                 self.watchListingProgress(request: request)
             } else {
-                self.worker.cancel()
+                self.activeListingWorker?.cancel()
                 if let path = String(data: self.navigation.rawPath, encoding: .utf8), path.first == "/" {
                     let folder = URL(fileURLWithPath: path, isDirectory: true)
                     if CachedMounts.isNetworkFolder(folder) { self.stalledNetworkFolder = folder }

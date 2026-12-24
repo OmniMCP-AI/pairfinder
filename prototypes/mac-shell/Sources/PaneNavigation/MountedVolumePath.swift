@@ -11,14 +11,20 @@ public struct MountedVolumePath: Hashable {
     }
 
     public static func comparablePath(_ path: String) -> Data? {
-        guard path.first == "/" else { return nil }
-        var parts = path.split(separator: "/").filter { $0 != "." }
+        comparablePath(Data(path.utf8))
+    }
+
+    public static func comparablePath(_ path: Data) -> Data? {
+        let slash: UInt8 = 47
+        guard path.first == slash, !path.contains(0) else { return nil }
+        var parts = path.split(separator: slash).filter { !$0.elementsEqual([46]) }
         // Resolving ".." across symlinks could read an unresponsive filesystem.
-        guard !parts.contains("..") else { return nil }
-        if parts.count >= 2, parts[0] == "private", ["etc", "tmp", "var"].contains(parts[1]) {
+        guard !parts.contains(where: { $0.elementsEqual([46, 46]) }) else { return nil }
+        if parts.count >= 2, parts[0].elementsEqual("private".utf8),
+           ["etc", "tmp", "var"].contains(where: { parts[1].elementsEqual($0.utf8) }) {
             parts.removeFirst()
         }
-        return Data(("/" + parts.joined(separator: "/")).utf8)
+        return Data([slash]) + Data(parts.joined(separator: [slash]))
     }
 
     public func contains(_ path: Data) -> Bool {

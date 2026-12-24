@@ -37,11 +37,13 @@ public final class ListingWorker {
     }
 
     @discardableResult
-    public func submitListing(executable: String, rawPath: Data, onStart: @escaping () -> Void = {},
+    public func submitListing(executable: String, rawPath: Data, beforeLaunch: (() throws -> Void)? = nil,
+                              onStart: @escaping () -> Void = {},
                               onRows: @escaping ([ListingRow]) -> Void,
                               completion: @escaping (Result<Void, Error>) -> Void) -> Bool {
         var decoder = ListingDecoder()
-        return enqueue(executable: executable, arguments: [rawPath], input: nil, inheritEnvironment: true, onStart: onStart,
+        return enqueue(executable: executable, arguments: [rawPath], input: nil, inheritEnvironment: true,
+                       beforeLaunch: beforeLaunch, onStart: onStart,
                        prepareData: { chunk in
             let rows = decoder.consume(chunk)
             guard !rows.isEmpty else { return nil }
