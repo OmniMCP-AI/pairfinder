@@ -40,6 +40,39 @@ final class ProviderRelaySheetTests: XCTestCase {
     }
 
     @MainActor
+    func testDirectFileActionsForwardAKnownFolderID() throws {
+        let fixture = try DriveAdapterFixture()
+        defer { fixture.cleanUp() }
+        let browser = CloudBrowser()
+        defer { browser.cancel() }
+        let localFolder = try XCTUnwrap(DriveDownloadFolder(fixture.destination))
+        let protected = ["/protected-recovery", "/protected-journal"]
+
+        for (folder, folderID) in [("Shared/Archive", "folder-fixture"), ("Shared/Archive", nil), ("", nil)] {
+            browser.browse(remote: "fixture-account", folder: folder, relay: false, expectedID: folderID)
+            try eventually("folder listing reply") { browser.activity == nil }
+            let listing = try XCTUnwrap(browser.listing)
+            let entry = try XCTUnwrap(listing.entries.first)
+            let selection = DriveSelection(listingID: listing.id, entryID: entry.id)
+            let source = ["fixture-account", folder, "Report.txt", "file-fixture", DriveAdapterFixture.fileHash]
+
+            browser.openPreview(selection)
+            try eventually("preview reply") { browser.activity == nil }
+            XCTAssertEqual(browser.preview?.reply.preview, "hello")
+            XCTAssertEqual(fixture.arguments("preview"), source + (folderID.map { [$0] } ?? []))
+
+            var published = false
+            browser.download(selection, to: localFolder, protected: protected) { published = true }
+            try eventually("download reply") { browser.activity == nil }
+            XCTAssertTrue(published)
+            let operation = folderID == nil ? "download-reviewed" : "download-reviewed-in-folder"
+            let folderArgument = folderID.map { [$0] } ?? []
+            XCTAssertEqual(fixture.arguments(operation),
+                           source + [localFolder.url.path, localFolder.identity] + folderArgument + protected)
+        }
+    }
+
+    @MainActor
     func testHostedReviewRequiresApprovalAndLooksUpTheExactNameAfterCancellation() throws {
         let fixture = try DriveAdapterFixture(accountLabelJSON: #""first@example.invalid""#)
         defer { fixture.cleanUp() }
@@ -348,8 +381,10 @@ private struct HostedButton: NSViewRepresentable {
 
 private struct DriveAdapterFixture {
     static let accountIdentity = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    static let fileHash = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
     private let directory: URL
     private let originalAdapter = ProcessInfo.processInfo.environment["PAIRFINDER_CLOUD"]
+    var destination: URL { directory }
 
     init(createOnly: Bool = true, accountIdentity: String? = Self.accountIdentity, pauseReview: Bool = false,
          accountLabelJSON: String? = nil) throws {
@@ -407,7 +442,9 @@ private struct DriveAdapterFixture {
         } catch {
             XCTFail("Could not stop fixture adapters: \(error)")
         }
-        for pid in ["list", "relay-review", "relay-upload", "relay-check"].compactMap(processID) {
+        let commands = ["list", "preview", "download-reviewed", "download-reviewed-in-folder",
+                        "relay-review", "relay-upload", "relay-check"]
+        for pid in commands.compactMap(processID) {
             let deadline = Date().addingTimeInterval(15)
             while kill(pid, 0) == 0 && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
             XCTAssertNotEqual(kill(pid, 0), 0, "Owned adapter PID \(pid) did not exit")
@@ -447,8 +484,17 @@ private struct DriveAdapterFixture {
     if ($command eq "list") {
         record("$command.pid", $$);
         record($command, encode_json(\@ARGV));
-        print '{"remote":"fixture-account","folder":"Shared/Archive","folderID":"folder-fixture",
-            "entries":[{"id":"file-fixture","name":"Report.txt","directory":false,"text":true}]}';
+        my %reply = (remote => $ARGV[0], folder => $ARGV[1], entries => [
+            {id => 'file-fixture', name => 'Report.txt', directory => JSON::PP::false, text => JSON::PP::true,
+             sha256 => '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824'}
+        ]);
+        $reply{folderID} = 'folder-fixture' if defined $ARGV[2];
+        print encode_json(\%reply);
+    } elsif ($command eq "preview" || $command eq "download-reviewed" || $command eq "download-reviewed-in-folder") {
+        record("$command.pid", $$);
+        record($command, encode_json(\@ARGV));
+        if ($command eq "preview") { print '{"preview":"hello","truncated":false}'; }
+        else { print encode_json({downloaded => "$ARGV[5]/Report.txt"}); }
     } elsif ($command eq "relay-review") {
         my $legacy = -e "$FindBin::Bin/legacy-review";
         if ($legacy || -e "$FindBin::Bin/pause-review") { wait_for_release("review"); }

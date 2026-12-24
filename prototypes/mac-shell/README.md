@@ -1376,7 +1376,10 @@ listing prompts you to check the account and refresh.
 the selected revision in memory. Preview supports files up to 8 MiB. **Download…**
 lets you review the selected file and local destination before copying a single
 file up to 512 MiB. Both check the source identity, byte count, and SHA-256 from
-Google Drive. PairFinder checks that the local folder chosen for the review is
+Google Drive. When you open a folder from a listing, both actions also verify
+that the path still points to the selected Drive folder before and after reading
+the file. Browse its parent and select the folder again if it changed.
+PairFinder checks that the local folder chosen for the review is
 still the same directory before it reads the file and again before publishing
 the download. Choose the destination again if the folder changed. The download
 creates the reviewed destination without replacing an existing item and requires
@@ -1388,8 +1391,12 @@ directory in the selected download folder.
 
 Use rclone 1.68 or later in `PATH`, `/opt/homebrew/bin`, or `/usr/local/bin`. Set
 `PAIRFINDER_RCLONE` to an absolute executable path for another installation.
-`PAIRFINDER_CLOUD` can point to a custom PairFinder adapter. Mac downloads require
-the `download-reviewed` operation with the expected local directory identity.
+`PAIRFINDER_CLOUD` can point to a custom PairFinder adapter. Mac downloads from a
+remote root or typed path use `download-reviewed` with the expected local
+directory identity. For a folder opened from a listing, the adapter must accept
+the additional folder ID after the file’s SHA-256 in `preview`. Downloads use
+`download-reviewed-in-folder` with the folder ID after the local directory
+identity and before any protected paths.
 The adapter was checked with rclone v1.76.0 and two synthetic accounts on a
 local HTTPS fixture.
 The check covered personal and restricted Shared Drive listings, cross-account

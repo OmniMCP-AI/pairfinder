@@ -173,15 +173,18 @@ final class CloudBrowser: ObservableObject {
 
     func openPreview(_ selection: DriveSelection) {
         guard let source = fileSource(for: selection) else { return }
+        let arguments = ["preview"] + source.arguments + (source.folderID.map { [$0] } ?? [])
         preview = nil
-        run(["preview"] + source.arguments, activity: "Reading text preview…") { [weak self] reply in
+        run(arguments, activity: "Reading text preview…") { [weak self] reply in
             self?.preview = (selection, reply)
         }
     }
 
     func download(_ selection: DriveSelection, to folder: DriveDownloadFolder, protected: [String], onPublished: @escaping () -> Void) {
         guard let source = fileSource(for: selection) else { return }
-        let arguments = ["download-reviewed"] + source.arguments + [folder.url.path, folder.identity] + protected
+        let operation = source.folderID == nil ? "download-reviewed" : "download-reviewed-in-folder"
+        let arguments = [operation] + source.arguments + [folder.url.path, folder.identity]
+            + (source.folderID.map { [$0] } ?? []) + protected
         run(arguments, activity: "Downloading and verifying \(source.name)…") { [weak self] reply in
             guard let path = reply.downloaded else { return }
             self?.message = "Verified and downloaded to \(path)."
@@ -197,10 +200,10 @@ final class CloudBrowser: ObservableObject {
         message = "PairFinder couldn’t verify its protected local folders."
     }
 
-    private func fileSource(for selection: DriveSelection) -> (name: String, arguments: [String])? {
+    private func fileSource(for selection: DriveSelection) -> (name: String, arguments: [String], folderID: String?)? {
         guard let listing, !listing.metadataOnly, let entry = listing.entry(for: selection), let hash = entry.sha256
         else { return nil }
-        return (entry.name, [listing.remote, listing.folder, entry.name, entry.id, hash])
+        return (entry.name, [listing.remote, listing.folder, entry.name, entry.id, hash], listing.folderID)
     }
 
     func run(_ arguments: [String], activity: String,

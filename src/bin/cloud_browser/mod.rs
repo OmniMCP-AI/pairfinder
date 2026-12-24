@@ -194,10 +194,18 @@ struct Entry {
 }
 
 struct Selection<'a> {
+    remote: &'a str,
     folder: &'a str,
+    folder_id: Option<&'a str>,
     name: &'a str,
     id: &'a str,
     sha256: &'a str,
+}
+
+impl Selection<'_> {
+    fn target(&self) -> String {
+        format!("{}:{}", self.remote, self.folder)
+    }
 }
 
 struct Bridge {
@@ -301,22 +309,14 @@ impl Bridge {
         ) {
             self.check_relay_write_scope(remote).await?;
         }
-        let target = format!("{remote}:{folder}");
         match (operation, extra) {
             (Some("list"), [] | [_]) => {
-                let expected = extra
-                    .first()
-                    .map(|id| {
-                        id.to_str()
-                            .filter(|id| !id.is_empty())
-                            .ok_or(FOLDER_CHANGED)
-                    })
-                    .transpose()?;
+                let expected = expected_folder_id(extra.first())?;
                 // Check the selection around the path-based read in the same configured Drive view.
                 if let Some(id) = expected {
                     self.check_selected_folder(remote, folder, id).await?;
                 }
-                let entries = self.list(&target).await?;
+                let entries = self.list(&format!("{remote}:{folder}")).await?;
                 if let Some(id) = expected {
                     self.check_selected_folder(remote, folder, id).await?;
                 }
@@ -336,22 +336,30 @@ impl Bridge {
                 let expected = extra.first().map(|id| relay_arg(id)).transpose()?;
                 self.relay_list(remote, folder, expected).await
             }
-            (Some("preview"), [name, id, sha256]) => {
-                let selection = selection(&target, name, id, sha256)?;
+            (Some("preview"), [name, id, sha256, expected @ ..]) if expected.len() <= 1 => {
+                let selection = selection(remote, folder, expected.first(), name, id, sha256)?;
                 self.check_content_scope(remote).await?;
                 self.preview(&selection).await
             }
             (Some("download"), [name, id, sha256, destination, protected @ ..]) => {
-                let selection = selection(&target, name, id, sha256)?;
+                let selection = selection(remote, folder, None, name, id, sha256)?;
                 self.check_content_scope(remote).await?;
                 self.download(&selection, Path::new(destination), protected, None)
                     .await
             }
             (
-                Some("download-reviewed"),
-                [name, id, sha256, destination, identity, protected @ ..],
+                Some("download-reviewed" | "download-reviewed-in-folder"),
+                [name, id, sha256, destination, identity, options @ ..],
             ) => {
-                let selection = selection(&target, name, id, sha256)?;
+                let (folder_id, protected) = if operation == Some("download-reviewed-in-folder") {
+                    let [folder_id, protected @ ..] = options else {
+                        return Err(FOLDER_CHANGED);
+                    };
+                    (Some(folder_id), protected)
+                } else {
+                    (None, options)
+                };
+                let selection = selection(remote, folder, folder_id, name, id, sha256)?;
                 self.check_content_scope(remote).await?;
                 self.download(
                     &selection,
@@ -558,8 +566,13 @@ impl Bridge {
     }
 
     async fn reviewed_entry(&mut self, selection: &Selection<'_>) -> Result<Entry, &'static str> {
-        self.list(selection.folder)
-            .await?
+        let result = self.list(&selection.target()).await;
+        if matches!(result, Err(CANCELLED)) {
+            return Err(CANCELLED);
+        }
+        // A path can resolve to a different folder even if it still lists the reviewed file.
+        self.check_source_folder(selection).await?;
+        result?
             .into_iter()
             .find(|entry| {
                 !entry.directory
@@ -570,7 +583,16 @@ impl Bridge {
             .ok_or(SOURCE_CHANGED)
     }
 
+    async fn check_source_folder(&mut self, selection: &Selection<'_>) -> Result<(), &'static str> {
+        if let Some(id) = selection.folder_id {
+            self.check_selected_folder(selection.remote, selection.folder, id)
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn preview(&mut self, selection: &Selection<'_>) -> Result<Value, &'static str> {
+        self.check_source_folder(selection).await?;
         let entry = self.reviewed_entry(selection).await?;
         if !entry.text {
             return Err("Preview is available for UTF-8 text files.");
@@ -647,6 +669,7 @@ impl Bridge {
             Err(Errno::NOENT) => {}
             Err(_) => return Err(DESTINATION),
         }
+        self.check_source_folder(selection).await?;
         let size = self
             .reviewed_entry(selection)
             .await?
@@ -689,9 +712,10 @@ impl Bridge {
         duration: Duration,
     ) -> Result<u64, &'static str> {
         let name = format!("{}\n", selection.name);
+        let target = selection.target();
         let command = self.rclone_command(&[
             "cat",
-            selection.folder,
+            &target,
             "--max-depth",
             "1",
             "--files-from-raw",
@@ -1008,14 +1032,27 @@ fn valid_hash(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+fn expected_folder_id(id: Option<&OsString>) -> Result<Option<&str>, &'static str> {
+    id.map(|id| {
+        id.to_str()
+            .filter(|id| !id.is_empty())
+            .ok_or(FOLDER_CHANGED)
+    })
+    .transpose()
+}
+
 fn selection<'a>(
+    remote: &'a str,
     folder: &'a str,
+    folder_id: Option<&'a OsString>,
     name: &'a OsString,
     id: &'a OsString,
     sha256: &'a OsString,
 ) -> Result<Selection<'a>, &'static str> {
     Ok(Selection {
+        remote,
         folder,
+        folder_id: expected_folder_id(folder_id)?,
         name: name
             .to_str()
             .filter(|name| valid_leaf(name))

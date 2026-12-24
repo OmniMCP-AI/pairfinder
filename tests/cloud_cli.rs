@@ -81,6 +81,9 @@ lsjson:'Personal:'|lsjson:'工作+user@team:'|lsjson:'Ephemeral:'|lsjson:'Straß
     printf '[{"Name":"Personal.txt","ID":"personal","IsDir":false,"Size":4}]'
     ;;
 lsjson:'Team Work:')
+    if [ -n "${MOCK_PARENT_MARKER:-}" ]; then
+        : > "$MOCK_PARENT_MARKER"
+    fi
     case " $* " in
     *" --drive-root-folder-id reports-id "*)
         printf '%s' '[{"Name":"Live Reports.txt","ID":"live-file-id","IsDir":false,"Size":5}]'
@@ -88,6 +91,10 @@ lsjson:'Team Work:')
         ;;
     esac
     case "${MOCK_MODE:-}" in
+    rebound-during-transfer)
+        if [ -e "$MOCK_TRANSFER_MARKER" ]; then id=replacement-id; else id=reports-id; fi
+        printf '[{"Name":"Reports","ID":"%s","IsDir":true,"Size":-1}]' "$id"
+        ;;
     rebound-during-list)
         if [ -e "$0.child-listed" ]; then id=replacement-id; else id=reports-id; fi
         printf '[{"Name":"Reports","ID":"%s","IsDir":true,"Size":-1}]' "$id"
@@ -136,8 +143,10 @@ cat:'Team Work:Reports')
     esac
     IFS= read -r name
     [ "$name" = Status.txt ] || exit 1
-    if [ -n "${MOCK_BODY:-}" ]; then
+    if [ -n "${MOCK_TRANSFER_MARKER:-}" ]; then
         printf '%s' started > "$MOCK_TRANSFER_MARKER"
+    fi
+    if [ -n "${MOCK_BODY:-}" ]; then
         while [ "$#" -gt 0 ]; do
             if [ "$1" = --head ]; then exec /usr/bin/head -c "$2" "$MOCK_BODY"; fi
             shift
@@ -237,6 +246,92 @@ fn refuses_changed_or_ambiguous_drive_folder_selections() {
     assert!(revoked["error"].as_str().unwrap().contains("access"));
     assert!(revoked.get("entries").is_none());
     assert!(revoked.get("folderID").is_none());
+}
+
+#[test]
+fn reviewed_transfers_reject_a_replaced_drive_folder_even_if_the_file_is_unchanged() {
+    let fixture = Fixture::new();
+    let destination = fixture.0.path().join("destination");
+    fs::create_dir(&destination).unwrap();
+    let identity = download_folder_identity(&destination);
+    let marker = fixture.0.path().join("read-started");
+    let parent_marker = fixture.0.path().join("parent-listed");
+    let (_, listing) = fixture.run(&["list", "Team Work", "Reports", "reports-id"], "");
+    let folder_id = listing["folderID"].as_str().unwrap();
+    let entry = &listing["entries"][0];
+    let file = [
+        "Team Work",
+        "Reports",
+        entry["name"].as_str().unwrap(),
+        entry["id"].as_str().unwrap(),
+        entry["sha256"].as_str().unwrap(),
+    ];
+    let preview = [&["preview"][..], &file].concat();
+    let download = [
+        &["download-reviewed"][..],
+        &file,
+        &[destination.to_str().unwrap(), &identity],
+    ]
+    .concat();
+    let request = |args: &[&str], mode: &str| {
+        let output = fixture
+            .command(args, mode)
+            .env("MOCK_TRANSFER_MARKER", &marker)
+            .env("MOCK_PARENT_MARKER", &parent_marker)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+
+    // The provider still resolves the same file in the replacement folder.
+    assert_eq!(request(&preview, "rebound")["preview"], "hello");
+    assert!(request(&download, "rebound")["downloaded"].is_string());
+    assert!(!parent_marker.exists());
+    fs::remove_file(destination.join("Status.txt")).unwrap();
+    fs::remove_file(&marker).unwrap();
+
+    let pinned_preview = [&preview[..], &[folder_id]].concat();
+    let pinned_download = [
+        &["download-reviewed-in-folder"][..],
+        &download[1..],
+        &[folder_id],
+    ]
+    .concat();
+    for (mode, read_started) in [
+        ("rebound", false),
+        ("rebound-during-list", false),
+        ("rebound-during-transfer", true),
+    ] {
+        for args in [&pinned_preview, &pinned_download] {
+            let reply = request(args, mode);
+            assert_eq!(
+                reply,
+                json!({"error": "The selected Google Drive folder changed or is unavailable. Browse its parent and select it again."}),
+                "{} {mode}",
+                args[0]
+            );
+            assert_eq!(marker.exists(), read_started, "{} {mode}", args[0]);
+            if mode == "rebound-during-list" {
+                fs::remove_file(fixture.0.path().join("rclone.child-listed")).unwrap();
+            }
+            if read_started {
+                fs::remove_file(&marker).unwrap();
+            }
+            assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+        }
+    }
+
+    assert_eq!(request(&pinned_preview, "")["preview"], "hello");
+    fs::remove_file(&marker).unwrap();
+    let protected_download = [&pinned_download[..], &[destination.to_str().unwrap()]].concat();
+    assert_eq!(
+        request(&protected_download, ""),
+        json!({"error": "The selected local folder is unavailable or protected."})
+    );
+    assert!(!marker.exists());
+    assert!(request(&pinned_download, "")["downloaded"].is_string());
+    assert_eq!(fs::read(destination.join("Status.txt")).unwrap(), b"hello");
 }
 
 #[test]
