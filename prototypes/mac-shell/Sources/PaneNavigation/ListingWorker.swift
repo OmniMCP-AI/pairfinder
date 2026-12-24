@@ -14,6 +14,12 @@ public final class ListingWorker {
 
     public init() {}
 
+    public var isRunning: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return running
+    }
+
     @discardableResult
     public func submit(executable: String, path: String, onStart: @escaping () -> Void = {}, onData: ((Data) -> Void)? = nil, completion: @escaping (Result<Data, Error>) -> Void) -> Bool {
         submit(executable: executable, rawPath: Data(path.utf8), onStart: onStart, onData: onData, completion: completion)
@@ -77,11 +83,18 @@ public final class ListingWorker {
     }
 
     public func cancel() {
+        _ = cancelAndReportPending()
+    }
+
+    /// Returns whether the latest request was still queued when cancellation took effect.
+    public func cancelAndReportPending() -> Bool {
         lock.lock()
+        defer { lock.unlock() }
+        let wasPending = pending != nil
         generation += 1
         pending = nil
         if let active { kill(active, SIGKILL) }
-        lock.unlock()
+        return wasPending
     }
 
     private func run() {

@@ -437,6 +437,73 @@ final class VolumeReconnectTests: XCTestCase {
     }
 
     @MainActor
+    func testSamePaneListsLocalFolderWhileTimedOutLocalListingIsStillBlocked() async throws {
+        try await assertLocalListingRecovers(openReachableBeforeTimeout: false)
+    }
+
+    @MainActor
+    func testSamePaneRecoversLocalFolderOpenedBeforeListingTimeout() async throws {
+        try await assertLocalListingRecovers(openReachableBeforeTimeout: true)
+    }
+
+    @MainActor
+    private func assertLocalListingRecovers(openReachableBeforeTimeout: Bool) async throws {
+        let files = FileManager.default
+        let fixture = files.temporaryDirectory.appendingPathComponent("pairfinder-stalled-local-\(UUID().uuidString)")
+        try files.createDirectory(at: fixture, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: fixture) }
+
+        let stalled = Data(fixture.appendingPathComponent("Stalled").path.utf8)
+        let reachable = Data(fixture.appendingPathComponent("Reachable").path.utf8)
+        let adapter = fixture.appendingPathComponent("pairfinder-list")
+        try """
+        #!/bin/sh
+        printf 'f%s/%s.txt\\0' "$1" "${1##*/}"
+        """.write(to: adapter, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: adapter.path)
+
+        let stalledEntered = expectation(description: "the local listing reached the launch gate")
+        let releaseStalled = DispatchSemaphore(value: 0)
+        let stalledReleased = expectation(description: "the obsolete local listing left the launch gate")
+        let pane = PaneModel(path: reachable, listingExecutable: adapter.path, listingIdleTimeout: 1,
+                             startsListing: false, beforeListingLaunch: { path in
+            guard path == stalled else { return }
+            stalledEntered.fulfill()
+            guard releaseStalled.wait(timeout: .now() + 15) == .success else { throw CancellationError() }
+            stalledReleased.fulfill()
+            throw CancellationError()
+        })
+        defer {
+            pane.stop()
+            releaseStalled.signal()
+        }
+
+        pane.open(rawPath: stalled)
+        await fulfillment(of: [stalledEntered], timeout: 5)
+        if openReachableBeforeTimeout {
+            XCTAssertTrue(pane.loading)
+        } else {
+            try await waitUntil("the blocked local listing times out") { !pane.loading }
+            XCTAssertEqual(pane.listingError, "Incomplete listing: The folder listing stopped responding.")
+        }
+
+        pane.open(rawPath: reachable)
+        if openReachableBeforeTimeout { XCTAssertTrue(pane.waiting) }
+        try await waitUntil("the reachable local listing has finished") { !pane.loading }
+        XCTAssertEqual(pane.items.map(\.path), [reachable + Data("/Reachable.txt".utf8)])
+        XCTAssertNil(pane.listingError)
+
+        releaseStalled.signal()
+        await fulfillment(of: [stalledReleased], timeout: 5)
+        XCTAssertEqual(pane.items.map(\.path), [reachable + Data("/Reachable.txt".utf8)])
+        XCTAssertNil(pane.listingError)
+        pane.retry()
+        try await waitUntil("the reachable folder still lists after the obsolete listing unblocks") { !pane.loading }
+        XCTAssertEqual(pane.items.map(\.path), [reachable + Data("/Reachable.txt".utf8)])
+        XCTAssertNil(pane.listingError)
+    }
+
+    @MainActor
     func testStalledRemountListingPreservesPartialRowsAndCanBeRetried() async throws {
         let files = FileManager.default
         let fixture = files.temporaryDirectory.appendingPathComponent("pairfinder-volume-\(UUID().uuidString)")

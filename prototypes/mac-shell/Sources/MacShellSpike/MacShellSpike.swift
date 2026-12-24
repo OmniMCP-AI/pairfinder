@@ -74,7 +74,9 @@ final class PaneModel: ObservableObject {
     private var filterRevision = 0
     private var filterScannedRows = 0
     // A cancelled network helper can remain blocked in the kernel. Keep local listings on a separate worker.
-    private let localListingWorker = ListingWorker()
+    private var localListingWorker = ListingWorker()
+    private var spareLocalListingWorker: ListingWorker?
+    private var localListingTimedOut = false
     private lazy var networkListingWorker = ListingWorker()
     private var activeListingWorker: ListingWorker?
     private let listingExecutable: String
@@ -335,7 +337,11 @@ final class PaneModel: ObservableObject {
             return
         }
         let path = navigation.rawPath
-        let worker = saved != nil || CachedMounts.isNetworkPath(path) ? networkListingWorker : localListingWorker
+        let worker = saved != nil || CachedMounts.isNetworkPath(path) ? networkListingWorker : localWorkerForListing()
+        startListing(path: path, worker: worker)
+    }
+
+    private func startListing(path: Data, worker: ListingWorker, canReroutePending: Bool = true) {
         if activeListingWorker !== worker {
             activeListingWorker?.cancel()
             activeListingWorker = worker
@@ -343,7 +349,7 @@ final class PaneModel: ObservableObject {
         let request = generation
         loading = true
         listingIdleDeadline = .now() + listingIdleTimeout
-        watchListingProgress(request: request)
+        watchListingProgress(request: request, canReroutePending: canReroutePending)
         let beforeLaunch = beforeListingLaunch.map { launch in { try launch(path) } }
         waiting = worker.submitListing(executable: listingExecutable, rawPath: path, beforeLaunch: beforeLaunch,
                                        onStart: { [weak self] in
@@ -360,14 +366,37 @@ final class PaneModel: ObservableObject {
         }
     }
 
-    private func watchListingProgress(request: Int) {
+    private func localWorkerForListing() -> ListingWorker {
+        guard localListingTimedOut else { return localListingWorker }
+        // Cancellation may leave the helper blocked while resolving a symlink on a remote mount.
+        if localListingWorker.isRunning {
+            guard spareLocalListingWorker?.isRunning != true else { return localListingWorker }
+            let spare = spareLocalListingWorker ?? ListingWorker()
+            spareLocalListingWorker = localListingWorker
+            localListingWorker = spare
+        }
+        localListingTimedOut = false
+        return localListingWorker
+    }
+
+    private func watchListingProgress(request: Int, canReroutePending: Bool) {
         // Advance the deadline as rows arrive without scheduling work for every batch.
         let watchdog = DispatchWorkItem { [weak self] in
             guard let self, self.generation == request else { return }
             if DispatchTime.now() < self.listingIdleDeadline {
-                self.watchListingProgress(request: request)
+                self.watchListingProgress(request: request, canReroutePending: canReroutePending)
             } else {
-                self.activeListingWorker?.cancel()
+                let wasPending = self.activeListingWorker?.cancelAndReportPending() ?? false
+                if self.activeListingWorker === self.localListingWorker {
+                    self.localListingTimedOut = true
+                    if canReroutePending, wasPending,
+                       !self.localListingWorker.isRunning || self.spareLocalListingWorker?.isRunning != true {
+                        // The current folder never started. Give it an idle worker before reporting a timeout.
+                        self.startListing(path: self.navigation.rawPath, worker: self.localWorkerForListing(),
+                                          canReroutePending: false)
+                        return
+                    }
+                }
                 if let path = String(data: self.navigation.rawPath, encoding: .utf8), path.first == "/" {
                     let folder = URL(fileURLWithPath: path, isDirectory: true)
                     if CachedMounts.isNetworkFolder(folder) { self.stalledNetworkFolder = folder }
