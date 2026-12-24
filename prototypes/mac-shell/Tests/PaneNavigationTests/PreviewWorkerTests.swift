@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 @testable import PaneNavigation
@@ -6,6 +7,75 @@ import UniformTypeIdentifiers
 import XCTest
 
 final class PreviewWorkerTests: XCTestCase {
+    func testReplacementPipeDoesNotReachQuickLook() throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("PairFinderPreview-\(UUID())", isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        addTeardownBlock { try files.removeItem(at: folder) }
+
+        let file = folder.appendingPathComponent("Document.txt")
+        let link = folder.appendingPathComponent("Link.txt")
+        try Data("local document".utf8).write(to: file)
+        try files.createSymbolicLink(at: link, withDestinationURL: file)
+
+        let worker = PreviewWorker()
+        let linkedDocument = expectation(description: "A link to a regular file supports Quick Look")
+        worker.submit(rawPath: Data(link.path.utf8)) { result in
+            defer { linkedDocument.fulfill() }
+            guard let details = try? result.get(), case .quickLook = details.content else {
+                return XCTFail("Expected native Quick Look for a link to a regular local file")
+            }
+            XCTAssertEqual(details.name, "Link.txt")
+            let target = try? details.url.resourceValues(forKeys: [.isRegularFileKey])
+            XCTAssertEqual(target?.isRegularFile, true)
+        }
+        wait(for: [linkedDocument], timeout: 5)
+
+        try files.removeItem(at: file)
+        try file.withUnsafeFileSystemRepresentation { path in
+            guard let path else { throw POSIXError(.EINVAL) }
+            guard mkfifo(path, 0o600) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
+
+        for selected in [file, link] {
+            let delivered = expectation(description: "\(selected.lastPathComponent) shows details only")
+            worker.submit(rawPath: Data(selected.path.utf8)) { result in
+                defer { delivered.fulfill() }
+                guard let details = try? result.get(), case .unavailable = details.content else {
+                    return XCTFail("Expected details without Quick Look for a named pipe")
+                }
+                XCTAssertEqual(details.name, selected.lastPathComponent)
+            }
+            wait(for: [delivered], timeout: 5)
+        }
+    }
+
+    func testLinkUsesTargetFileTypeForQuickLook() throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("PairFinderPreview-\(UUID())", isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        addTeardownBlock { try files.removeItem(at: folder) }
+
+        let archive = folder.appendingPathComponent("Archive.zip")
+        let link = folder.appendingPathComponent("Document.txt")
+        // An empty ZIP consists of the end-of-central-directory record.
+        try Data([0x50, 0x4b, 0x05, 0x06] + Array(repeating: 0, count: 18)).write(to: archive)
+        try files.createSymbolicLink(at: link, withDestinationURL: archive)
+
+        let worker = PreviewWorker()
+        let delivered = expectation(description: "An archive with a text link shows details only")
+        worker.submit(rawPath: Data(link.path.utf8)) { result in
+            defer { delivered.fulfill() }
+            guard let details = try? result.get(), case .unavailable = details.content else {
+                return XCTFail("Expected details only for an archive reached through a text link")
+            }
+            XCTAssertEqual(details.name, "Document.txt")
+        }
+        wait(for: [delivered], timeout: 5)
+    }
+
     func testShareTextPreviewUsesContentsWithoutHandingOffItsURL() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("PairFinderPreview-\(UUID()).txt")
         try Data("hello from the share".utf8).write(to: file)
