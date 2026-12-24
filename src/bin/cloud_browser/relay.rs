@@ -35,9 +35,13 @@ const ACCOUNT_UNVERIFIED: &str =
     "PairFinder couldn’t verify the Google Drive account. Check the selected rclone remote and update the create-only helper if needed.";
 const ACCOUNT_CHANGED: &str =
     "The authenticated Google Drive account changed. Reopen this review before uploading.";
+const CHECK_ACCOUNT_CHANGED: &str =
+    "The authenticated Google Drive account changed. Reconnect the reviewed account to check this copy.";
 const ACCOUNT_MISMATCH_EXIT: i32 = 3;
 pub(super) const REVIEW_REQUIRED: &str =
     "Review the SMB file again to approve a create-only Google Drive copy with the selected account.";
+pub(super) const CHECK_REVIEW_REQUIRED: &str =
+    "Checking this copy requires the reviewed Google Drive account. Update the adapter if needed.";
 const STAGE_EXISTS: &str = "This reviewed copy is already being sent or has temporary files from an interrupted relay. Check Drive before reviewing it again.";
 const COLLISION: &str =
     "The reviewed copy name already exists in Google Drive. Review again to create a new name.";
@@ -85,6 +89,12 @@ struct RclonePaths {
 struct ReviewedAccount {
     account_identity: String,
     account_label: Option<Box<RawValue>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CopyCheck {
+    copy_matches: usize,
 }
 
 // A saved Drive path is resolved to a plain object ID one component at a time. A
@@ -243,13 +253,53 @@ impl Bridge {
         id: &str,
         source: &str,
         nonce: &str,
+        account_identity: &str,
     ) -> Result<Value, &'static str> {
+        if !valid_account_identity(account_identity) {
+            return Err(CHECK_REVIEW_REQUIRED);
+        }
+        let helper = self.relay_create_helper()?.to_owned();
         let name = copy_name(source, nonce)?;
         self.relay_destination(remote, folder, Some(id)).await?;
+        let config = self.relay_config_path().await?;
         // A name lookup provides evidence for manual recovery. Only upload
         // verification has the expected hash and marker for the attempt.
-        let matches = self.relay_copy_rows(remote, id, &name).await?.len();
-        Ok(json!({"copyName": name, "copyMatches": matches}))
+        let mut command = Command::new(helper);
+        command
+            .arg("--check-copy")
+            .arg(config)
+            .args([remote, id, &name, account_identity]);
+        isolate_relay_environment(&mut command);
+        let mut bytes = Vec::new();
+        let (_, status) = self
+            .run_command(
+                command,
+                None,
+                128,
+                &mut bytes,
+                Duration::from_secs(30),
+                None,
+            )
+            .await
+            .map_err(|error| {
+                if error == CANCELLED {
+                    error
+                } else {
+                    DRIVE_CHECK_FAILED
+                }
+            })?;
+        if status.code() == Some(ACCOUNT_MISMATCH_EXIT) {
+            return Err(CHECK_ACCOUNT_CHANGED);
+        }
+        if !status.success() {
+            return Err(DRIVE_CHECK_FAILED);
+        }
+        let reply: CopyCheck = serde_json::from_slice(&bytes).map_err(|_| DRIVE_CHECK_FAILED)?;
+        if reply.copy_matches > MAX_ENTRIES {
+            return Err(DRIVE_CHECK_FAILED);
+        }
+        self.relay_destination(remote, folder, Some(id)).await?;
+        Ok(json!({"copyName": name, "copyMatches": reply.copy_matches}))
     }
 
     pub(super) async fn relay_upload(

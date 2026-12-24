@@ -409,16 +409,20 @@ impl Bridge {
                 .await
             }
             (Some("relay-upload"), _) => Err(relay::REVIEW_REQUIRED),
-            (Some("relay-check"), [id, source, nonce]) => {
+            (Some("relay-check"), [id, source, nonce, account_identity]) => {
                 self.relay_check(
                     remote,
                     folder,
                     relay_arg(id)?,
                     relay_arg(source)?,
                     relay_arg(nonce)?,
+                    account_identity
+                        .to_str()
+                        .ok_or(relay::CHECK_REVIEW_REQUIRED)?,
                 )
                 .await
             }
+            (Some("relay-check"), _) => Err(relay::CHECK_REVIEW_REQUIRED),
             _ => Err("Choose a valid Google Drive browser operation."),
         }
     }

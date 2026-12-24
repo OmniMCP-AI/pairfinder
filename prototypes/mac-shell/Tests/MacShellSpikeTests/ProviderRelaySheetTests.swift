@@ -236,7 +236,7 @@ final class ProviderRelaySheetTests: XCTestCase {
         try eventually("running exact-name check") {
             self.buttons(in: host).last?.isEnabled == false && fixture.arguments("relay-check") != nil
         }
-        XCTAssertEqual(fixture.arguments("relay-check"), commonArguments)
+        XCTAssertEqual(fixture.arguments("relay-check"), commonArguments + [DriveAdapterFixture.accountIdentity])
         try fixture.release("check")
         try eventually("copy check still available after one match") {
             let controls = self.buttons(in: host)

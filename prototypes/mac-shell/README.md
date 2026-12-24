@@ -1489,14 +1489,16 @@ Cancellation removes local staging data. A lost connection or cancellation
 after upload starts can leave a Drive object at the reviewed name. PairFinder
 disables automatic retries for the create request. Choose
 **Check Drive for Copy** in the review to search the saved folder for that name
-using the selected account. This read-only check works if the SMB share is
-offline. It reports how many exact matches Drive returns and leaves the
-transfer unconfirmed. Check again before retrying if Drive shows no match.
+using the Google Drive account you approved. Reconnect that account if the
+rclone remote now signs in to a different account. This read-only check works
+if the SMB share is offline. It reports how many exact matches Drive returns
+and leaves the transfer unconfirmed. Check again before retrying if Drive shows
+no match.
 PairFinder offers no remote undo or resume.
 Force-killing the adapter or shutting down the machine abruptly can leave a
 private `.pairfinder-relay-*` directory in the system temporary folder.
 
-A create-only helper must be available to review or upload a new copy. The
+A create-only helper must be available to review, upload, or check a copy. The
 adapter looks beside `pairfinder-cloud` for `pairfinder-drive-create`. To use a
 trusted helper at a different location, set `PAIRFINDER_DRIVE_CREATE` to its
 absolute executable path. This setting takes precedence over the bundled

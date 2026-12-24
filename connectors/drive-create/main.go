@@ -33,8 +33,10 @@ func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx := context.Background()
 	describeRequested := len(os.Args) == 4 && os.Args[1] == "--describe-account"
+	checkRequested := len(os.Args) > 1 && os.Args[1] == "--check-copy"
 	if fs.GlobalOptionsInit() == nil {
 		fs.GetConfig(ctx).AskPassword = false
+		var err error
 		switch {
 		case len(os.Args) == 4 && os.Args[1] == "--identify":
 			if identity, err := identify(ctx, os.Args[2], os.Args[3]); err == nil {
@@ -47,15 +49,23 @@ func main() {
 					return
 				}
 			}
+		case checkRequested:
+			if len(os.Args) == 7 {
+				var matches int
+				matches, err = checkCopy(ctx, os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6])
+				if err == nil && json.NewEncoder(os.Stdout).Encode(copyCheckResult{Matches: matches}) == nil {
+					return
+				}
+			}
 		case len(os.Args) == 8:
-			err := upload(ctx, os.Args[1], os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7])
+			err = upload(ctx, os.Args[1], os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7])
 			if err == nil {
 				return
 			}
-			if errors.Is(err, errAccountChanged) {
-				fmt.Fprintln(os.Stderr, "The Google Drive account changed. Review the destination again.")
-				os.Exit(3)
-			}
+		}
+		if errors.Is(err, errAccountChanged) {
+			fmt.Fprintln(os.Stderr, "The Google Drive account changed. Review the destination again.")
+			os.Exit(3)
 		}
 	}
 	fmt.Fprintln(os.Stderr, "The Google Drive request could not be confirmed.")

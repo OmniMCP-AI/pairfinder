@@ -68,6 +68,7 @@ rc:--loopback)
     ;;
 backend:query)
     [ "$3" = 'Team Work:' ] && [ "$4" = "'reports-id' in parents and trashed = false and name = '{copy_name}'" ] || exit 4
+    touch stock-query
     case "$mode" in
     revoked) exit 1 ;;
     incomplete-search) printf '%s\n' 'ERROR : search result INCOMPLETE' >&2 ;;
@@ -179,6 +180,25 @@ if [ "$1" = --describe-account ]; then
     printf '{{"accountIdentity":"%s","accountLabel":"%s"}}\n' "$account" "$label"
     exit 0
 fi
+if [ "$1" = --check-copy ]; then
+    [ "$#" = 6 ] && [ "$2" = "$PWD/rclone.conf" ] && [ "$3" = 'Team Work' ] &&
+        [ "$4" = reports-id ] && [ "$5" = '{copy_name}' ] || exit 1
+    printf '%s' "$6" > checked-account
+    [ "$6" = "$account" ] || exit 3
+    case "$mode" in
+    revoked|incomplete-verification) exit 1 ;;
+    malformed-check) printf '{{"copyMatches":null}}\n'; exit 0 ;;
+    oversized-check-count) printf '{{"copyMatches":5001}}\n'; exit 0 ;;
+    failed-check-with-count) printf '{{"copyMatches":0}}\n'; exit 1 ;;
+    rebound-after-check) printf '%s' rebound-folder > mode ;;
+    waiting-check) printf '%s' "$$" > check-pid; exec /bin/sleep 15 ;;
+    esac
+    matches=0
+    if [ -f uploaded ]; then matches=1; fi
+    if [ -f concurrent-entry ]; then matches=2; fi
+    printf '{{"copyMatches":%s}}\n' "$matches"
+    exit 0
+fi
 [ "$#" = 7 ] && [ "$1" = "$PWD/rclone.conf" ] && [ "$2" = 'Team Work' ] && [ "$3" = reports-id ] && [ "$4" = '{copy_name}' ] || exit 1
 printf '%s' "$7" > approved-account
 [ "$7" = "$account" ] || exit 3
@@ -235,6 +255,12 @@ fi
             "--create-only".into(),
             ACCOUNT_IDENTITY.into(),
         ]);
+        args
+    }
+
+    fn check_arguments(&self) -> Vec<OsString> {
+        let mut args = self.arguments("relay-check");
+        args.push(ACCOUNT_IDENTITY.into());
         args
     }
 }
@@ -319,10 +345,18 @@ async fn assert_interrupted_copy_name_can_be_checked_without_the_source(fixture:
 
     // The NAS can still be offline when the user checks Drive.
     fs::remove_file(&fixture.source).unwrap();
-    let check = fixture.arguments("relay-check");
+    let contacted_source = format!("{}.contacted", fixture.source);
+    fs::remove_file(&contacted_source).unwrap();
+    let stock_query = fixture.directory.path().join("stock-query");
+    fs::remove_file(&stock_query).unwrap();
+    let check = fixture.check_arguments();
     assert_eq!(
         fixture.bridge.request(&check).await.unwrap(),
         json!({"copyName": fixture.copy_name, "copyMatches": 1})
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.directory.path().join("checked-account")).unwrap(),
+        ACCOUNT_IDENTITY
     );
     assert_eq!(
         fs::read(fixture.directory.path().join("uploaded")).unwrap(),
@@ -336,13 +370,47 @@ async fn assert_interrupted_copy_name_can_be_checked_without_the_source(fixture:
     );
 
     for (mode, error) in [
-        ("revoked", super::super::ACCESS),
+        ("changed-account", CHECK_ACCOUNT_CHANGED),
+        ("revoked", DRIVE_CHECK_FAILED),
         ("rebound-folder", DESTINATION_CHANGED),
+        ("rebound-after-check", DESTINATION_CHANGED),
+        ("incomplete-folder", DRIVE_CHECK_FAILED),
         ("incomplete-verification", DRIVE_CHECK_FAILED),
+        ("malformed-check", DRIVE_CHECK_FAILED),
+        ("oversized-check-count", DRIVE_CHECK_FAILED),
+        ("failed-check-with-count", DRIVE_CHECK_FAILED),
     ] {
         fs::write(fixture.directory.path().join("mode"), mode).unwrap();
-        assert_eq!(fixture.bridge.request(&check).await.unwrap_err(), error);
+        assert_eq!(fixture.bridge.request(&check).await, Err(error), "{mode}");
     }
+    let mut unreviewed = check.clone();
+    *unreviewed.last_mut().unwrap() = "invalid account".into();
+    assert_eq!(
+        fixture.bridge.request(&unreviewed).await,
+        Err(CHECK_REVIEW_REQUIRED)
+    );
+
+    fixture.prepare("waiting-check");
+    let pid_file = fixture.directory.path().join("check-pid");
+    let send_cancellation = async {
+        loop {
+            if let Some(pid) = fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|pid| pid.parse::<i32>().ok())
+            {
+                assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let (result, check_pid) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(fixture.bridge.request(&check), send_cancellation)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result, Err(CANCELLED));
+    assert_eq!(unsafe { libc::kill(check_pid, 0) }, -1);
 
     fixture.prepare("");
     assert_eq!(
@@ -350,6 +418,12 @@ async fn assert_interrupted_copy_name_can_be_checked_without_the_source(fixture:
         json!({"copyName": fixture.copy_name, "copyMatches": 0})
     );
     assert!(!fixture.directory.path().join("uploaded").exists());
+    assert!(!stock_query.exists());
+    assert!(!Path::new(&contacted_source).exists());
+    assert_eq!(
+        fs::read_to_string(fixture.directory.path().join("upload-attempts")).unwrap(),
+        format!("{}\n", fixture.copy_name)
+    );
     fs::write(&fixture.source, b"hello").unwrap();
 }
 
@@ -359,7 +433,7 @@ async fn assert_relay_write_requires_a_create_scope(fixture: &mut Fixture) {
     let review = fixture.arguments("relay-review");
     let upload = fixture.upload_arguments();
     let browse = ["relay-list", "Team Work", ""].map(OsString::from);
-    let check = fixture.arguments("relay-check");
+    let check = fixture.check_arguments();
     let source_contact = format!("{}.contacted", fixture.source);
     let explanation = "This Google Drive remote has no configured OAuth scope for creating files. Choose a remote configured for uploads.";
     for mode in [
@@ -696,9 +770,13 @@ async fn assert_missing_helper_stops_before_staging(fixture: &mut Fixture) {
     reserved.close().unwrap();
     assert!(!Path::new(&format!("{}.contacted", fixture.source)).exists());
     assert!(!fixture.directory.path().join("stock-upload").exists());
-    let check = fixture.arguments("relay-check");
+    let legacy_check = fixture.arguments("relay-check");
     assert_eq!(
-        fixture.bridge.request(&check).await.unwrap()["copyMatches"],
-        0
+        fixture.bridge.request(&legacy_check).await,
+        Err(CHECK_REVIEW_REQUIRED)
+    );
+    assert_eq!(
+        fixture.bridge.request(&fixture.check_arguments()).await,
+        Err(CREATE_HELPER_UNAVAILABLE)
     );
 }

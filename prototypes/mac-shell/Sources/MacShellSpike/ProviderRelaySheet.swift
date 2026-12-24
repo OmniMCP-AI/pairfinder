@@ -47,7 +47,7 @@ struct ProviderRelaySheet: View {
             Text("Review SMB Copy to Google Drive").font(.headline)
             LabeledContent("Source") { Text(verbatim: request.source).textSelection(.enabled) }
             LabeledContent("rclone remote") { Text(verbatim: request.destination.remote).textSelection(.enabled) }
-            if let approval, step == .review {
+            if let approval {
                 LabeledContent("Google Drive account") {
                     if let label = approval.accountLabel {
                         Text(verbatim: label).textSelection(.enabled)
@@ -161,7 +161,8 @@ struct ProviderRelaySheet: View {
         step = .check
         copyCheck = nil
         let unavailable = "PairFinder couldn’t check the reviewed copy name in Google Drive."
-        browser.run(["relay-check"] + request.arguments, activity: "Checking Drive for the copy…",
+        browser.run(["relay-check"] + request.arguments + [approval.accountIdentity],
+                    activity: "Checking Drive for the copy…",
                     interrupted: unavailable) { reply in
             guard reply.copyName == approval.name, let matches = reply.copyMatches, matches >= 0 else {
                 copyCheck = unavailable
@@ -169,7 +170,7 @@ struct ProviderRelaySheet: View {
             }
             switch matches {
             case 0:
-                copyCheck = "This account sees no item with the reviewed name right now. Check again before retrying."
+                copyCheck = "The reviewed account sees no item with that name right now. Check again before retrying."
             case 1:
                 copyCheck = "Drive found one item with the reviewed name. The transfer remains unconfirmed."
             default:
