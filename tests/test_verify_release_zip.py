@@ -1,10 +1,12 @@
 from importlib.util import module_from_spec, spec_from_file_location
+import os
 from pathlib import Path
 from shutil import copy2, copytree
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "prototypes/mac-shell/verify-release-zip.py"
@@ -35,6 +37,14 @@ Contents/Resources/Rust-Standard-Library/licenses/LLVM-exception.txt
 Contents/Resources/Rust-Standard-Library/licenses/MIT.txt
 Contents/Resources/Rust-Standard-Library/licenses/Unicode-3.0.txt
 """.split()
+GO_NOTICES = "Contents/Resources/Go-Drive-Create"
+MODULE_NOTICE = "modules/example.test/dep@v1.2.3/LICENSE"
+BUILD_INFO = (
+    "go1.26.0\n"
+    "\tdep\texample.test/dep\tv1.2.3\th1:example\n"
+    "\tdep\tgoogle.golang.org/api\tv0.1.0\th1:example\n"
+)
+ATTRIBUTION = "// Copyright 2014 Google Inc.\n// limitations under the License.\n"
 
 
 def write_file(bundle, name, mode=0o644):
@@ -42,6 +52,11 @@ def write_file(bundle, name, mode=0o644):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(name.encode())
     path.chmod(mode)
+
+
+def write_text(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
 
 
 class ReleasePayloadTests(unittest.TestCase):
@@ -61,14 +76,49 @@ class ReleasePayloadTests(unittest.TestCase):
         write_file(self.extracted, "Contents/_CodeSignature/CodeResources")
 
     def add_drive_helper(self):
+        # Stub the Go tool at the process boundary and use the actual notice collector.
+        fixture = self.candidate.parent / "go-fixture"
+        go = fixture / "bin/go"
+        write_text(go, """#!/bin/sh
+set -eu
+case "$1 $2" in
+    'env GOROOT') printf '%s\\n' "$TEST_GO_FIXTURE/toolchain" ;;
+    'env GOVERSION') printf 'go1.26.0\\n' ;;
+    'version -m') printf '%s: ' "$3"; cat "$TEST_GO_FIXTURE/build-info" ;;
+    'list -mod=readonly')
+        printf 'dep\\tgoogle.golang.org/api\\tv0.1.0\\t%s\\n' "$TEST_GO_FIXTURE/api"
+        printf 'dep\\texample.test/dep\\tv1.2.3\\t%s\\n' "$TEST_GO_FIXTURE/dep"
+        printf 'std\\tmath\\ttest.go\\n'
+        ;;
+    'mod verify') test -f go.mod && test -f go.sum ;;
+    *) exit 1 ;;
+esac
+""")
+        go.chmod(0o755)
+        environment = patch.dict(os.environ, {
+            "PATH": str(go.parent) + os.pathsep + os.environ["PATH"],
+            "TEST_GO_FIXTURE": str(fixture),
+        })
+        environment.start()
+        self.addCleanup(environment.stop)
+        write_text(fixture / "build-info", BUILD_INFO)
+        write_text(fixture / "toolchain/src/math/test.go", ATTRIBUTION)
+
+        notice_root = self.candidate / GO_NOTICES
         write_file(self.candidate, "Contents/Helpers/pairfinder-drive-create", 0o755)
-        for name in (
-            "BUILD-INFO.txt",
-            "modules/google.golang.org/api@v0.1.0/LICENSE",
-            "modules/google.golang.org/api@v0.1.0/internal/third_party/uritemplates/LICENSE",
-            "toolchain/go1.26.0/LICENSE",
+        write_text(notice_root / "BUILD-INFO.txt", BUILD_INFO)
+        write_text(notice_root / "toolchain/go1.26.0/SOURCE-ATTRIBUTIONS.txt",
+                   "src/math/test.go\n" + ATTRIBUTION + "\n")
+        for source, notice, content in (
+            ("dep/LICENSE", MODULE_NOTICE, "Example module license\n"),
+            ("api/LICENSE", "modules/google.golang.org/api@v0.1.0/LICENSE", "Google API license\n"),
+            ("api/internal/third_party/uritemplates/LICENSE",
+             "modules/google.golang.org/api@v0.1.0/internal/third_party/uritemplates/LICENSE", "Template license\n"),
+            ("toolchain/LICENSE", "toolchain/go1.26.0/LICENSE", "Go license\n"),
+            ("toolchain/PATENTS", "toolchain/go1.26.0/PATENTS", "Go patents\n"),
         ):
-            write_file(self.candidate, f"Contents/Resources/Go-Drive-Create/{name}")
+            write_text(fixture / source, content)
+            write_text(notice_root / notice, content)
 
     def test_accepts_the_standard_release_inventory(self):
         self.copy_to_extracted()
@@ -84,8 +134,24 @@ class ReleasePayloadTests(unittest.TestCase):
 
         self.assertEqual(
             verifier.verify_payload(self.candidate, self.extracted),
-            (sorted(RUST_HELPERS | {"Contents/Helpers/pairfinder-drive-create"}), 15, 17),
+            (sorted(RUST_HELPERS | {"Contents/Helpers/pairfinder-drive-create"}), 18, 20),
         )
+
+    def test_rejects_a_module_notice_missing_from_both_candidate_and_zip(self):
+        self.add_drive_helper()
+        (self.candidate / GO_NOTICES / MODULE_NOTICE).unlink()
+        self.copy_to_extracted()
+
+        with self.assertRaisesRegex(ValueError, "Missing.*example.test/dep@v1.2.3/LICENSE"):
+            verifier.verify_payload(self.candidate, self.extracted)
+
+    def test_rejects_a_module_notice_changed_in_both_candidate_and_zip(self):
+        self.add_drive_helper()
+        write_text(self.candidate / GO_NOTICES / MODULE_NOTICE, "Different license text\n")
+        self.copy_to_extracted()
+
+        with self.assertRaisesRegex(ValueError, "differs from the regenerated.*example.test/dep@v1.2.3/LICENSE"):
+            verifier.verify_payload(self.candidate, self.extracted)
 
     def test_rejects_replacing_an_expected_helper_with_another_well_formed_name(self):
         original = self.candidate / "Contents/Helpers/pairfinder-compare"

@@ -90,6 +90,36 @@ def bundle_files(root):
     return files
 
 
+def verify_drive_notices(candidate, packaged):
+    shell_root = Path(__file__).resolve().parent
+    connector = shell_root.parents[1] / "connectors/drive-create"
+    with tempfile.TemporaryDirectory(prefix="pairfinder-drive-notice-audit-") as directory:
+        scratch = Path(directory)
+        source = scratch / "drive-create"
+        # Go can update go.sum during module verification.
+        shutil.copytree(connector, source)
+        output = scratch / "notices"
+        env = dict(os.environ, GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="", CGO_ENABLED="0",
+                   GOOS="darwin", GOARCH="arm64", GOPROXY="off", GONOPROXY="none", GOSUMDB="off")
+        try:
+            run_check("/bin/bash", str(shell_root / "copy-drive-create-notices.sh"),
+                      str((candidate / DRIVE).resolve()), str(output), str(scratch), cwd=source, env=env)
+        except ValueError as error:
+            raise ValueError("Drive notice regeneration failed. Use the release build's Go toolchain "
+                             f"and cached module sources.\n{error}") from error
+
+        regenerated = {GO + path.relative_to(output).as_posix(): path
+                       for path in output.rglob("*") if path.is_file()}
+        missing = regenerated.keys() - packaged
+        extra = packaged - regenerated.keys()
+        if missing or extra:
+            raise ValueError(f"Drive notice inventory differs from the regenerated inventory. "
+                             f"Missing {sorted(missing)}. Extra {sorted(extra)}.")
+        for name, path in sorted(regenerated.items()):
+            if path.read_bytes() != (candidate / name).read_bytes():
+                raise ValueError(f"Drive notice differs from the regenerated file: {name}")
+
+
 def verify_payload(candidate, app):
     expected = bundle_files(candidate)
     if expected.keys() & SIGNING_FILES:
@@ -97,17 +127,13 @@ def verify_payload(candidate, app):
     has_drive = DRIVE in expected
     helpers = RUST_HELPERS | ({DRIVE} if has_drive else set())
 
-    notices = NOTICES
+    go_notices = {name for name in expected if name.startswith(GO)}
     if has_drive:
-        build_info = GO + "BUILD-INFO.txt"
-        modules = {name for name in expected if name.startswith(GO + "modules/")}
-        toolchain = {name for name in expected if name.startswith(GO + "toolchain/")}
-        if build_info not in expected or not modules or not toolchain:
-            raise ValueError("The Drive release candidate needs its build info, module and toolchain notices")
-        notices = NOTICES | {build_info} | modules | toolchain
-    elif any(name.startswith(GO) for name in expected):
+        verify_drive_notices(candidate, go_notices)
+    elif go_notices:
         raise ValueError("Go notices are present without the Drive helper")
 
+    notices = NOTICES | go_notices
     executables = helpers | {MAIN}
     required = notices | executables | {
         "Contents/Info.plist", "Contents/Resources/PairFinder.icns",
@@ -169,8 +195,9 @@ def verify_signed_reference(signed_reference, app):
     return len(expected)
 
 
-def run_check(*command):
-    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+def run_check(*command, cwd=None, env=None):
+    result = subprocess.run(command, cwd=cwd, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if result.returncode:
         raise ValueError(f"{Path(command[0]).name} failed for {command[-1]}\n{result.stdout.rstrip()}")
     return result.stdout
@@ -255,6 +282,13 @@ def audit(archive, candidate, team, signed_reference=None):
         helpers, notice_count, file_count = verify_payload(candidate, app)
         print(f"Payload matched {file_count} files byte for byte, including {notice_count} notice files. "
               f"Executable inventory matched the app and {len(helpers)} helpers.", file=sys.stderr)
+        drive_result = ()
+        if DRIVE in helpers:
+            drive_result = (
+                "Regenerated the Drive helper build info and all Go module and toolchain notices "
+                "from the pre-signing helper and matching Go build inputs. All matched byte for byte.",
+            )
+            print(drive_result[0], file=sys.stderr)
         reference_result = ()
         if signed_reference is not None:
             signed_count = verify_signed_reference(signed_reference, app)
@@ -281,6 +315,7 @@ def audit(archive, candidate, team, signed_reference=None):
             f"{BUNDLE_ID} {info['CFBundleShortVersionString']} (build {info['CFBundleVersion']})",
             f"Matched {notice_count} notice files and {file_count - notice_count} other resources "
             "byte for byte against the pre-signing candidate.",
+            *drive_result,
             f"Matched the app executable and all {len(helpers)} helpers byte for byte against the "
             "pre-signing candidate after local ad hoc signing and signature removal on private copies.",
             *reference_result,

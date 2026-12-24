@@ -342,13 +342,24 @@ python3 prototypes/mac-shell/verify-release-zip.py \
 
 The verifier extracts a private copy of the ZIP and requires the 18 named
 helpers from the default Cargo build, the app executable, and the fixed set of
-candidate files for the plist, icon and notices. The optional Drive helper adds
-its build info and its module and toolchain notice trees. The verifier compares
-the plist and each resource file byte for byte with the pre-signing candidate
-and checks executable paths and permissions. After verifying the extracted
-app's Developer ID signatures, the verifier applies the same local ad hoc
-signing settings to private copies of each executable and then removes the
-temporary signatures. This gives both copies the same Apple signing adjustments,
+candidate files for the plist, icon and notices. The verifier compares the
+plist and each resource file byte for byte with the pre-signing candidate and
+checks executable paths and permissions.
+
+For a candidate built with `--with-drive-create`, run the verifier from the
+release source checkout with the same Go toolchain on `PATH` and the matching
+build module cache available to Go. Set `GOMODCACHE` if the build used a
+non-default cache. The verifier uses the retained pre-signing Drive executable
+and the connector source to regenerate `BUILD-INFO.txt` and all Go module and
+toolchain notices in a temporary directory. This check uses only cached inputs.
+It requires the candidate to match the full regenerated file list and bytes,
+and records that comparison separately in the receipt. The default bundle
+requires no Go installation.
+
+After verifying the extracted app's Developer ID signatures, the verifier
+applies the same local ad hoc signing settings to private copies of each
+executable and then removes the temporary signatures. This gives both copies
+the same Apple signing adjustments,
 including alignment of the Go helper's linker metadata. Ad hoc signing uses
 `codesign --sign -` without a certificate or timestamp. The receipt records
 that each pair matched byte for byte after this step.
