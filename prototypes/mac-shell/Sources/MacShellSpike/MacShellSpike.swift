@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftUI
 import PaneNavigation
 import QuickLookUI
@@ -355,10 +356,14 @@ final class PaneModel: ObservableObject {
         sorting = Task.detached(priority: .userInitiated) { [weak self, items] in
             guard let sorted = try? items.sorted(by: { first, second in
                 try Task.checkCancellation()
-                // Compare contiguous bytes to avoid walking Data's collection indices during the sort.
                 return first.rawName.withUnsafeBytes { (firstName: UnsafeRawBufferPointer) in
                     second.rawName.withUnsafeBytes { (secondName: UnsafeRawBufferPointer) in
-                        firstName.lexicographicallyPrecedes(secondName)
+                        let prefixCount = min(firstName.count, secondName.count)
+                        let shorterNameFirst = firstName.count < secondName.count
+                        guard prefixCount > 0 else { return shorterNameFirst }
+                        // Nonempty buffers have base addresses, and memcmp compares unsigned bytes.
+                        let comparison = memcmp(firstName.baseAddress!, secondName.baseAddress!, prefixCount)
+                        return comparison == 0 ? shorterNameFirst : comparison < 0
                     }
                 }
             }) else { return }
