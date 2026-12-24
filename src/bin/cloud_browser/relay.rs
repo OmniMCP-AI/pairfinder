@@ -30,6 +30,13 @@ const LOCAL_STAGE: &str =
 const CREATE_HELPER_UNAVAILABLE: &str = "The create-only Google Drive upload helper is unavailable. Set PAIRFINDER_DRIVE_CREATE to its absolute executable path, or unset it and use a build with the helper included.";
 const CONFIG_PATH: &str =
     "PairFinder couldn’t find the rclone configuration for the create-only upload.";
+const ACCOUNT_UNVERIFIED: &str =
+    "PairFinder couldn’t verify the Google Drive account. Check the selected rclone remote and update the create-only helper if needed.";
+const ACCOUNT_CHANGED: &str =
+    "The authenticated Google Drive account changed. Reopen this review before uploading.";
+const ACCOUNT_MISMATCH_EXIT: i32 = 3;
+pub(super) const REVIEW_REQUIRED: &str =
+    "Review the SMB file again to approve a create-only Google Drive copy with the selected account.";
 const STAGE_EXISTS: &str = "This reviewed copy is already being sent or has temporary files from an interrupted relay. Check Drive before reviewing it again.";
 const COLLISION: &str =
     "The reviewed copy name already exists in Google Drive. Review again to create a new name.";
@@ -44,6 +51,12 @@ const CANCELLED_UPLOAD: &str =
 struct SourceInfo {
     size: u64,
     identity: String,
+}
+
+pub(super) struct UploadApproval<'a> {
+    pub(super) source_identity: &'a str,
+    pub(super) account_identity: &'a str,
+    pub(super) size: u64,
 }
 
 #[derive(Deserialize)]
@@ -140,7 +153,7 @@ impl Bridge {
         source: &str,
         nonce: &str,
     ) -> Result<Value, &'static str> {
-        self.relay_create_helper()?;
+        let helper = self.relay_create_helper()?.to_owned();
         let name = copy_name(source, nonce)?;
         let mut bytes = Vec::new();
         let command = self.source_worker(&["__relay-source", source])?;
@@ -153,9 +166,30 @@ impl Bridge {
         }
         self.relay_destination(remote, folder, Some(id)).await?;
         self.check_copy_name(remote, id, &name).await?;
-        Ok(
-            json!({"copyName": name, "sourceIdentity": info.identity, "size": info.size, "maxUpload": MAX_UPLOAD, "createOnly": true}),
-        )
+        let config = self.relay_config_path().await?;
+        let mut command = Command::new(helper);
+        command.arg("--identify").arg(config).arg(remote);
+        isolate_relay_environment(&mut command);
+        bytes.clear();
+        // The helper returns one lowercase SHA-256 digest followed by a newline.
+        self.read_command(command, None, 65, &mut bytes, Duration::from_secs(30))
+            .await
+            .map_err(|error| {
+                if error == CANCELLED {
+                    error
+                } else {
+                    ACCOUNT_UNVERIFIED
+                }
+            })?;
+        let account_identity = std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|line| line.strip_suffix('\n'))
+            .filter(|identity| valid_account_identity(identity))
+            .ok_or(ACCOUNT_UNVERIFIED)?;
+        Ok(json!({
+            "copyName": name, "sourceIdentity": info.identity, "accountIdentity": account_identity,
+            "size": info.size, "maxUpload": MAX_UPLOAD, "createOnly": true,
+        }))
     }
 
     pub(super) async fn relay_check(
@@ -181,12 +215,19 @@ impl Bridge {
         id: &str,
         source: &str,
         nonce: &str,
-        identity: &str,
-        size: u64,
+        approval: UploadApproval<'_>,
     ) -> Result<Value, &'static str> {
+        let UploadApproval {
+            source_identity,
+            account_identity,
+            size,
+        } = approval;
+        if !valid_account_identity(account_identity) {
+            return Err(REVIEW_REQUIRED);
+        }
         let helper = self.relay_create_helper()?.to_owned();
         let name = copy_name(source, nonce)?;
-        if size > MAX_UPLOAD || !valid_hash(identity) {
+        if size > MAX_UPLOAD || !valid_hash(source_identity) {
             return Err(SOURCE);
         }
         self.relay_destination(remote, folder, Some(id)).await?;
@@ -214,7 +255,8 @@ impl Bridge {
             digest: Sha256::new(),
         };
         let size_arg = size.to_string();
-        let command = self.source_worker(&["__relay-source", source, identity, &size_arg])?;
+        let command =
+            self.source_worker(&["__relay-source", source, source_identity, &size_arg])?;
         let count = self
             .read_command(command, None, size, &mut content, TRANSFER_TIMEOUT)
             .await
@@ -238,13 +280,21 @@ impl Bridge {
         self.check_relay_write_scope(remote).await?;
         self.relay_destination(remote, folder, Some(id)).await?;
         self.check_copy_name(remote, id, &name).await?;
-        let command = self
-            .create_only_command(&helper, remote, id, &name, transfer_id, path)
-            .await?;
+        let config = self.relay_config_path().await?;
+        let mut command = Command::new(helper);
+        command
+            .arg(config)
+            .args([remote, id, &name, transfer_id])
+            .arg(path)
+            .arg(account_identity);
+        isolate_relay_environment(&mut command);
         let (_, status) = self
             .run_command(command, None, 0, &mut io::sink(), TRANSFER_TIMEOUT, None)
             .await
             .map_err(unconfirmed)?;
+        if status.code() == Some(ACCOUNT_MISMATCH_EXIT) {
+            return Err(ACCOUNT_CHANGED);
+        }
         if !status.success() {
             return Err(UNCERTAIN);
         }
@@ -290,15 +340,7 @@ impl Bridge {
             .ok_or(CREATE_HELPER_UNAVAILABLE)
     }
 
-    async fn create_only_command(
-        &mut self,
-        helper: &Path,
-        remote: &str,
-        id: &str,
-        name: &str,
-        transfer_id: &str,
-        path: &Path,
-    ) -> Result<Command, &'static str> {
+    async fn relay_config_path(&mut self) -> Result<PathBuf, &'static str> {
         // Discover the selected rclone installation’s actual config path,
         // including a portable rclone.conf next to its executable.
         let mut bytes = Vec::new();
@@ -309,13 +351,7 @@ impl Bridge {
         if !paths.config.is_absolute() {
             return Err(CONFIG_PATH);
         }
-        let mut command = Command::new(helper);
-        command
-            .arg(paths.config)
-            .args([remote, id, name, transfer_id])
-            .arg(path);
-        isolate_relay_environment(&mut command);
-        Ok(command)
+        Ok(paths.config)
     }
 
     async fn check_copy_name(
@@ -489,6 +525,13 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+fn valid_account_identity(identity: &str) -> bool {
+    identity.len() == 64
+        && identity
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn copy_name(source: &str, nonce: &str) -> Result<String, &'static str> {

@@ -65,7 +65,8 @@ final class ProviderRelaySheetTests: XCTestCase {
         try eventually("upload start") {
             self.buttons(in: host).count == 1 && fixture.arguments("relay-upload") != nil
         }
-        XCTAssertEqual(fixture.arguments("relay-upload"), commonArguments + ["fixture-identity", "45", "--create-only"])
+        XCTAssertEqual(fixture.arguments("relay-upload"),
+                       commonArguments + ["fixture-identity", "45", "--create-only", DriveAdapterFixture.accountIdentity])
 
         // Stop Upload is the only action while the adapter is running.
         try XCTUnwrap(buttons(in: host).first).performClick(nil)
@@ -136,6 +137,25 @@ final class ProviderRelaySheetTests: XCTestCase {
         try eventually("review response") { host.fittingSize.height != pendingHeight }
         XCTAssertEqual(buttons(in: host).count, 1, "An old review should offer only Close")
         XCTAssertNil(fixture.arguments("relay-upload"))
+    }
+
+    @MainActor
+    func testHostedReviewRequiresAnAccountFingerprintBeforeOfferingApproval() throws {
+        for accountIdentity in [nil, DriveAdapterFixture.accountIdentity.uppercased()] {
+            let fixture = try DriveAdapterFixture(accountIdentity: accountIdentity, pauseReview: true)
+            defer { fixture.cleanUp() }
+            let window = hostReview()
+            defer { window.close() }
+            let host = try XCTUnwrap(window.contentView)
+
+            try eventually("adapter review request") { fixture.arguments("relay-review") != nil }
+            XCTAssertEqual(buttons(in: host).count, 1)
+            let pendingHeight = host.fittingSize.height
+            try fixture.release("review")
+            try eventually("review response") { host.fittingSize.height != pendingHeight }
+            XCTAssertEqual(buttons(in: host).count, 1, "A review without a valid account fingerprint should offer only Close")
+            XCTAssertNil(fixture.arguments("relay-upload"))
+        }
     }
 
     @MainActor
@@ -279,10 +299,11 @@ private struct HostedButton: NSViewRepresentable {
 }
 
 private struct DriveAdapterFixture {
+    static let accountIdentity = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     private let directory: URL
     private let originalAdapter = ProcessInfo.processInfo.environment["PAIRFINDER_CLOUD"]
 
-    init(createOnly: Bool = true) throws {
+    init(createOnly: Bool = true, accountIdentity: String? = Self.accountIdentity, pauseReview: Bool = false) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         do {
@@ -290,6 +311,10 @@ private struct DriveAdapterFixture {
             try Self.script.write(to: adapter, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: adapter.path)
             if !createOnly { try Data().write(to: directory.appendingPathComponent("legacy-review")) }
+            if pauseReview { try Data().write(to: directory.appendingPathComponent("pause-review")) }
+            if let accountIdentity {
+                try Data(accountIdentity.utf8).write(to: directory.appendingPathComponent("account-identity"))
+            }
             setenv("PAIRFINDER_CLOUD", adapter.path, 1)
         } catch {
             cleanUp()
@@ -374,11 +399,16 @@ private struct DriveAdapterFixture {
             "entries":[{"id":"file-fixture","name":"Report.txt","directory":false,"text":true}]}';
     } elsif ($command eq "relay-review") {
         my $legacy = -e "$FindBin::Bin/legacy-review";
-        if ($legacy) { wait_for_release("review"); }
+        if ($legacy || -e "$FindBin::Bin/pause-review") { wait_for_release("review"); }
         else { record($command, encode_json(\@ARGV)); }
-        print encode_json({copyName => 'Quarterly report.txt', sourceIdentity => 'fixture-identity',
+        my %reply = (copyName => 'Quarterly report.txt', sourceIdentity => 'fixture-identity',
             size => 45, maxUpload => 268435456,
-            createOnly => $legacy ? JSON::PP::false : JSON::PP::true});
+            createOnly => $legacy ? JSON::PP::false : JSON::PP::true);
+        if (open(my $identity, "<", "$FindBin::Bin/account-identity")) {
+            $reply{accountIdentity} = <$identity>;
+            close($identity) or die $!;
+        }
+        print encode_json(\%reply);
     } elsif ($command eq "relay-upload") {
         $SIG{TERM} = sub { record("stopping", "") };
         wait_for_release("upload");

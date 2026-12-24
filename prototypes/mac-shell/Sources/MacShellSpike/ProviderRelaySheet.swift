@@ -36,6 +36,7 @@ struct ProviderRelaySheet: View {
     private struct Approval {
         let name: String
         let sourceIdentity: String
+        let accountIdentity: String
         let size: UInt64
         let maximum: UInt64
     }
@@ -58,7 +59,7 @@ struct ProviderRelaySheet: View {
                 }
                 Text("The copy uses up to the file size in temporary local storage and counts toward applicable network and Drive quotas. Provider and data-plan charges may apply.")
                 Text("The upload creates a new Drive file. If a same-named file appears during upload, Drive can keep both files and PairFinder reports the collision when both are visible.")
-                Text("PairFinder checks the folder and copy name before uploading. A moved destination folder can receive the copy at its new location.")
+                Text("PairFinder checks the Drive account, folder and copy name before uploading. A moved destination folder can receive the copy at its new location.")
                 Text("The original stays on the SMB share. Interrupted copies can’t be resumed or undone in PairFinder. You can check the reviewed name here after a failure or cancellation. Your Drive permissions govern manual cleanup.")
             }
             if let result { Text(result).textSelection(.enabled) }
@@ -102,8 +103,9 @@ struct ProviderRelaySheet: View {
         result = nil
         guard validateSource() else { return }
         browser.run(["relay-review"] + request.arguments, activity: "Checking the file and destination…") { reply in
-            guard reply.createOnly == true else {
-                result = "Update the Google Drive adapter and reopen this review to approve a create-only copy."
+            guard reply.createOnly == true, let accountIdentity = reply.accountIdentity,
+                  accountIdentity.wholeMatch(of: #/[0-9a-f]{64}/#) != nil else {
+                result = "Update the Google Drive adapter and reopen this review to verify the account for a create-only copy."
                 return
             }
             guard let name = reply.copyName, let identity = reply.sourceIdentity,
@@ -111,14 +113,16 @@ struct ProviderRelaySheet: View {
                 result = "PairFinder couldn’t review the SMB file and destination."
                 return
             }
-            approval = Approval(name: name, sourceIdentity: identity, size: size, maximum: maximum)
+            approval = Approval(name: name, sourceIdentity: identity, accountIdentity: accountIdentity,
+                                size: size, maximum: maximum)
         }
     }
 
     private func upload(_ approval: Approval) {
         guard validateSource() else { return }
         step = .upload
-        let arguments = ["relay-upload"] + request.arguments + [approval.sourceIdentity, String(approval.size), "--create-only"]
+        let arguments = ["relay-upload"] + request.arguments
+            + [approval.sourceIdentity, String(approval.size), "--create-only", approval.accountIdentity]
         browser.run(arguments,
                     activity: "Copying and verifying…",
                     interrupted: "The upload could not be confirmed. Check Google Drive for the reviewed copy name.") { reply in

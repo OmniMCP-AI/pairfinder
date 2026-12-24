@@ -2,58 +2,76 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/rclone/rclone/backend/drive"
 	"github.com/rclone/rclone/fs"
-	"github.com/rclone/rclone/fs/config"
-	"github.com/rclone/rclone/fs/config/configfile"
-	"github.com/rclone/rclone/fs/fspath"
-	"github.com/rclone/rclone/fs/object"
+	"google.golang.org/api/drive/v3"
+	"google.golang.org/api/googleapi"
 )
 
 const transferProperty = "pairfinder-relay-id"
 const maxUpload = 512 * 1024 * 1024
 
 var driveID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,255}$`)
+var accountHash = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var errAccountChanged = errors.New("the Google Drive account has changed")
 
 func main() {
 	// PairFinder receives a fixed diagnostic instead of rclone configuration or HTTP details.
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	err := fs.GlobalOptionsInit()
-	fs.GetConfig(context.Background()).AskPassword = false
-	if err != nil || len(os.Args) != 7 || upload(context.Background(), os.Args[1], os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6]) != nil {
-		fmt.Fprintln(os.Stderr, "The Google Drive create request could not be confirmed.")
-		os.Exit(1)
+	ctx := context.Background()
+	if fs.GlobalOptionsInit() == nil {
+		fs.GetConfig(ctx).AskPassword = false
+		switch {
+		case len(os.Args) == 4 && os.Args[1] == "--identify":
+			if identity, err := identify(ctx, os.Args[2], os.Args[3]); err == nil {
+				fmt.Println(identity)
+				return
+			}
+		case len(os.Args) == 8:
+			err := upload(ctx, os.Args[1], os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7])
+			if err == nil {
+				return
+			}
+			if errors.Is(err, errAccountChanged) {
+				fmt.Fprintln(os.Stderr, "The Google Drive account changed. Review the destination again.")
+				os.Exit(3)
+			}
+		}
 	}
+	fmt.Fprintln(os.Stderr, "The Google Drive request could not be confirmed.")
+	os.Exit(1)
 }
 
-func upload(ctx context.Context, configPath, remote, folderID, name, marker, payload string) error {
-	if !filepath.IsAbs(configPath) || !filepath.IsAbs(payload) || fspath.CheckConfigName(remote) != nil ||
-		!driveID.MatchString(folderID) || !driveID.MatchString(marker) || !validLeaf(name) {
-		return fmt.Errorf("invalid reviewed Drive upload")
+func identify(ctx context.Context, configPath, remote string) (string, error) {
+	session, err := openDriveSession(ctx, configPath, remote)
+	if err != nil {
+		return "", err
 	}
-	if err := config.SetConfigPath(configPath); err != nil {
-		return err
+	defer session.close()
+	token, err := session.tokens.Token()
+	if err != nil {
+		return "", err
 	}
-	configfile.Install()
-	if backend, _ := config.FileGetValue(remote, "type"); backend != "drive" {
-		return fmt.Errorf("the reviewed Google Drive remote is unavailable")
+	return session.accountIdentity(ctx, token)
+}
+
+func upload(ctx context.Context, configPath, remote, folderID, name, marker, payload, expectedAccount string) error {
+	if !filepath.IsAbs(payload) || !driveID.MatchString(folderID) || !driveID.MatchString(marker) ||
+		!validLeaf(name) || !accountHash.MatchString(expectedAccount) {
+		return errors.New("invalid reviewed Drive upload")
 	}
-	ctx, settings := fs.AddConfig(ctx)
-	settings.ConnectTimeout = fs.Duration(8 * time.Second)
-	settings.Timeout = fs.Duration(15 * time.Second)
-	settings.LowLevelRetries = 1
-	settings.Metadata = true
 
 	file, err := os.Open(payload)
 	if err != nil {
@@ -62,25 +80,51 @@ func upload(ctx context.Context, configPath, remote, folderID, name, marker, pay
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxUpload {
-		return fmt.Errorf("the staged file is unavailable")
+		return errors.New("the staged file is unavailable")
 	}
 
-	// Resolve the reviewed folder by ID in the same live view as the relay checks.
-	// Preserve the leaf and binary format regardless of remote import settings.
-	target := remote + ",root_folder_id=" + folderID +
-		",shared_with_me=false,starred_only=false,trashed_only=false,skip_shortcuts=true" +
-		",encoding='Slash,Ctl,Del,Dot',skip_gdocs=true,import_formats=:"
-	destination, err := fs.NewFs(ctx, target)
+	session, err := openDriveSession(ctx, configPath, remote)
 	if err != nil {
 		return err
 	}
-	googleDrive, ok := destination.(*drive.Fs)
-	if !ok || googleDrive.Features().PutUnchecked == nil {
-		return fmt.Errorf("create-only Google Drive backend unavailable")
+	defer session.close()
+	verifiedTokens := session.verifiedTokens(ctx, expectedAccount)
+	if _, err := verifiedTokens.Token(); err != nil {
+		return err
 	}
-	source := object.NewStaticObjectInfo(name, info.ModTime(), info.Size(), true, nil, nil)
-	_, err = googleDrive.Features().PutUnchecked(ctx, file, source, fs.MetadataOption{transferProperty: marker})
-	return err
+	service, err := session.service(ctx, verifiedTokens)
+	if err != nil {
+		return err
+	}
+
+	// A create call targets the reviewed parent ID directly and never resolves a sibling by name.
+	mimeType := fs.MimeTypeFromName(name)
+	metadata := &drive.File{
+		Name:         name,
+		Parents:      []string{folderID},
+		MimeType:     mimeType,
+		ModifiedTime: info.ModTime().Format(time.RFC3339Nano),
+		Properties:   map[string]string{transferProperty: marker},
+	}
+	create := service.Files.Create(metadata).Context(ctx).Fields("id").
+		SupportsAllDrives(true).KeepRevisionForever(session.options.KeepRevisionForever)
+	if info.Size() < int64(session.options.UploadCutoff) {
+		create.Media(file, googleapi.ContentType(mimeType), googleapi.ChunkSize(0))
+	} else {
+		create.Header().Set("X-Upload-Content-Length", strconv.FormatInt(info.Size(), 10))
+		if info.Size() < int64(session.options.ChunkSize) {
+			// Media selects multipart if the payload fits in a partial first chunk.
+			create.ResumableMedia(ctx, file, info.Size(), mimeType)
+		} else {
+			create.Media(file, googleapi.ContentType(mimeType), googleapi.ChunkSize(int(session.options.ChunkSize)))
+		}
+	}
+	created, err := create.Do()
+	if err != nil || created == nil || created.Id == "" {
+		// A failed response or a stopped resumable session does not confirm the outcome.
+		return errors.New("the Google Drive create could not be confirmed")
+	}
+	return nil
 }
 
 func validLeaf(name string) bool {

@@ -3,6 +3,9 @@ use std::ffi::OsString;
 use tokio::signal::unix::{signal, SignalKind};
 
 const IDENTITY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const ACCOUNT_IDENTITY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const OTHER_ACCOUNT_IDENTITY: &str =
+    "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const DIGEST: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
 struct Fixture {
@@ -145,10 +148,25 @@ esac
                 r#"#!/bin/sh
 set -eu
 cd -- "$(dirname -- "$0")"
-[ "$#" = 6 ] && [ "$1" = "$PWD/rclone.conf" ] && [ "$2" = 'Team Work' ] && [ "$3" = reports-id ] && [ "$4" = '{copy_name}' ]
+mode=$(cat mode)
+account={ACCOUNT_IDENTITY}
+if [ "$mode" = changed-account ]; then account={OTHER_ACCOUNT_IDENTITY}; fi
+if [ "$1" = --identify ]; then
+    [ "$#" = 3 ] && [ "$2" = "$PWD/rclone.conf" ] && [ "$3" = 'Team Work' ] || exit 1
+    case "$mode" in
+    missing-account-identity) exit 0 ;;
+    malformed-account-identity) printf '%064d\n' 0 | tr 0 A; exit 0 ;;
+    unterminated-account-identity) printf '%s' "$account"; exit 0 ;;
+    oversized-account-identity) printf '%s\n\n' "$account"; exit 0 ;;
+    esac
+    printf '%s\n' "$account"
+    exit 0
+fi
+[ "$#" = 7 ] && [ "$1" = "$PWD/rclone.conf" ] && [ "$2" = 'Team Work' ] && [ "$3" = reports-id ] && [ "$4" = '{copy_name}' ] || exit 1
+printf '%s' "$7" > approved-account
+[ "$7" = "$account" ] || exit 3
 printf '%s' "$5" > upload-marker
 printf '%s' "$6" > staged-path
-mode=$(cat mode)
 case "$mode" in
 waiting)
     printf '%s' "$$" > upload-pid
@@ -193,7 +211,12 @@ fi
 
     fn upload_arguments(&self) -> Vec<OsString> {
         let mut args = self.arguments("relay-upload");
-        args.extend([IDENTITY.into(), "5".into(), "--create-only".into()]);
+        args.extend([
+            IDENTITY.into(),
+            "5".into(),
+            "--create-only".into(),
+            ACCOUNT_IDENTITY.into(),
+        ]);
         args
     }
 }
@@ -406,6 +429,7 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     let mut fixture = Fixture::new();
     assert_missing_helper_stops_before_staging(&mut fixture).await;
     fixture.install_create_only_helper();
+    assert_review_binds_the_account_before_upload(&mut fixture).await;
     assert_blocked_destination_leaves_source_untouched(&mut fixture).await;
     assert_relay_write_requires_a_create_scope(&mut fixture).await;
     assert_upload_uses_reviewed_folder(&mut fixture).await;
@@ -414,7 +438,7 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
     let review = fixture.arguments("relay-review");
     assert_eq!(
         fixture.bridge.request(&review).await.unwrap(),
-        json!({"copyName":fixture.copy_name,"size":5,"maxUpload":536870912,"sourceIdentity":IDENTITY,"createOnly":true})
+        json!({"copyName":fixture.copy_name,"size":5,"maxUpload":536870912,"sourceIdentity":IDENTITY,"createOnly":true,"accountIdentity":ACCOUNT_IDENTITY})
     );
     assert!(!fixture.directory.path().join("uploaded").exists());
 
@@ -488,6 +512,63 @@ async fn verifies_a_reviewed_relay_and_reports_uncertain_outcomes() {
 
     assert_cancellation(&mut fixture).await;
     assert!(!fixture.directory.path().join("stock-upload").exists());
+}
+
+async fn assert_review_binds_the_account_before_upload(fixture: &mut Fixture) {
+    let review = fixture.arguments("relay-review");
+    let approved_account = fixture.directory.path().join("approved-account");
+    let uploaded = fixture.directory.path().join("uploaded");
+    fixture.prepare("");
+    let reply = fixture.bridge.request(&review).await.unwrap();
+    assert_eq!(reply["accountIdentity"], ACCOUNT_IDENTITY);
+    assert!(!approved_account.exists());
+    assert!(!uploaded.exists());
+
+    for mode in [
+        "missing-account-identity",
+        "malformed-account-identity",
+        "unterminated-account-identity",
+        "oversized-account-identity",
+    ] {
+        fixture.prepare(mode);
+        let error = fixture.bridge.request(&review).await.unwrap_err();
+        assert!(
+            error.contains("couldn’t verify the Google Drive account"),
+            "{mode}: {error}"
+        );
+    }
+
+    fixture.prepare("");
+    let source_contact = format!("{}.contacted", fixture.source);
+    fs::remove_file(&source_contact).unwrap();
+    let mut upload = fixture.upload_arguments();
+    upload.pop();
+    for identity in [None, Some(ACCOUNT_IDENTITY.to_ascii_uppercase())] {
+        let mut request = upload.clone();
+        request.extend(identity.map(OsString::from));
+        let error = fixture.bridge.request(&request).await.unwrap_err();
+        assert!(error.contains("Review the SMB file again"), "{error}");
+        assert!(!Path::new(&source_contact).exists());
+        assert!(!approved_account.exists());
+        assert!(!uploaded.exists());
+    }
+
+    let identity = reply["accountIdentity"].as_str().unwrap();
+    upload.push(identity.into());
+    fixture.prepare("changed-account");
+    let error = fixture.bridge.request(&upload).await.unwrap_err();
+    assert!(
+        error.contains("account changed") && error.contains("Reopen this review"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(&approved_account).unwrap(), identity);
+    assert!(!uploaded.exists());
+    assert!(!relay_stage_root()
+        .unwrap()
+        .join(format!(".pairfinder-relay-{}", fixture.nonce))
+        .exists());
+    assert_eq!(fs::read(&fixture.source).unwrap(), b"hello");
+    fs::remove_file(&approved_account).unwrap();
 }
 
 async fn assert_cancellation(fixture: &mut Fixture) {

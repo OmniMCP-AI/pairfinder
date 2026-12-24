@@ -1157,12 +1157,14 @@ fn drive_relay_requires_a_create_only_review_and_an_executable_helper() {
         .unwrap()
         .contains("mounted SMB share"));
 
-    let upload_args = [DIGEST, "5", "--create-only"];
+    let upload_args = [DIGEST, "5", "--create-only", DIGEST];
     let missing = run("relay-upload", &upload_args, None);
     assert!(missing["error"].as_str().unwrap().contains("upload helper"));
-    let legacy = run("relay-upload", &upload_args[..2], Some(&override_path));
-    assert!(legacy["error"]
-        .as_str()
-        .unwrap()
-        .contains("Review the SMB file again"));
+    for args in [&upload_args[..2], &upload_args[..3]] {
+        let legacy = run("relay-upload", args, Some(&override_path));
+        assert!(legacy["error"]
+            .as_str()
+            .unwrap()
+            .contains("Review the SMB file again"));
+    }
 }

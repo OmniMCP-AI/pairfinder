@@ -377,26 +377,30 @@ impl Bridge {
                 )
                 .await
             }
-            (Some("relay-upload"), [_, _, _, _, _]) => {
-                Err("Review the SMB file again to approve a create-only Google Drive copy.")
-            }
-            (Some("relay-upload"), [id, source, nonce, identity, size, reviewed])
-                if reviewed == "--create-only" =>
-            {
+            (
+                Some("relay-upload"),
+                [id, source, nonce, identity, size, reviewed, account_identity],
+            ) if reviewed == "--create-only" => {
                 let size = relay_arg(size)?
                     .parse()
-                    .map_err(|_| "Review the SMB file again.")?;
+                    .map_err(|_| relay::REVIEW_REQUIRED)?;
                 self.relay_upload(
                     remote,
                     folder,
                     relay_arg(id)?,
                     relay_arg(source)?,
                     relay_arg(nonce)?,
-                    relay_arg(identity)?,
-                    size,
+                    relay::UploadApproval {
+                        source_identity: relay_arg(identity)?,
+                        account_identity: account_identity
+                            .to_str()
+                            .ok_or(relay::REVIEW_REQUIRED)?,
+                        size,
+                    },
                 )
                 .await
             }
+            (Some("relay-upload"), _) => Err(relay::REVIEW_REQUIRED),
             (Some("relay-check"), [id, source, nonce]) => {
                 self.relay_check(
                     remote,

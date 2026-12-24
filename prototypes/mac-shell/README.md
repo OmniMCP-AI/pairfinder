@@ -1431,9 +1431,11 @@ before uploading. The name check includes Google Docs and shortcuts. An observed
 collision or a reported folder or search error stops the transfer.
 The upload looks for live files inside the reviewed folder ID, even if the
 rclone remote is configured to show shared, starred, or trashed files. Only one
-upload for a review can run on this Mac at a time. The helper uses the selected
-rclone installation’s configuration and creates a new Drive object inside the
-reviewed folder ID. If another writer creates a file of the same name after the
+upload for a review can run on this Mac at a time. The review binds the copy to
+the authenticated Drive account for the selected rclone remote. The helper
+verifies that account before creating a new object inside the reviewed folder
+ID. If you reconfigure the remote for a different account, reopen the review
+before copying. If another writer creates a file of the same name after the
 preflight check, Drive can keep both objects and the other file’s contents are
 preserved.
 A folder moved during upload can receive the file at its new path. PairFinder
@@ -1468,10 +1470,13 @@ PAIRFINDER_DRIVE_CREATE=/absolute/path/pairfinder-drive-create \
   /absolute/path/PairFinder.app/Contents/MacOS/PairFinder
 ```
 
-Reopen reviews made with an older adapter to approve the create-only route.
-CLI callers must pass `--create-only` to `relay-upload` after a review returns
-`createOnly: true`. Browse, preview, download, saved destinations and exact-name
-copy checks continue to use the existing rclone installation.
+Use a create-only helper that supports account verification and reopen reviews
+made with an older adapter. CLI callers must take `sourceIdentity`, `size` and
+`accountIdentity` from a `relay-review` response with `createOnly: true` and pass
+them to
+`relay-upload REMOTE FOLDER FOLDER_ID SOURCE NONCE SOURCE_IDENTITY SIZE --create-only ACCOUNT_IDENTITY`.
+Browse, preview, download, saved destinations and exact-name copy checks use
+the existing rclone installation.
 
 A macOS 27.2.1 (26B131) loopback check ran `pairfinder-cloud` with rclone
 1.76.0 and the create-only helper across a real read-only SMB2 mount and a
