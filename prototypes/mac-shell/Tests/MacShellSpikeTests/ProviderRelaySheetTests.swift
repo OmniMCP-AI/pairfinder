@@ -125,7 +125,7 @@ final class ProviderRelaySheetTests: XCTestCase {
     }
 
     @MainActor
-    func testUpRejectsAReplacedParentAndCanBrowseAgain() throws {
+    func testFailedUpCanRetryThePinnedParentOrRecoverToItsAncestor() throws {
         for relay in [false, true] {
             let fixture = try DriveAdapterFixture()
             defer { fixture.cleanUp() }
@@ -137,20 +137,118 @@ final class ProviderRelaySheetTests: XCTestCase {
             try eventually("account root") { browser.activity == nil }
             try openFolder("Records", in: browser)
             try openFolder("FY26", in: browser)
-            try fixture.replaceRecordsFolder()
+            try fixture.replaceFolder("Records")
 
             browser.goUp(from: try XCTUnwrap(browser.listing))
             try eventually("replaced parent refusal") { browser.activity == nil }
             XCTAssertEqual(fixture.arguments(command), [remote, "Records", "records-id"])
             XCTAssertNil(browser.listing)
             XCTAssertTrue(browser.message?.contains("Browse") == true)
+            XCTAssertTrue(browser.canGoUp, "The verified root should remain reachable after the parent fails")
+            XCTAssertEqual(browser.recoveryLocation, "\(remote):Records")
 
-            browser.browse(remote: remote, folder: "", relay: relay)
-            try eventually("fresh account root") { browser.activity == nil }
+            browser.retryFolder()
+            XCTAssertNotNil(browser.activity)
+            try eventually("retried parent refusal") { browser.activity == nil }
+            XCTAssertEqual(fixture.arguments(command), [remote, "Records", "records-id"])
+            XCTAssertNil(browser.listing)
+
+            browser.goUpFromFailedFolder()
+            try eventually("recovered account root") { browser.activity == nil }
+            XCTAssertEqual(fixture.arguments(command), [remote, ""])
+            XCTAssertEqual(browser.listing?.folder, "")
+            XCTAssertNil(browser.recoveryLocation)
             XCTAssertFalse(browser.canGoUp)
             try openFolder("Records", in: browser)
             XCTAssertEqual(fixture.arguments(command), [remote, "Records", "new-records-id"])
             XCTAssertEqual(browser.listing?.folder, "Records")
+        }
+    }
+
+    @MainActor
+    func testCancelledChildCanRetryTheSamePinnedFolder() throws {
+        for relay in [false, true] {
+            let fixture = try DriveAdapterFixture()
+            defer { fixture.cleanUp() }
+            let browser = CloudBrowser()
+            defer { browser.cancel() }
+            let remote = "fixture-account"
+            let command = relay ? "relay-list" : "list"
+            browser.browse(remote: remote, folder: "", relay: relay)
+            try eventually("account root") { browser.activity == nil }
+            try openFolder("Records", in: browser)
+            let parent = try XCTUnwrap(browser.listing)
+            let child = try XCTUnwrap(parent.entries.first { $0.name == "FY26" })
+            let childArguments = [remote, "Records/FY26", "fy26-id"]
+            try fixture.pauseListings()
+
+            browser.openFolder(DriveSelection(listingID: parent.id, entryID: child.id))
+            try eventually("blocked child request") { fixture.arguments(command) == childArguments }
+            let cancelledPID = try XCTUnwrap(fixture.processID(command))
+            XCTAssertNil(browser.recoveryLocation)
+            browser.cancel()
+            try eventually("cancelled adapter exit") { kill(cancelledPID, 0) != 0 }
+            XCTAssertNil(browser.listing)
+            XCTAssertEqual(browser.recoveryLocation, "\(remote):Records/FY26")
+            XCTAssertTrue(browser.canGoUp)
+
+            try fixture.release("listing")
+            browser.retryFolder()
+            try eventually("retried child") { browser.activity == nil }
+            XCTAssertEqual(fixture.arguments(command), childArguments)
+            XCTAssertEqual(browser.listing?.providerFolderID, "fy26-id")
+            XCTAssertNil(browser.recoveryLocation)
+            XCTAssertTrue(browser.canGoUp)
+        }
+    }
+
+    @MainActor
+    func testFailedChildCanGoUpToItsPinnedParentAndResetClearsRecovery() throws {
+        for relay in [false, true] {
+            let fixture = try DriveAdapterFixture()
+            defer { fixture.cleanUp() }
+            let browser = CloudBrowser()
+            defer { browser.cancel() }
+            let remote = "fixture-account"
+            let command = relay ? "relay-list" : "list"
+            browser.browse(remote: remote, folder: "", relay: relay)
+            try eventually("account root") { browser.activity == nil }
+            try openFolder("Records", in: browser)
+            let parent = try XCTUnwrap(browser.listing)
+            try fixture.replaceFolder("FY26")
+
+            try openFolder("FY26", in: browser)
+            XCTAssertEqual(fixture.arguments(command), [remote, "Records/FY26", "fy26-id"])
+            XCTAssertNil(browser.listing)
+            XCTAssertNil(browser.preview)
+            XCTAssertEqual(browser.recoveryLocation, "\(remote):Records/FY26")
+            XCTAssertTrue(browser.canGoUp)
+            browser.goUpFromFailedFolder()
+            try eventually("recovered pinned parent") { browser.activity == nil }
+            XCTAssertEqual(fixture.arguments(command), [remote, "Records", "records-id"])
+            XCTAssertEqual(browser.listing?.folder, "Records")
+            XCTAssertNotEqual(browser.listing?.id, parent.id)
+
+            try openFolder("FY26", in: browser)
+            let child = try XCTUnwrap(browser.listing)
+            XCTAssertEqual(child.providerFolderID, "new-fy26-id")
+            try fixture.replaceFolder("FY26", replaced: false)
+            browser.refresh(child)
+            try eventually("refresh refusal") { browser.activity == nil }
+            XCTAssertNil(browser.listing)
+            XCTAssertEqual(browser.recoveryLocation, "\(remote):Records/FY26")
+            browser.reset()
+            XCTAssertNil(browser.recoveryLocation)
+            XCTAssertFalse(browser.canGoUp)
+            browser.retryFolder()
+            browser.goUpFromFailedFolder()
+            XCTAssertNil(browser.activity)
+            XCTAssertEqual(fixture.arguments(command), [remote, "Records/FY26", "new-fy26-id"])
+
+            browser.browse(remote: "other-account", folder: "", relay: relay)
+            try eventually("new account") { browser.activity == nil }
+            XCTAssertEqual(fixture.arguments(command), ["other-account", ""])
+            XCTAssertFalse(browser.canGoUp)
         }
     }
 
@@ -606,7 +704,7 @@ private struct DriveAdapterFixture {
 
     var isRunning: Bool { pid.map { kill($0, 0) == 0 } ?? false }
 
-    private func processID(_ command: String) -> pid_t? {
+    func processID(_ command: String) -> pid_t? {
         let path = directory.appendingPathComponent("\(command).pid")
         return (try? String(contentsOf: path, encoding: .utf8)).flatMap(pid_t.init)
     }
@@ -628,8 +726,17 @@ private struct DriveAdapterFixture {
         try Data(json.utf8).write(to: directory.appendingPathComponent("\(command)-reply"))
     }
 
-    func replaceRecordsFolder() throws {
-        try Data().write(to: directory.appendingPathComponent("records-replaced"))
+    func pauseListings() throws {
+        try Data().write(to: directory.appendingPathComponent("pause-listing"))
+    }
+
+    func replaceFolder(_ name: String, replaced: Bool = true) throws {
+        let marker = directory.appendingPathComponent("\(name)-replaced")
+        if replaced {
+            try Data().write(to: marker)
+        } else {
+            try FileManager.default.removeItem(at: marker)
+        }
     }
 
     func cleanUp() {
@@ -683,19 +790,23 @@ private struct DriveAdapterFixture {
         }
     }
     if ($command eq "list" || $command eq "relay-list") {
-        record("$command.pid", $$);
-        record($command, encode_json(\@ARGV));
+        if (-e "$FindBin::Bin/pause-listing") { wait_for_release("listing"); }
+        else {
+            record("$command.pid", $$);
+            record($command, encode_json(\@ARGV));
+        }
         my %reply = (remote => $ARGV[0], folder => $ARGV[1], entries => [
             {id => 'file-fixture', name => 'Report.txt', directory => JSON::PP::false, text => JSON::PP::true, size => 5,
              sha256 => '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824'}
         ]);
-        my $recordsID = -e "$FindBin::Bin/records-replaced" ? 'new-records-id' : 'records-id';
+        my $recordsID = -e "$FindBin::Bin/Records-replaced" ? 'new-records-id' : 'records-id';
+        my $fy26ID = -e "$FindBin::Bin/FY26-replaced" ? 'new-fy26-id' : 'fy26-id';
         if ($ARGV[1] eq '') {
             push @{$reply{entries}}, {id => $recordsID, name => 'Records', directory => JSON::PP::true, text => JSON::PP::false};
         } elsif ($ARGV[1] eq 'Records') {
-            push @{$reply{entries}}, {id => 'fy26-id', name => 'FY26', directory => JSON::PP::true, text => JSON::PP::false};
+            push @{$reply{entries}}, {id => $fy26ID, name => 'FY26', directory => JSON::PP::true, text => JSON::PP::false};
         }
-        my %folderIDs = ('Records' => $recordsID, 'Records/FY26' => 'fy26-id');
+        my %folderIDs = ('Records' => $recordsID, 'Records/FY26' => $fy26ID);
         my $id = $folderIDs{$ARGV[1]} // 'folder-fixture';
         $reply{folderID} = $id if $command eq 'list' && defined $ARGV[2];
         $reply{destinationID} = $id if $command eq 'relay-list' && $ARGV[1] ne '';

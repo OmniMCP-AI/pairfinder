@@ -106,10 +106,24 @@ final class CloudBrowser: ObservableObject {
     @Published private(set) var activity: String?
     @Published private(set) var message: String?
     private var parents: [(folder: String, id: String?)] = []
+    private var pendingFolder: FolderRequest?
     private var request: (token: UUID, process: Process)?
     private var cancellationMessage: String?
 
-    var canGoUp: Bool { listing != nil && !parents.isEmpty }
+    private struct FolderRequest {
+        let remote: String
+        let folder: String
+        let relay: Bool
+        let expectedID: String?
+    }
+
+    private var recoverableFolder: FolderRequest? {
+        guard activity == nil, listing == nil else { return nil }
+        return pendingFolder
+    }
+
+    var recoveryLocation: String? { recoverableFolder.map { "\($0.remote):\($0.folder)" } }
+    var canGoUp: Bool { !parents.isEmpty && (listing != nil || recoverableFolder != nil) }
 
     deinit {
         if let process = request?.process, process.isRunning { process.terminate() }
@@ -118,6 +132,7 @@ final class CloudBrowser: ObservableObject {
     func reset() {
         cancel()
         parents.removeAll()
+        pendingFolder = nil
         listing = nil
         preview = nil
         message = nil
@@ -162,41 +177,60 @@ final class CloudBrowser: ObservableObject {
 
     func browse(remote: String, folder: String, relay: Bool, expectedID: String? = nil) {
         parents.removeAll()
-        loadFolder(remote: remote, folder: folder, relay: relay, expectedID: expectedID)
+        loadFolder(.init(remote: remote, folder: folder, relay: relay, expectedID: expectedID))
     }
 
     func openFolder(_ selection: DriveSelection) {
         guard let listing, let entry = listing.entry(for: selection), entry.directory else { return }
         parents.append((listing.folder, listing.providerFolderID))
         let folder = listing.folder.isEmpty ? entry.name : "\(listing.folder)/\(entry.name)"
-        loadFolder(remote: listing.remote, folder: folder, relay: listing.relay, expectedID: entry.id)
+        loadFolder(.init(remote: listing.remote, folder: folder, relay: listing.relay, expectedID: entry.id))
     }
 
     func goUp(from source: DriveListing) {
-        guard listing?.id == source.id, let parent = parents.popLast() else { return }
-        loadFolder(remote: source.remote, folder: parent.folder, relay: source.relay, expectedID: parent.id)
+        guard listing?.id == source.id else { return }
+        loadParent(remote: source.remote, relay: source.relay)
     }
 
     func refresh(_ source: DriveListing) {
         guard listing?.id == source.id else { return }
-        loadFolder(remote: source.remote, folder: source.folder, relay: source.relay, expectedID: source.providerFolderID)
+        loadFolder(.init(remote: source.remote, folder: source.folder, relay: source.relay, expectedID: source.providerFolderID))
     }
 
-    private func loadFolder(remote: String, folder: String, relay: Bool, expectedID: String?) {
+    func retryFolder() {
+        guard let folder = recoverableFolder else { return }
+        loadFolder(folder)
+    }
+
+    func goUpFromFailedFolder() {
+        guard let folder = recoverableFolder else { return }
+        loadParent(remote: folder.remote, relay: folder.relay)
+    }
+
+    private func loadParent(remote: String, relay: Bool) {
+        guard let parent = parents.popLast() else { return }
+        loadFolder(.init(remote: remote, folder: parent.folder, relay: relay, expectedID: parent.id))
+    }
+
+    private func loadFolder(_ target: FolderRequest) {
+        // Keep the locator through a failed or cancelled load without retaining a listing.
+        pendingFolder = target
         listing = nil
         preview = nil
-        var arguments = [relay ? "relay-list" : "list", remote, folder]
-        if let expectedID { arguments.append(expectedID) }
+        var arguments = [target.relay ? "relay-list" : "list", target.remote, target.folder]
+        if let expectedID = target.expectedID { arguments.append(expectedID) }
         run(arguments, activity: "Loading Google Drive folder…") { [weak self] reply in
-            let folderID = relay ? nil : reply.folderID
-            let destinationID = relay ? reply.destinationID : nil
-            let identityMatches = relay ? expectedID == nil || destinationID == expectedID : folderID == expectedID
-            guard identityMatches, reply.remote == remote, reply.folder == folder, let entries = reply.entries else {
+            let folderID = target.relay ? nil : reply.folderID
+            let destinationID = target.relay ? reply.destinationID : nil
+            let identityMatches = target.relay ? target.expectedID == nil || destinationID == target.expectedID
+                : folderID == target.expectedID
+            guard identityMatches, reply.remote == target.remote, reply.folder == target.folder, let entries = reply.entries else {
                 self?.message = "PairFinder couldn’t verify the selected Google Drive folder. Browse its parent and select it again."
                 return
             }
+            self?.pendingFolder = nil
             self?.listing = DriveListing(
-                remote: remote, folder: folder, relay: relay, location: reply.location,
+                remote: target.remote, folder: target.folder, relay: target.relay, location: reply.location,
                 metadataOnly: reply.metadataOnly == true,
                 folderID: folderID, destinationID: destinationID, entries: entries
             )
@@ -426,6 +460,21 @@ struct CloudBrowserSheet: View {
                             if let activeSelection { chooseDestination(for: activeSelection, in: listing) }
                         }
                         .disabled(listing.metadataOnly || selected?.canDownload != true || browser.activity != nil || destinationCheck != nil)
+                    }
+                }
+            } else if let location = browser.recoveryLocation {
+                HStack {
+                    Text(verbatim: location).lineLimit(1).truncationMode(.middle)
+                        .textSelection(.enabled)
+                    Spacer()
+                    Button("Up") {
+                        clearSelection()
+                        browser.goUpFromFailedFolder()
+                    }
+                    .disabled(!browser.canGoUp)
+                    Button("Retry") {
+                        clearSelection()
+                        browser.retryFolder()
                     }
                 }
             }
